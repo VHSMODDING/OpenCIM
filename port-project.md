@@ -499,10 +499,36 @@ Contrôles :
 
 Ce qui manque ou reste supposé :
 
-- Chômage calculé 37 % en début de partie : cela semble trop, et `joblessRate` n'est pas encore pris en compte. À comparer avec les sauvegardes.
-- Les passants gardent les modèles du début de la partie quand les années passent.
+- Chômage et modèles des passants : réglés à l'étape suivante.
 - Place de la dernière valeur d'un graphique (à droite) : supposée. `automaticUpdate` n'est pas fait, aucun script du jeu ne s'en sert.
 - L'argent des scripts (`player.script`) n'est pas encore relié aux passagers et aux véhicules d'OpenCiM.
+
+### 2026-12-17 - Version 0.6 : emplois, programmes et passants de l'année
+
+Les deux points à surveiller de l'étape précédente.
+
+Lu dans le moteur :
+
+- Emploi (`FUN_100ce420`) : 32 tirages parmi les places de travail encore libres, acceptées avec la chance 131072 / (131072 + d²), d en cases depuis le domicile. Avant chaque programme (`FUN_100d18f0`), l'emploi est perdu avec une chance de `joblessRate` %, sinon un citadin sans emploi en cherche un.
+- Programme de la journée (`FUN_100cbd50`, `FUN_100cbdf0`) : trois tirages avec les chances de `setReasonProbability`, doublons retirés. Destinations (`FUN_100ce5d0`) : même règle de distance, depuis le domicile et non depuis le lieu du moment.
+
+Réalisé :
+
+- Ces règles remplacent les parts et les distances que j'avais mesurées sur les sauvegardes. `joblessRate` suit l'économie d'OpenCiM.
+- Les passants prennent les modèles de l'année, comme les voitures.
+- `opencim-cli jobs` compare le chômage des sauvegardes et celui d'OpenCiM.
+
+Contrôles :
+
+- Le doute sur les 37 % de chômage n'était pas fondé : Amsterdam manque de places de travail, et la sauvegarde donne les mêmes chiffres (30,6, 53,3, 6,1 et 32,7 % selon la classe ; OpenCiM 30,6, 53,3, 2,4 et 32,7 %).
+- Tous les tests réussis, dont un nouveau sur les passants ; partie à Amsterdam sans erreur de script.
+- Voyageurs à bord après 600 s, avant puis après (sauvegarde) : scénario 11, 248 puis 353 (438) ; scénario 8, 40 puis 39 (70) ; scénario 3, 25 puis 25 (40). Un seul essai à chaque fois.
+
+Ce qui manque ou reste supposé :
+
+- Classe 2 du scénario 8 : 16,0 % sans emploi dans la sauvegarde, 3,7 % chez nous. Non expliqué.
+- Le moteur change l'apparence d'un citadin une fois sur 32 ; chez nous elle change dès le trajet suivant.
+- Où en est chacun dans son programme au lancement : supposé.
 
 ### Où en est le projet
 

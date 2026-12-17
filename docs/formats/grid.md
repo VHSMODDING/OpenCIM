@@ -150,13 +150,27 @@ the first entry.
 
 ## How citizens behave
 
-Measured on those records. OpenCiM does the same unless noted.
+Measured on those records, or read in the engine where a function is quoted. OpenCiM does the same unless noted.
 
 - **Cycle**: the timer is set to 300 to 600 s at departure and runs during the trip.
-- **Plans**, scenario 4. With a job: work 29 %, shopping 16 %, both 15 %, leisure 15 %, work and leisure 14 %, shopping and
-  leisure 6 %, all three 5 %. Without: shopping 39 %, both 31 %, leisure 30 %. Any order. No plan holds a government visit.
-- **Choice of a place**: in proportion to its places times `exp(-distance / range)`. Best range among those tried: 1,500 m
-  for work and shopping, 1,000 m for leisure. "Best of two or more random places" fits much worse.
+- **Plans** (`FUN_100cbd50`, `FUN_100cbdf0`): three draws among work, shopping, leisure and government, with the chances of
+  `setReasonProbability`. A reason drawn twice counts once. Without a job, work is never drawn.
+- **Choice of a place** (`FUN_100ce5d0`): up to 32 random places, each taken with the chance `131072 / (131072 + d * d)`,
+  `d` being the distance **from home** in cells. Half of the places 362 cells (1,086 m) away are refused.
+- **Jobs** (`FUN_100ce420`): the same draw among the work places still free. A place taken leaves the pool. Before each new
+  plan (`FUN_100d18f0`) a citizen loses the job with a chance of `joblessRate` percent, and one without a job looks for one
+  otherwise. `economy.script` sets `joblessRate` to `int(1 + (3 - 0.6 * economy)^2)`. Share without a job at the start,
+  from `opencim-cli jobs`:
+
+  | Scenario | Class | Saved | OpenCiM |
+  |---|---|---|---|
+  | 2 (Amsterdam) | 0, 1, 2, 3 | 30.6, 53.3, 6.1, 32.7 % | 30.6, 53.3, 2.4, 32.7 % |
+  | 8 | 0, 1, 2, 3 | 22.8, 33.1, 16.0, 23.4 % | 22.9, 33.1, 3.7, 23.3 % |
+  | 12 | 0, 1, 2, 3 | 2.6, 2.6, 2.2, 2.8 % | 2.0, 2.0, 1.5, 1.9 % |
+
+  Where there are fewer work places than people, the shortage decides. Class 2 of scenario 8 is not explained.
+- **Years**: one time in 32, a citizen who sets out draws a car and a look again among those of `modelMask`
+  (`FUN_100d18f0`). OpenCiM does so for the car; the look follows the years at once, from the next walk.
 - **Walk or drive**: people walk up to about 250 m in a straight line, and drive further. Further away, without a car or a
   line, the engine has them arrive at once (see below).
 - **The engine's rule** (`GSystem.dll` of the Windows version, `FUN_100d18f0`, read in December 2026). Three costs, in
@@ -171,7 +185,7 @@ Measured on those records. OpenCiM does the same unless noted.
   price too high (the line would have won without its ticket).
   `priceSignificance` is set by `economy.script` for each kind of citizen (0.03 to 0.20 times the price multiplier
   `1.7 - 0.14 * economy of seven months ago`). The walking speed is the `this.speed` of the citizen's model (1.4 to 1.72 m/s).
-  Whether a citizen has a car: drawn again now and then with the chance `carMultiplier` (`FUN_100ce250`); OpenCiM keeps the
+  Whether a citizen has a car: drawn again one time in 32 with the chance `carMultiplier` (`FUN_100ce250`); OpenCiM keeps the
   share of drivers it had. OpenCiM follows this rule. The time of a car route is OpenCiM's: lengths over the speed limits
   times the model's `speed`.
 - **Trips for work** start at the workplace and lead back to it.

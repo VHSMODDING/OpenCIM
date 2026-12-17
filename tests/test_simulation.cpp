@@ -167,6 +167,23 @@ Pavements pavement() {
 
 } // namespace
 
+TEST_CASE("people look like those of the year") {
+    Pedestrians::Model old, modern;
+    old.citizens = {1, 1, 0, 0}; // bit 0: one kind of citizen, in the first two eras
+    modern.citizens = {0, 0, 1, 1};
+    CHECK(old.users(0x1) == 1);
+    CHECK(old.users(0x4) == 0);
+    Pedestrians people(pavement(), {old, modern}, {}, 1);
+    people.setModelMask(0x1);
+    people.setStrollers(20);
+    for (const auto& p : people.people()) CHECK(p.model == 0);
+    people.setModelMask(0x8);
+    people.setStrollers(0);
+    people.setStrollers(20);
+    REQUIRE(people.people().size() == 20);
+    for (const auto& p : people.people()) CHECK(p.model == 1);
+}
+
 TEST_CASE("people find a way around buildings and wait for cars") {
     const Pavements p = pavement();
     const std::uint32_t from = 5 * 40 + 5, to = 5 * 40 + 35;

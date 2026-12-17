@@ -142,11 +142,11 @@ Vec3 Pedestrians::goal(const Person& p) const {
 
 int Pedestrians::modelOf(std::uint32_t citizen, std::uint8_t kind) const {
     std::uint32_t suited = 0;
-    for (const Model& m : models_) suited += m.citizens >> kind & 1u;
+    for (const Model& m : models_) suited += m.users(modelMask_) >> kind & 1u;
     if (!suited) return -1;
     std::uint32_t pick = citizen % suited;
     for (std::size_t i = 0; i < models_.size(); ++i)
-        if (models_[i].citizens >> kind & 1u && pick-- == 0) return static_cast<int>(i);
+        if (models_[i].users(modelMask_) >> kind & 1u && pick-- == 0) return static_cast<int>(i);
     return -1;
 }
 
@@ -181,11 +181,15 @@ bool Pedestrians::depart(std::uint32_t citizen, std::uint8_t kind, Vec3 from, Ve
 void Pedestrians::setStrollers(std::size_t count) {
     if (models_.empty() || cells_.empty()) return;
     std::erase_if(people_, [&](const Person& p) { return p.citizen == kStroller && strollers_ > count && strollers_--; });
+    std::vector<std::uint16_t> looks;
+    for (std::size_t i = 0; i < models_.size(); ++i)
+        if (models_[i].users(modelMask_)) looks.push_back(static_cast<std::uint16_t>(i));
+    if (looks.empty()) return;
     for (; strollers_ < count; ++strollers_) {
         const float pick = random_.unit() * cumulative_.back();
         const auto i = std::min<std::size_t>(static_cast<std::size_t>(std::upper_bound(cumulative_.begin(), cumulative_.end(), pick) - cumulative_.begin()), cells_.size() - 1);
         Person p;
-        p.model = static_cast<std::uint16_t>(random_.below(static_cast<std::uint32_t>(models_.size())));
+        p.model = looks[random_.below(static_cast<std::uint32_t>(looks.size()))];
         p.x = static_cast<int>(cells_[i] % pavements_.width);
         p.z = static_cast<int>(cells_[i] / pavements_.width);
         p.side = random_.range(0.1f, 1.1f);

@@ -32,7 +32,7 @@ Reference: Steam build 302439 for macOS, with add-ons, tested on macOS (Apple M1
 | Music and background sound | Partial | Choice by era and area as in the game; areas are estimated. Samples checked, not listened to |
 | Sounds of vehicles and buildings | Not implemented | |
 | Road traffic | Partial | Homes, jobs, plans, destinations, cars, speeds and trips for work follow the game's data. Fewer cars than in the saved games, see below |
-| Pedestrians | Partial | Citizens walk to places up to 250 m away and cross streets. The walk to and from a parked car is missing; half of the people only stroll |
+| Pedestrians | Partial | Plans, jobs and choice of a place follow the engine; looks follow the years. Citizens walk to places up to 250 m away and cross streets. The walk to and from a parked car is missing; half of the people only stroll |
 | Traffic lights, accidents, trains, planes | Not implemented | |
 | Scripts | Partial | The interpreter runs the game's interface scripts: all menus and the loading screen work (`--original-ui`). A sandbox game loads and runs at the chosen speed under the game's panels, with working graphs; vehicles, tools and stops are still stand-ins |
 | Bus lines | Partial | Stops, lines, vehicles of the year and passengers, with the original models and names. Built by simulated clicks. Cars wait behind a stopped bus |

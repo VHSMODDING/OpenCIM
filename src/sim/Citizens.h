@@ -50,6 +50,11 @@ public:
     Citizens(const City& city, const CitizenRules& rules, const RoadNetwork& network, std::vector<ParkingSpot> parking, std::vector<Choice> choices,
              std::size_t count, Tint tint, std::uint64_t seed, unsigned modelMask = ~0u);
 
+    /// What the scripts set as the economy goes: percent of the citizens who lose
+    /// their job at each plan, chances of the reasons, weight of prices.
+    void setJoblessRate(int percent) { joblessRate_ = static_cast<std::uint32_t>(std::clamp(percent, 0, 100)); }
+    CitizenRules& rules() { return rules_; }
+
     /// The eras whose cars are in use (`modelMask` of the scripts). Who owns
     /// another car changes it little by little.
     void setModelMask(unsigned mask) { modelMask_ = mask; }
@@ -86,7 +91,7 @@ public:
 private:
     static constexpr std::uint32_t kNone = 0xFFFFFFFF;
     /// A step of a plan: home, work, or a visit.
-    enum class Stop : std::uint8_t { Home, Work, Shopping, Leisure, Duty };
+    enum class Stop : std::uint8_t { Home, Work, Shopping, Leisure, Government, Duty };
     static constexpr std::size_t kMaxPlan = 8;
 
     struct Building {
@@ -118,8 +123,11 @@ private:
 
     /// Draws a vehicle for a duty, or an own car (None): a model, -1 for no car.
     std::int16_t drawVehicle(const Citizen& c, Visit duty);
-    /// Draws a building by its places, favouring close ones.
-    std::uint32_t near(const Pool& pool, std::uint32_t from, float range);
+    /// Draws a building by its places, favouring those close to home.
+    std::uint32_t near(const Pool& pool, std::uint32_t home);
+    bool closeEnough(std::uint32_t home, std::uint32_t place);
+    void findWork(Citizen& c);
+    void dismiss(Citizen& c);
     void makePlan(Citizen& c);
     std::uint32_t destination(const Citizen& c, Stop stop);
     void leave(std::uint32_t id, Traffic& traffic, Pedestrians& pedestrians, Transit& transit);
@@ -129,7 +137,10 @@ private:
     void park(Citizen& c);
     void unpark(Citizen& c);
 
-    const CitizenRules& rules_;
+    CitizenRules rules_;
+    std::array<std::vector<std::uint32_t>, kCitizenKinds> freeWork_; ///< buildings with a place, once per place
+    float cellSize_ = 3;
+    std::uint32_t joblessRate_ = 2; ///< economy.script with a fair economy
     Tint tint_;
     std::vector<Building> buildings_;
     std::array<Pool, kVisitKinds> visits_;

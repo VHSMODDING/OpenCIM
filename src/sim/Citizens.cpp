@@ -14,24 +14,10 @@ constexpr float kRetry = 5;       // seconds before another attempt to leave
 constexpr float kAnyCost = 1e9f;
 constexpr int kMaxTries = 4;
 
-// Measured on the saved scenarios: a place is chosen in proportion to its
-// number of places times exp(-distance / range). These ranges fit best.
-constexpr float kShoppingRange = 1500, kLeisureRange = 1000, kWorkRange = 1500;
-// Share of the blue and white collars, business people and students with a job.
-constexpr float kEmployed = 0.95f;
-// Share of the citizens who are at home when a scenario starts.
-constexpr float kAtHome = 0.39f;
-
-// Which places a plan holds, measured on 18,900 plans of scenario 4. The order
-// of the stops is random. Nobody in the twelve saved scenarios is on the way to
-// GRID_VISIT_GOVERNMENT, although the scripts give it a probability.
-struct PlanShare {
-    float share;
-    bool work, shopping, leisure;
-};
-constexpr PlanShare kWorkerPlans[] = {{0.29f, true, false, false}, {0.16f, false, true, false}, {0.15f, true, true, false}, {0.15f, false, false, true},
-                                      {0.14f, true, false, true},  {0.06f, false, true, true},  {0.05f, true, true, true}};
-constexpr PlanShare kOtherPlans[] = {{0.39f, false, true, false}, {0.31f, false, true, true}, {0.30f, false, false, true}};
+// FUN_100ce420, FUN_100ce5d0: places are drawn at random, up to 32 times, and
+// taken with the chance n / (n + distance^2), distance from home in cells.
+constexpr int kDraws = 32;
+constexpr float kNear2 = 131072;
 
 float flat2(Vec3 a, Vec3 b) { return (a.x - b.x) * (a.x - b.x) + (a.z - b.z) * (a.z - b.z); }
 
@@ -53,7 +39,7 @@ Citizens::Citizens(const City& city, const CitizenRules& rules, const RoadNetwor
                    std::size_t count, Tint tint, std::uint64_t seed, unsigned modelMask)
     : rules_(rules), tint_(std::move(tint)), parking_(std::move(parking)), choices_(std::move(choices)), modelMask_(modelMask), random_(seed) {
     std::vector<std::pair<std::uint32_t, std::uint8_t>> homes; // building, kind
-    std::array<Pool, kCitizenKinds> works;
+    cellSize_ = city.map.cellSize;
     // Lanes where a car can stop: ordinary road, which leads on.
     constexpr float kTile = 40;
     const auto key = [](Vec3 p, int dx, int dz) {
@@ -87,7 +73,7 @@ Citizens::Citizens(const City& city, const CitizenRules& rules, const RoadNetwor
         b.works = p.def->places.works;
         for (std::uint8_t k = 0; k < kCitizenKinds; ++k) {
             homes.insert(homes.end(), p.def->places.homes[k], {index, k});
-            works[k].add(index, p.def->places.works[k]);
+            freeWork_[k].insert(freeWork_[k].end(), p.def->places.works[k], index);
         }
         for (std::size_t v = 0; v < kVisitKinds; ++v) visits_[v].add(index, p.def->places.visits[v]);
         buildings_.push_back(b);
@@ -97,31 +83,22 @@ Citizens::Citizens(const City& city, const CitizenRules& rules, const RoadNetwor
     // One citizen per home place, unless the map says otherwise.
     const std::size_t places = homes.size();
     for (std::size_t i = 0; i < places; ++i) std::swap(homes[i], homes[i + random_.below(static_cast<std::uint32_t>(places - i))]);
-    std::array<std::size_t, kCitizenKinds> population{};
     citizens_.resize(count);
     for (std::size_t i = 0; i < count; ++i) {
         citizens_[i].home = citizens_[i].place = homes[i % places].first;
         citizens_[i].kind = homes[i % places].second;
-        ++population[citizens_[i].kind];
     }
     for (Citizen& c : citizens_) {
-        const float jobs = works[c.kind].total() / static_cast<float>(population[c.kind]);
-        if (random_.unit() < std::min(kEmployed, jobs)) c.work = near(works[c.kind], c.home, kWorkRange);
-        if (c.work != kNone) {
-            const Building& b = buildings_[c.work];
-            if (random_.unit() * b.works[c.kind] < b.duties[c.kind].jobs) c.duty = b.duties[c.kind].visit;
-        }
+        if (random_.below(100) >= joblessRate_) findWork(c);
         c.car = c.vehicle = drawVehicle(c, Visit::None);
         c.eagerness = random_.unit();
         owners_ += c.car >= 0;
 
-        // As when the game starts a scenario: some at home, the others at the
-        // first stop of their plan, all somewhere in the middle of a cycle.
-        if (random_.unit() > kAtHome) {
-            makePlan(c);
-            if (const std::uint32_t at = destination(c, c.plan[c.planned - 1u]); at != kNone) c.place = at;
-            --c.planned;
-        }
+        // Anywhere in a plan just made, home included (assumed).
+        makePlan(c);
+        for (std::uint32_t k = random_.below(c.planned); k > 0 && c.planned > 1; --k) --c.planned;
+        if (const std::uint32_t at = destination(c, c.plan[c.planned - 1u]); at != kNone) c.place = at;
+        --c.planned;
         const float lo = rules_.minCycle * rules_.minCycle, hi = rules_.maxCycle * rules_.maxCycle;
         c.timer = random_.unit() * std::sqrt(lo + random_.unit() * (hi - lo));
     }
@@ -153,58 +130,80 @@ void Citizens::setDrivers(std::size_t count) {
     }
 }
 
-std::uint32_t Citizens::near(const Pool& pool, std::uint32_t from, float range) {
-    std::uint32_t b = kNone;
-    for (int i = 0; i < 40; ++i) {
-        b = pool.pick(random_);
-        if (b == kNone || random_.unit() < std::exp(-std::sqrt(flat2(buildings_[b].position, buildings_[from].position)) / range)) break;
+bool Citizens::closeEnough(std::uint32_t home, std::uint32_t place) {
+    const float cells2 = flat2(buildings_[home].position, buildings_[place].position) / (cellSize_ * cellSize_);
+    return random_.unit() <= kNear2 / (kNear2 + cells2);
+}
+
+std::uint32_t Citizens::near(const Pool& pool, std::uint32_t home) {
+    for (int i = 0; i < kDraws; ++i) {
+        const std::uint32_t b = pool.pick(random_);
+        if (b == kNone || closeEnough(home, b)) return b;
     }
-    return b;
+    return kNone;
+}
+
+void Citizens::findWork(Citizen& c) {
+    auto& places = freeWork_[c.kind];
+    for (int i = 0; i < kDraws && !places.empty(); ++i) {
+        const std::size_t at = random_.below(static_cast<std::uint32_t>(places.size()));
+        if (!closeEnough(c.home, places[at])) continue;
+        c.work = places[at];
+        places[at] = places.back();
+        places.pop_back();
+        const Building& b = buildings_[c.work];
+        c.duty = random_.unit() * b.works[c.kind] < b.duties[c.kind].jobs ? b.duties[c.kind].visit : Visit::None;
+        return;
+    }
+}
+
+void Citizens::dismiss(Citizen& c) {
+    freeWork_[c.kind].push_back(c.work);
+    c.work = kNone;
+    c.duty = Visit::None;
 }
 
 void Citizens::makePlan(Citizen& c) {
-    const bool works = c.work != kNone;
-    float pick = random_.unit();
-    const PlanShare* chosen = nullptr;
-    const auto choose = [&](const auto& plans) {
-        chosen = &plans[0];
-        for (const PlanShare& p : plans) {
-            chosen = &p;
-            if ((pick -= p.share) < 0) break;
-        }
-    };
-    if (works) choose(kWorkerPlans);
-    else choose(kOtherPlans);
-    Stop stops[3];
+    // FUN_100cbd50: three draws among work, shopping and leisure by the
+    // chances of setReasonProbability, those drawn twice kept once. The last
+    // reason, the government, is only reached when the chances leave room.
+    const CitizenRules::Reasons& chance = rules_.reasons[c.kind];
+    std::array<Stop, kMaxPlan> stops{};
     std::uint32_t n = 0;
-    if (chosen->work) stops[n++] = Stop::Work;
-    if (chosen->shopping) stops[n++] = Stop::Shopping;
-    if (chosen->leisure) stops[n++] = Stop::Leisure;
-    for (std::uint32_t i = 0; i + 1 < n; ++i) std::swap(stops[i], stops[i + random_.below(n - i)]);
-
-    c.planned = 0;
-    c.plan[c.planned++] = Stop::Home;
-    for (std::uint32_t i = 0; i < n; ++i) {
-        c.plan[c.planned++] = stops[i];
+    std::array<bool, 5> seen{};
+    for (int i = 0; i < 3; ++i) {
+        float pick = c.work != kNone ? static_cast<float>(random_.below(100)) : chance.work + random_.unit() * (100 - chance.work);
+        Stop stop = Stop::Government;
+        if (pick < chance.work) stop = Stop::Work;
+        else if ((pick -= chance.work) < chance.shopping) stop = Stop::Shopping;
+        else if ((pick -= chance.shopping) < chance.leisure) stop = Stop::Leisure;
+        bool& already = seen[static_cast<std::size_t>(stop) % seen.size()];
+        if (already) continue;
+        already = true;
+        stops[n++] = stop;
         // A trip for work leads from the workplace and back to it.
-        if (stops[i] == Stop::Work && c.duty != Visit::None && random_.unit() < rules_.dutyProbability[static_cast<std::size_t>(c.duty)]) {
-            c.plan[c.planned++] = Stop::Duty;
-            c.plan[c.planned++] = Stop::Work;
+        if (stop == Stop::Work && c.duty != Visit::None && random_.unit() < rules_.dutyProbability[static_cast<std::size_t>(c.duty)]) {
+            stops[n++] = Stop::Duty;
+            stops[n++] = Stop::Work;
         }
     }
+    c.planned = 0;
+    c.plan[c.planned++] = Stop::Home;
+    while (n > 0) c.plan[c.planned++] = stops[--n];
 }
 
 std::uint32_t Citizens::destination(const Citizen& c, Stop stop) {
-    const auto visit = [&](Visit v, float range) { return near(visits_[static_cast<std::size_t>(v)], c.place, range); };
+    const auto visit = [&](Visit v) { return near(visits_[static_cast<std::size_t>(v)], c.home); };
     switch (stop) {
     case Stop::Home: return c.home;
     case Stop::Work: return c.work;
-    case Stop::Shopping: return visit(Visit::Shopping, kShoppingRange);
-    case Stop::Leisure: return visit(Visit::Leisure, kLeisureRange);
+    case Stop::Shopping: return visit(Visit::Shopping);
+    case Stop::Leisure: return visit(Visit::Leisure);
+    case Stop::Government: return visit(Visit::Government);
     case Stop::Duty: break;
     }
     const bool emergency = c.duty == Visit::Injury || c.duty == Visit::Fire || c.duty == Visit::Police;
-    return visits_[static_cast<std::size_t>(emergency ? Visit::Emergency : c.duty)].pick(random_);
+    return visit(emergency ? Visit::Emergency : c.duty);
 }
 
 void Citizens::park(Citizen& c) {
@@ -260,7 +259,15 @@ std::size_t Citizens::joblessOf(std::size_t kind) const {
 
 void Citizens::leave(std::uint32_t id, Traffic& traffic, Pedestrians& pedestrians, Transit& transit) {
     Citizen& c = citizens_[id];
-    if (c.planned == 0) makePlan(c);
+    if (c.planned == 0) {
+        // FUN_100d18f0: before each plan, a job may be lost or found.
+        if (random_.below(100) < joblessRate_) {
+            if (c.work != kNone) dismiss(c);
+        } else if (c.work == kNone) {
+            findWork(c);
+        }
+        makePlan(c);
+    }
     const Stop stop = c.plan[c.planned - 1u];
     const float cycle = random_.range(rules_.minCycle, rules_.maxCycle);
     if (c.tries == 0) c.target = destination(c, stop);

@@ -4,6 +4,7 @@
 #include "sim/Agent.h"
 #include "sim/RoadNetwork.h"
 
+#include <array>
 #include <cstdint>
 #include <functional>
 #include <utility>
@@ -43,7 +44,14 @@ public:
         float speed = 1.4f;        ///< m/s
         float cycleSeconds = 1.1f; ///< of the walk animation at that speed
         std::uint16_t frames = 1;
-        std::uint8_t citizens = 0x7F; ///< bit per kind of citizen
+        /// Per era, a bit for each kind of citizen it stands for.
+        std::array<std::uint8_t, 4> citizens{0x7F, 0x7F, 0x7F, 0x7F};
+        /// The kinds it stands for in the eras of a model mask.
+        unsigned users(unsigned mask) const {
+            unsigned kinds = 0;
+            for (unsigned era = 0; era < citizens.size(); ++era) kinds |= mask >> era & 1u ? citizens[era] : 0u;
+            return kinds;
+        }
     };
     struct Person {
         std::uint16_t model = 0;
@@ -57,6 +65,8 @@ public:
     };
 
     Pedestrians(Pavements pavements, std::vector<Model> models, std::vector<float> cellWeights, std::uint64_t seed);
+    /// The eras of the people who set out from now on.
+    void setModelMask(unsigned mask) { modelMask_ = mask; }
     /// Number of passers-by without a destination.
     void setStrollers(std::size_t count);
     /// Sends a citizen from one building to another. False without a way.
@@ -88,6 +98,7 @@ private:
     std::vector<float> cumulative_;
     std::vector<Person> people_;
     std::size_t strollers_ = 0;
+    unsigned modelMask_ = ~0u;
     std::vector<std::uint32_t> arrivals_;
     Random random_;
 };

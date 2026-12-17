@@ -153,9 +153,11 @@ Simulation::Simulation(const Vfs& vfs, const City& city, const Options& options)
     suggestedDrivers_ = static_cast<std::size_t>(static_cast<float>(citizens_->owners()) * CitizenRules::carMultiplier(population));
 
     std::vector<Pedestrians::Model> people;
-    std::map<std::string, unsigned> names; // model, kinds of citizens
+    std::map<std::string, std::array<std::uint8_t, 4>> names; // model, kinds of citizens in each era
     for (const CitizenRules::Character& c : rules_.characters)
-        if (c.eras & mask && city.catalog.find(c.model)) names[c.model] |= 1u << c.citizen;
+        if (city.catalog.find(c.model))
+            for (unsigned e = 0; e < 4; ++e)
+                if (c.eras >> e & 1u) names[c.model][e] |= static_cast<std::uint8_t>(1u << c.citizen);
     for (const auto& [name, users] : names) {
         const ObjectDef* def = city.catalog.find(name);
         try {
@@ -165,7 +167,7 @@ Simulation::Simulation(const Vfs& vfs, const City& city, const Options& options)
             m.speed = def->speed;
             m.cycleSeconds = kind.walk->seconds;
             m.frames = static_cast<std::uint16_t>(WalkCycle::kFrames);
-            m.citizens = static_cast<std::uint8_t>(users);
+            m.citizens = users;
             people.push_back(m);
             kinds_.push_back(std::move(kind));
         } catch (const std::exception& e) {
@@ -184,6 +186,7 @@ Simulation::Simulation(const Vfs& vfs, const City& city, const Options& options)
         }
     pedestrians_ = std::make_unique<Pedestrians>(std::move(pavements), std::move(people), std::move(cellWeights), seed + 1);
 
+    pedestrians_->setModelMask(mask);
     // The saved scenarios show about twice as many people as citizens on the
     // way somewhere. The others stand around attractions; here they stroll.
     if (walkable > 0) pedestrians_->setStrollers(citizens_->count() / 50);
@@ -715,6 +718,8 @@ void Simulation::step(float seconds) {
         for (std::size_t i = 0; i < tickets.size(); ++i) tickets[i] = static_cast<float>(company_.policy.tickets[i]);
         transit_->setFares(tickets, company_.policy.stopCare);
         citizens_->setPriceMultiplier(1.7f - company_.history(7) * 0.14f); // economy.script
+        const float hardship = 3.0f - company_.history(1) * 0.6f;
+        citizens_->setJoblessRate(static_cast<int>(1 + hardship * hardship));
     }
     citizens_->step(seconds, *traffic_, *pedestrians_, *transit_);
     transit_->step(seconds, *traffic_);

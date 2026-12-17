@@ -58,7 +58,10 @@ public:
     const RoadNetwork& network() const { return *network_; }
     const Traffic& traffic() const { return *traffic_; }
     const Citizens& citizens() const { return *citizens_; }
-    void setModelMask(unsigned mask) { citizens_->setModelMask(mask); }
+    void setModelMask(unsigned mask) {
+        citizens_->setModelMask(mask);
+        pedestrians_->setModelMask(mask);
+    }
     /// Off while the game fills the streets: tickets and repairs cost nothing.
     void setPaying(bool on) { paying_ = on; }
     void resetTrips() { citizens_->resetTrips(); }

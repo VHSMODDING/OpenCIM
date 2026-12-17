@@ -59,6 +59,7 @@ Usage: opencim-cli [--game DIR] [--verbose] COMMAND
                      what it shows
   scripts [TEXT]     parse every game script whose path contains TEXT, report failures
   walks MAP...       check the passengers of saved games against the walking distances of the engine
+  jobs MAP...        compare who has a job in saved games and in OpenCiM
   check              read and parse every file of the installation
 
 The game files stay the property of their owners: do not redistribute them.
@@ -138,13 +139,6 @@ int near(const Vfs& vfs, const std::string& path, float x, float z, float radius
 
 /// For study: how the rail tiles of saved games sit on the roads, through
 /// the ports of both (see sim/Rails.h).
-/// Checks MetroLayout against the metro of saved games: the piece it picks for
-/// each saved track node, and what it places with each saved station.
-/// Passengers of the saved games against the engine's walking rules: is each
-/// one's trip, from the place it starts to its target, possible with the
-/// saved lines? `rules` 0: the engine's (catchment 100 m for bus and tram, 150 m
-/// for the others, 150 m along each axis at the end, changes within the larger
-/// catchment), 1: the distances measured before (140 m, 200 m, 140 m).
 /// Parses every script of the game and reports those that fail.
 int scriptStudy(const Vfs& vfs, const std::string& filter) {
     std::size_t total = 0, failed = 0, statements = 0;
@@ -209,6 +203,50 @@ int uiRun(const Vfs& vfs, double seconds, const std::string& userDir, const std:
     return engine.interpreter().errors().empty() ? 0 : 1;
 }
 
+/// Jobs: how many citizens of each class of the saved games have none, how many
+/// work places the buildings give them, and the same in OpenCiM.
+int jobStudy(const Vfs& vfs, const std::vector<std::string>& maps) {
+    for (const std::string& path : maps) {
+        const City city = City::load(vfs, path);
+        const auto raw = vfs.read(path);
+        ByteReader file(raw);
+        file.skip(8);
+        ByteReader r(file.view(file.remaining()));
+        r.skip(24);
+        std::array<std::size_t, kCitizenKinds> all{}, jobless{}, places{};
+        while (r.remaining() >= 8) {
+            const std::uint32_t type = r.u32();
+            ByteReader c(r.view(r.u32()));
+            if (type != 0x07070000) continue;
+            c.skip(4 + 35 * 4);
+            while (c.remaining() >= 8) {
+                const std::uint32_t t = c.u32();
+                ByteReader one(c.view(c.u32()));
+                if (t != 0x07070100 || one.remaining() < 56) continue;
+                const std::size_t kind = one.u32() & 0xf;
+                one.skip(40);
+                if (kind >= all.size()) continue;
+                ++all[kind];
+                jobless[kind] += one.u32() == 0;
+            }
+        }
+        for (const Placement& p : city.placements)
+            for (std::size_t k = 0; k < places.size(); ++k) places[k] += p.def->places.works[k];
+        const Simulation sim(vfs, city);
+        std::printf("%s\n", path.c_str());
+        for (std::size_t k = 0; k < places.size(); ++k)
+            std::printf("  class %zu: saved %6zu, without a job %5.1f %%; work places %6zu; OpenCiM %6zu, without a job %5.1f %%\n", k, all[k],
+                        all[k] ? 100.0 * static_cast<double>(jobless[k]) / static_cast<double>(all[k]) : 0.0, places[k], sim.citizens().countOf(k),
+                        sim.citizens().countOf(k) ? 100.0 * static_cast<double>(sim.citizens().joblessOf(k)) / static_cast<double>(sim.citizens().countOf(k)) : 0.0);
+    }
+    return 0;
+}
+
+/// Passengers of the saved games against the engine's walking rules: is each
+/// one's trip, from the place it starts to its target, possible with the
+/// saved lines? `rules` 0: the engine's (catchment 100 m for bus and tram, 150 m
+/// for the others, 150 m along each axis at the end, changes within the larger
+/// catchment), 1: the distances measured before (140 m, 200 m, 140 m).
 int walkStudy(const Vfs& vfs, const std::vector<std::string>& maps) {
     std::size_t riders = 0, explained[2] = {0, 0};
     std::vector<float> firstWalk;
@@ -286,6 +324,8 @@ int walkStudy(const Vfs& vfs, const std::vector<std::string>& maps) {
     return 0;
 }
 
+/// Checks MetroLayout against the metro of saved games: the piece it picks for
+/// each saved track node, and what it places with each saved station.
 int metroStudy(const Vfs& vfs, const std::vector<std::string>& maps) {
     int same = 0, total = 0, kidsSame = 0, kidsTotal = 0;
     for (const std::string& path : maps) {
@@ -586,6 +626,7 @@ int run(std::vector<std::string> args) {
     if (command == "info") return info(vfs, args[1]);
     if (command == "city") return cityReport(vfs, args[1]);
     if (command == "rails" && args.size() > 1) return railStudy(vfs, {args.begin() + 1, args.end()});
+    if (command == "jobs" && args.size() > 1) return jobStudy(vfs, {args.begin() + 1, args.end()});
     if (command == "walks" && args.size() > 1) return walkStudy(vfs, {args.begin() + 1, args.end()});
     if (command == "metro" && args.size() > 1) return metroStudy(vfs, {args.begin() + 1, args.end()});
     if (command == "near" && args.size() == 5)

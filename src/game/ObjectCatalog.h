@@ -61,6 +61,7 @@ struct ObjectDef {
     std::uint32_t slope = 0;
     bool tunnel = false, bridge = false; ///< GRID_ITEM_TUNNEL, GRID_ITEM_BRIDGE
     bool optional = false;               ///< GRID_ITEM_OPTIONAL: left out where something is in the way
+    bool hiddenFar = false;              ///< GRID_ITEM_HIDE_LOD: not drawn where the lighter meshes are
     int height = 0, negHeight = 0;       ///< cells above and below the item's height; 0 when the script says nothing, as in the engine
     /// What the script's onPlace adds with the item, in its own cells: a named
     /// object (x, y in cells, z, quarter turns) or a track piece of a type

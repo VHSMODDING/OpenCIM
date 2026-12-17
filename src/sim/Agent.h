@@ -13,6 +13,7 @@ struct Agent {
     Vec3 position;
     float yaw = 0, pitch = 0; ///< radians; the model's front is its -z side
     Vec3 tint{1, 1, 1};
+    bool marked = false; ///< shown in red: it would go, or cannot be built
 };
 
 /// Small deterministic generator, so that a seed always gives the same city.

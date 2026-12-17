@@ -157,7 +157,7 @@ int scriptStudy(const Vfs& vfs, const std::string& filter) {
 
 /// Runs the game's interface without a window for `seconds`, then prints
 /// the errors and the visible controls with their text.
-int uiRun(const Vfs& vfs, double seconds, const std::string& userDir, const std::vector<std::string>& actions) {
+int uiRun(Vfs& vfs, double seconds, const std::string& userDir, const std::vector<std::string>& actions) {
     ui::UiEngine engine(vfs, userDir.empty() ? userDataDir() / "userdata" : std::filesystem::path(userDir));
     engine.interpreter().log = [](const std::string& s) { std::printf("| %s\n", s.c_str()); };
     engine.start(1440, 900);

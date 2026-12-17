@@ -21,8 +21,8 @@ namespace ocim {
 
 TextureCache::TextureCache(const Vfs& vfs) : vfs_(vfs), s3tc_(gl::hasExtension("GL_EXT_texture_compression_s3tc")) {
     if (gl::hasExtension("GL_EXT_texture_filter_anisotropic")) {
-        glGetFloatv(GL_MAX_TEXTURE_MAX_ANISOTROPY_EXT, &anisotropy_);
-        anisotropy_ = std::min(anisotropy_, 8.0f); // the game's default setting
+        glGetFloatv(GL_MAX_TEXTURE_MAX_ANISOTROPY_EXT, &maxAnisotropy_);
+        anisotropy_ = std::min(maxAnisotropy_, 8.0f); // the game's default setting
     }
     const std::uint32_t pixel = 0xFFFFFFFF;
     white_ = {0, 1, 1};
@@ -41,6 +41,17 @@ void TextureCache::clear() {
     for (auto& [path, t] : textures_)
         if (t.id != white_.id) glDeleteTextures(1, &t.id);
     textures_.clear();
+}
+
+void TextureCache::setAnisotropy(int samples) {
+    const float wanted = std::clamp(static_cast<float>(samples), 1.0f, maxAnisotropy_);
+    if (wanted == anisotropy_) return;
+    anisotropy_ = wanted;
+    for (const auto& [path, t] : textures_) {
+        if (t.id == white_.id) continue;
+        glBindTexture(GL_TEXTURE_2D, t.id);
+        glTexParameterf(GL_TEXTURE_2D, GL_TEXTURE_MAX_ANISOTROPY_EXT, anisotropy_);
+    }
 }
 
 const TextureCache::Texture& TextureCache::get(const std::string& path) {

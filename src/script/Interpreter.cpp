@@ -61,6 +61,22 @@ bool isReference(const Value& v) {
     return c && c->name == "@";
 }
 
+/// A reference to a value of its own, which the variable it came from now holds too.
+Value box(Value initial) {
+    auto cell = std::make_shared<Value>(std::move(initial));
+    auto setter = std::make_shared<Callable>();
+    setter->name = "@set";
+    setter->native = [cell](Interpreter&, const std::vector<Value>& a) {
+        *cell = a.empty() ? Value() : a[0];
+        return Value();
+    };
+    auto getter = std::make_shared<Callable>();
+    getter->name = "@";
+    getter->native = [cell](Interpreter&, const std::vector<Value>&) { return *cell; };
+    getter->setter = setter;
+    return Value(getter);
+}
+
 std::int64_t asInt(const Value& v) { return v.toInt(); }
 
 bool isFloat(const Value& v) { return v.type() == Value::Type::Float; }
@@ -495,6 +511,30 @@ void Interpreter::step(ThreadState& t) {
         Value& v = f.locals[static_cast<std::size_t>(in.a)];
         if (isReference(v) && v.callable()->setter) call(Value(v.callable()->setter), {st.back()});
         else v = st.back();
+        return;
+    }
+    case Opcode::RefLocal: {
+        Value& v = f.locals[static_cast<std::size_t>(in.a)];
+        if (!isReference(v)) v = box(v);
+        st.push_back(v);
+        return;
+    }
+    case Opcode::RefVar: {
+        // As StoreVar finds it: a variable of the function, maybe new. Those of the
+        // object and the globals are read and written where they are: the general way.
+        const std::string& n = names(in.a);
+        Value* target = nullptr;
+        if (f.named)
+            if (const auto it = f.named->find(n); it != f.named->end()) target = &it->second;
+        const bool known = target || (f.self && f.self->variables.contains(n)) || (!f.self && globals.contains(n));
+        if (!target && !known) {
+            if (!f.named) f.named = std::make_shared<std::unordered_map<std::string, Value>>();
+            target = &((*f.named)[n] = Value::undefined());
+        }
+        if (!target) return;
+        if (!isReference(*target)) *target = box(*target);
+        st.push_back(*target);
+        f.pc = static_cast<std::size_t>(in.b);
         return;
     }
     case Opcode::MakeReference: {

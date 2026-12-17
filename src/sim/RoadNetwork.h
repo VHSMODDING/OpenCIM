@@ -108,7 +108,7 @@ public:
     std::uint32_t conflict(const Lane& l, std::uint32_t i) const { return conflicts_[l.firstConflict + i]; }
 
     const std::vector<StopSite>& stopSites() const { return stopSites_; }
-    /// Lanes of a metro track or station of the map, by its index in GridMap::items: first and count.
+    /// Lanes of a track, rails, a dock or a heliport of the map, by its index in GridMap::items: first and count.
     std::pair<std::uint32_t, std::uint32_t> itemLanes(std::uint32_t item) const {
         const auto it = itemLanes_.find(item);
         return it == itemLanes_.end() ? std::pair<std::uint32_t, std::uint32_t>{0, 0} : it->second;

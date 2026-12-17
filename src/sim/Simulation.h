@@ -139,11 +139,43 @@ public:
     /// "track" tool lays them. Pays for each new piece.
     RailLayout::Plan planRails(Vec3 from, Vec3 to) const { return rails_->plan(from, to); }
     const RailLayout& rails() const { return *rails_; }
-    bool layRails(Vec3 from, Vec3 to);
+    bool layRails(Vec3 from, Vec3 to) { return layRails(rails_->plan(from, to)); }
+    /// Pays for the pieces and lays them. Stops on rails that get replaced go on on the new ones.
+    bool layRails(const RailLayout::Plan& plan);
+
+    /// Something that stands in the city, for the tools: an item of the map by
+    /// its index in GridMap::items, or a number with one of these bits.
+    using Thing = std::uint32_t;
+    static constexpr Thing kBuiltThing = MetroLayout::kLaid; ///< a piece of buildMetro
+    static constexpr Thing kRailThing = 0x40000000;          ///< a piece of layRails
+    static constexpr Thing kStopThing = 0x20000000;          ///< a stop built since, by its place in the network
+    static constexpr Thing kNothing = 0xFFFFFFFF;
+    /// Its model and where it stands, or none when it is gone.
+    std::optional<Placement> standing(Thing thing) const;
+    /// What was built since the start and still stands, stops left out.
+    std::vector<Thing> builtThings() const;
+    /// The thing that a part belongs to (stairs, platforms), or itself.
+    Thing wholeOf(Thing thing) const;
+    /// What goes away with a thing: itself first, then its parts; with `all`, also what hangs on it. Tracks next
+    /// to it only lose a connection, see demolish().
+    std::vector<Thing> partsOf(Thing thing, bool all = false) const;
+    /// The stop or platform that a thing is, or Transit::kNone.
+    std::uint32_t siteOf(Thing thing) const;
+    /// The thing that a stop is.
+    Thing thingOf(std::uint32_t site) const;
+    /// Takes a thing and its parts away, as the bulldozer of the original
+    /// (FUN_100fa330): the tracks and rails next to it lose their connection, or
+    /// go as well when no piece fits. Nothing is paid here. Refused while a
+    /// line uses a stop that would go.
+    bool demolish(Thing thing);
+    /// Places of stops that became others when rails were replaced, since the last call: before and after.
+    std::vector<std::pair<std::uint32_t, std::uint32_t>> takeMovedStops() { return std::exchange(movedStops_, {}); }
+    /// Marks in the city the ground covered and uncovered by what was built and demolished.
+    void settleGround(City& city);
     /// 20.00 a piece in game.script, before inflation. That it is per piece is assumed.
     /// What rails cost today, as hoverinfo.script's onHoverConstruct: each new
-    /// piece at the price of its class, less the price of the piece it replaces
-    /// (the road, or rails laid before). Below 0 the company gets money back.
+    /// piece at the price of its class, less the price of the rails it replaces.
+    /// The road stays: it is still under the rails in the saved games.
     Money railsPrice(const RailLayout::Plan& plan) const;
     /// The pieces the player laid that are still there.
     std::size_t railPieces() const;
@@ -154,6 +186,7 @@ public:
     /// A station or the ramp between the tunnel and the ground, centred on a
     /// point. Also a dock ("dock", with its stairs and platform) or a heliport.
     MetroLayout::Plan planStation(const std::string& name, Vec3 centre, int rotation, int level = MetroLayout::kDefaultLevel) const;
+    Placement placeOf(const MetroLayout::Piece& piece) const { return metro_->place(piece); }
     /// What a plan costs today: each new item at its price after inflation,
     /// less the items it replaces (hoverinfo.script, onHoverConstruct).
     Money metroPrice(const MetroLayout::Plan& plan) const;
@@ -163,7 +196,14 @@ public:
     std::size_t metroPieces() const;
     /// Items of the map taken away since the start, to hide: replaced tracks, trees.
     const std::vector<std::uint32_t>& removedItems() const { return removedItems_; }
+    /// The city as it stands now, for a saved game: what was built and taken
+    /// away, the stops and their names, the lines and their vehicles. The people
+    /// and the traffic are not kept (assumed acceptable: the city fills again).
+    /// The constructor brings its lines back.
+    GridMap saveMap() const;
     void setLineActive(std::uint32_t line, bool active) { transit_->setActive(line, active, *traffic_); }
+    /// The agent that shows a model at a place, or none when it is not one of kinds().
+    std::optional<Agent> pieceAgent(const ObjectDef& def, Vec3 position, float yaw) const;
     /// The model of a stop, to show it before it is built. No kind: nothing to show.
     /// The $attractiveness of the stop model that a place gets with that look.
     float stopAppeal(std::uint32_t site, std::uint8_t look) const;
@@ -212,6 +252,7 @@ private:
         std::uint16_t kind = 0;
         bool shown = false;
         std::uint32_t firstLane = 0, laneCount = 0;
+        std::uint32_t site = Transit::kNone; ///< of a platform
         bool removed = false;
     };
     std::unique_ptr<MetroLayout> metro_;
@@ -219,6 +260,22 @@ private:
     std::unordered_map<const ObjectDef*, std::uint16_t> metroKinds_;
     mutable std::unordered_map<const ObjectDef*, std::vector<RoadNetwork::TileLane>> metroLanes_;
     std::vector<std::uint32_t> removedItems_;
+    std::vector<bool> itemGone_;
+    std::vector<std::uint32_t> itemPlacement_; ///< index in City::placements by item, kNoItem if none
+    void hideItem(std::uint32_t item);
+    /// Takes away and adds the pieces of a plan, without paying.
+    void build(const MetroLayout::Plan& plan);
+    void build(const RailLayout::Plan& plan);
+    /// Stops that stand on a lane range.
+    std::vector<std::uint32_t> stopsOn(std::uint32_t firstLane, std::uint32_t laneCount) const;
+    std::pair<std::uint32_t, std::uint32_t> railLanes(std::uint32_t tile) const;
+    void dropStop(std::uint32_t site);
+    std::vector<std::pair<std::uint32_t, std::uint32_t>> movedStops_;
+    struct GroundChange {
+        Placement place;
+        bool covered = false;
+    };
+    std::vector<GroundChange> groundChanges_;
     const Vfs& vfs_;
     Texts texts_;
     /// A refusal naming an object by its text key ("$building_villa01") gets the English name.

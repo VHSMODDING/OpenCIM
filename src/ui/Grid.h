@@ -78,13 +78,29 @@ public:
     /// A stop that is only shown, for the tool that builds it.
     std::shared_ptr<GridStop> plannedStop(std::uint32_t site, std::uint8_t look);
     /// What the player's tool would build, to show it in the view.
-    std::optional<Agent> preview;
+    std::vector<Agent> preview;
+    /// What the player's tool would take away of the map, to mark it in the view: indices in GridMap::items.
+    std::vector<std::uint32_t> marked;
+    /// A piece that is only shown, for the tool that builds it.
+    std::shared_ptr<GridPiece> plannedPiece(const Placement& placement);
+    /// The object of something that stands in the city, or null.
+    std::shared_ptr<GridThing> thing(Simulation::Thing thing);
+    /// After something was built or demolished: objects of the stops that
+    /// moved, went or came. `names`: for the stops and pieces at these places.
+    void changed(const std::vector<std::pair<Vec3, std::string>>& names = {});
+    /// `viewMode` is GRID_VIEW_UNDERGROUND: tunnels show, the ground above does not.
+    bool underground() const;
 
     /// Where a point of the map (OpenCiM's coordinates) shows in the main
     /// view, in window pixels, or none if it is behind the camera.
     std::optional<std::pair<float, float>> project(Vec3 point) const;
     /// Point of the ground under a place of the window.
     std::optional<Vec3> ground(float x, float y) const;
+    /// Where the line of sight crosses that height.
+    std::optional<Vec3> atHeight(float x, float y, float height) const;
+    /// What the bulldozer points at: the closest object whose box the line of
+    /// sight goes through. Roads and railways of the city are left out.
+    Simulation::Thing pickThing(float x, float y) const;
     /// What the player points at: a vehicle, a stop or a building.
     std::shared_ptr<GridThing> pick(float x, float y, bool stopsOnly);
 
@@ -101,10 +117,12 @@ private:
         float width = 0, height = 0, tanY = 0;
     };
     std::optional<Projection> projection() const;
+    std::optional<Vec3> sight(float x, float y) const; ///< direction of the line of sight
     /// Runs the script next to a mesh, which describes the type.
     void describe(script::Interpreter& in, const std::shared_ptr<Stub>& type, const std::string& model, const std::string& source, const std::vector<Value>& args);
 
     std::unique_ptr<City> city_;
+    std::string picture_; ///< the map seen from above (<map>.dds), or ""
     std::unique_ptr<Simulation> sim_;
     std::shared_ptr<GridLink> link_;
     std::shared_ptr<Stub> citizens_;
@@ -113,6 +131,7 @@ private:
     std::unordered_map<std::uint32_t, std::shared_ptr<GridVehicle>> vehicles_;
     std::unordered_map<std::uint32_t, std::shared_ptr<GridPlace>> places_;
     std::unordered_map<std::uint32_t, std::weak_ptr<GridCitizen>> people_;
+    std::unordered_map<std::uint32_t, std::shared_ptr<GridPiece>> pieces_; ///< by Simulation::Thing
     mutable std::uint64_t projected_ = 0; ///< the frame projection_ is for
     mutable std::optional<Projection> projection_;
     std::map<std::string, ObjectType> types_;
@@ -167,9 +186,11 @@ public:
     void pointerMoved() override;
     void pointerLeft() override;
     void pressed(int button) override;
+    void released(int button) override;
 
 private:
-    enum Mode : std::int64_t { kSelect = 1, kAddStop = 9, kCreateStop = 10 }; ///< GRIDMODE_*
+    enum Mode : std::int64_t { kSelect = 1, kLayTrack = 6, kPlace = 7, kRemove = 8, kAddStop = 9, kCreateStop = 10, kLayRails = 17 }; ///< GRIDMODE_*
+    bool builds() const { return mode_ == kLayTrack || mode_ == kPlace || mode_ == kCreateStop || mode_ == kLayRails; }
     /// Another tool starts with nothing chosen, then onModeChange is fired.
     void setMode(std::int64_t mode);
     /// What the tool is on, null: nothing. The add stop tool tries the stop on its line.
@@ -177,12 +198,39 @@ private:
     /// Takes a tried stop off the line again.
     void untry();
     bool apply();
-    /// The create stop tool shows its stop at the place nearest to the pointer, or none.
-    void plan(std::uint32_t site);
-    /// The tools that show what they would build: where the pointer is now.
-    void aim();
+    /// What a tool would do where the pointer is, and what it shows.
+    struct Project {
+        std::uint32_t site = Transit::kNone;     ///< create stop
+        RailLayout::Plan rails;                  ///< tram rails
+        MetroLayout::Plan metro;                 ///< tracks and stations
+        Simulation::Thing thing = Simulation::kNothing; ///< bulldozer
+        std::vector<std::shared_ptr<GridThing>> added, replaced;
+        bool valid = false; ///< applyTool would do it
+        bool empty() const { return added.empty() && replaced.empty(); }
+    };
+    /// Forgets what was planned; the scripts hear of the new project with onHoverConstruct or onHoverDemolish.
+    void plan(Project project);
+    /// The tools that build or demolish: looks where the pointer is now.
+    /// `always`: also when nothing seems to have changed.
+    void aim(bool always = false);
+    Project projectStop() const;
+    Project projectRails() const;
+    Project projectTracks() const;
+    Project projectStation() const;
+    Project projectRemoval(Simulation::Thing thing) const;
+    void show(Project& project, const MetroLayout::Plan& plan) const;
+    /// Where the pointer is on the ground, or on the level of the tool underground.
+    std::optional<Vec3> pointed() const;
+    void cancel();
 
-    std::shared_ptr<GridStop> planned_;
+    Project project_;
+    std::array<std::int64_t, 4> aimed_{}; ///< what the project was made for: cells and tool
+    std::optional<Vec3> start_;           ///< where the button went down
+    bool dragging_ = false;
+    /// The scripts asked canApplyTool and have not decided yet: they may be
+    /// waiting for an answer to a dialog. What was planned stays as it is.
+    bool deciding_ = false;
+    bool told_ = false; ///< the scripts last heard of a project that was not empty
     std::int64_t mode_ = 0;
     std::shared_ptr<GridThing> hovered_;
     std::shared_ptr<GridLine> line_; ///< toolLine

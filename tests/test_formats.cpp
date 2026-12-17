@@ -108,6 +108,57 @@ TEST_CASE("grid") {
     abuse(data, GridMap::parse);
 }
 
+TEST_CASE("a map written by OpenCiM reads back") {
+    GridMap map;
+    map.width = 3;
+    map.depth = 2;
+    map.cells.resize(6);
+    map.cells[4] = {-302, 0x2000};
+    map.names = {"road", "rails", "stop_tram01_small", "tram01"};
+    GridMap::Item road;
+    road.x = 1;
+    road.height = 512;
+    GridMap::Item rails = road;
+    rails.name = 1;
+    rails.parent = 1;
+    rails.rotation = 3;
+    rails.flags = GridMap::Item::kPart | 2;
+    GridMap::Item stop = road;
+    stop.name = 2;
+    stop.z = 1;
+    map.items = {road, rails, stop};
+    map.labels = {"", "", "Dam"};
+    GridMap::SavedLine line;
+    line.type = 1;
+    line.active = true;
+    line.ticket = 380;
+    line.stops = {2, 2};
+    line.vehicles.push_back({1, {"tram01", "tram01"}, 0.6f, 1200});
+    map.lines = {line};
+
+    const GridMap back = GridMap::parse(map.write());
+    CHECK(back.width == 3);
+    CHECK(back.cells[4].height == -302);
+    CHECK(back.cells[4].water());
+    CHECK(back.names == map.names);
+    REQUIRE(back.items.size() == 3);
+    CHECK(back.items[1].rotation == 3);
+    CHECK(back.items[1].parent == 1);
+    CHECK(back.items[1].part());
+    CHECK(back.items[1].textureVariation() == 2);
+    CHECK(back.items[2].z == 1);
+    CHECK(back.labels == map.labels);
+    REQUIRE(back.lines.size() == 1);
+    CHECK(back.lines[0].type == 1);
+    CHECK(back.lines[0].active);
+    CHECK(back.lines[0].ticket == 380);
+    CHECK(back.lines[0].stops == line.stops);
+    REQUIRE(back.lines[0].vehicles.size() == 1);
+    CHECK(back.lines[0].vehicles[0].lastStop == 1);
+    CHECK(back.lines[0].vehicles[0].units == line.vehicles[0].units);
+    CHECK(back.lines[0].vehicles[0].distance == 1200);
+}
+
 TEST_CASE("the population is read from a saved map") {
     CHECK(GridMap::parse(synthetic::grid(1, 1, {}, {})).citizens == 0);
     Bytes data = synthetic::grid(1, 1, {}, {});

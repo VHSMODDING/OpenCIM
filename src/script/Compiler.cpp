@@ -476,6 +476,16 @@ private:
             }
             if (n.op == Op::Reference) {
                 const Node& target = *n.kid(0);
+                // A variable of the function: the caller sees what the callee writes, even
+                // after a wait (mainmenu.script hands @$value to ui.script's dialog).
+                std::size_t boxed = SIZE_MAX;
+                if (target.kind == Kind::Variable && !global_) {
+                    if (const std::int32_t s = slot(target.text); s >= 0) {
+                        emit(Opcode::RefLocal, s);
+                        return;
+                    }
+                    if (scope_->fn->function) boxed = emit(Opcode::RefVar, name(target.text.substr(1)));
+                }
                 const std::int32_t f = closure("@", {}, {}, [&] {
                     expression(target);
                     emit(Opcode::Return);
@@ -492,6 +502,7 @@ private:
                     emit(Opcode::MakeClosure, set, 0);
                     emit(Opcode::MakeReference);
                 }
+                if (boxed != SIZE_MAX) scope_->fn->code[boxed].b = static_cast<std::int32_t>(here());
                 return;
             }
             expression(*n.kid(0));

@@ -12,6 +12,7 @@
 #include "sim/Simulation.h"
 #include "steam/SteamLocator.h"
 #include "ui/Grid.h"
+#include "game/GraphicsSettings.h"
 #include "ui/UiEngine.h"
 
 #include <doctest/doctest.h>
@@ -19,6 +20,8 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <fstream>
+#include <iterator>
 #include <set>
 #include <tuple>
 
@@ -26,7 +29,7 @@ using namespace ocim;
 
 namespace {
 
-const Vfs* game() {
+Vfs* game() {
     static const std::unique_ptr<Vfs> vfs = [] {
         auto v = std::make_unique<Vfs>();
         const auto install = locateGame();
@@ -451,13 +454,9 @@ TEST_CASE("rails laid round a block carry a new tram line") {
         REQUIRE(plan.refusal.empty());
         pieces += plan.changes.size();
         spent += simulation.railsPrice(plan);
-        // hoverinfo.script: the class of each new piece less that of the road it replaces.
+        // hoverinfo.script: the class of each new piece; the road under it stays.
         Money expected = 0;
-        for (const auto& change : plan.changes) {
-            expected += simulation.company().price(MetroLayout::price(*change.piece.def));
-            if (const ObjectDef* road = simulation.rails().mapPiece(change.tile); road && simulation.rails().laidOn(change.tile) == RailLayout::kNone)
-                expected -= simulation.company().price(MetroLayout::price(*road));
-        }
+        for (const auto& change : plan.changes) expected += simulation.company().price(MetroLayout::price(*change.piece.def));
         if (i == 0) CHECK(simulation.railsPrice(plan) == expected);
         REQUIRE(simulation.layRails(corners[i], corners[(i + 1) % 4]));
     }
@@ -493,10 +492,35 @@ TEST_CASE("rails laid round a block carry a new tram line") {
     REQUIRE(made->vehicles.size() == 1);
     CHECK(made->vehicles[0].metres > 200);
     MESSAGE(simulation.railPieces() << " pieces, " << made->carried << " passengers, " << made->vehicles[0].metres << " m");
+
+    // Saved, then loaded as the game loads userdata/saves/NAME: the rails, the
+    // stops and the line are those of the map now, and the tram runs again.
+    const auto dir = std::filesystem::temp_directory_path() / "opencim-test-save";
+    std::filesystem::create_directories(dir);
+    const Bytes grid = simulation.saveMap().write();
+    std::ofstream(dir / "map.grid", std::ios::binary).write(reinterpret_cast<const char*>(grid.data()), static_cast<std::streamsize>(grid.size()));
+    std::ofstream(dir / "map.scenario") << vfs->readText("metro/maps/berlin.scenario");
+    Vfs* files = game();
+    files->mountDirectory(dir, "userdata/saves/test/");
+    const City saved = City::load(*files, "userdata/saves/test/map.grid");
+    CHECK(saved.map.items.size() == city.map.items.size() - simulation.removedItems().size() + simulation.railPieces() + 2);
+    Simulation again(*files, saved, Simulation::Options{1, 0, false}); // as the game loads it: no time goes by
+    REQUIRE(again.transit().lines().size() == 1);
+    const Transit::Line& loaded = again.transit().lines()[0];
+    CHECK(loaded.transport == 1);
+    REQUIRE(loaded.stops.size() == 2);
+    for (std::size_t i = 0; i < 2; ++i)
+        CHECK(length(again.transit().sites()[loaded.stops[i]].position - transit.sites()[made->stops[i]].position) < 3);
+    REQUIRE(loaded.vehicles.size() == 1);
+    CHECK(loaded.vehicles[0].type == type);
+    CHECK(loaded.vehicles[0].metres == doctest::Approx(made->vehicles[0].metres).epsilon(0.01));
+    const double driven = loaded.vehicles[0].metres;
+    for (int i = 0; i < 400; ++i) again.update(1);
+    CHECK(again.transit().lines()[0].vehicles[0].metres > driven + 200);
 }
 
 TEST_CASE("scripts build stops, make a line and run buses on it") {
-    const Vfs* vfs = game();
+    Vfs* vfs = game();
     if (!vfs) return;
     ui::UiEngine engine(*vfs, std::filesystem::temp_directory_path() / "opencim-test-grid");
     script::Interpreter& in = engine.interpreter();
@@ -815,6 +839,45 @@ TEST_CASE("a new line can be built in a city") {
     CHECK(transit.depot().front().condition == 1); // no wear in the depot
     simulation.removeLine(line);
     CHECK(transit.stats().aboard + transit.stats().waiting == 0);
+}
+
+TEST_CASE("the game's graphics menu has and saves OpenCiM's settings") {
+    Vfs* vfs = game();
+    if (!vfs) return;
+    const auto user = std::filesystem::temp_directory_path() / "opencim-test-graphics";
+    std::filesystem::remove_all(user);
+    std::filesystem::create_directories(user);
+    GraphicsSettings g;
+    std::string file = g.writeTo(vfs->readText("metro/defaults/settings.script"));
+    file.replace(file.find("$language = \"\""), 14, "$language = \"en_US\"");
+    std::ofstream(user / "settings.script", std::ios::binary) << file;
+
+    ui::UiEngine engine(*vfs, user);
+    engine.start(1440, 900);
+    const auto run = [&](double seconds) {
+        for (double t = 0; t < seconds; t += 1.0 / 30) engine.update(1.0 / 30);
+    };
+    run(12);
+    REQUIRE(engine.act("click:Settings"));
+    run(3);
+    REQUIRE(engine.act("click:Graphics"));
+    run(3);
+    engine.mouseMove(271, 639); // the box of the simplified models
+    engine.mouseButton(0, true);
+    engine.mouseButton(0, false);
+    run(1);
+    const int before = engine.settingsWrites();
+    REQUIRE(engine.act("click:OK"));
+    run(1);
+    CHECK(engine.settingsWrites() > before);
+    for (const std::string& e : engine.interpreter().errors()) FAIL_CHECK(e);
+
+    std::ifstream in(user / "settings.script", std::ios::binary);
+    g.read(std::string(std::istreambuf_iterator<char>(in), {}));
+    CHECK_FALSE(g.lightModels);
+    CHECK(g == GraphicsSettings{.lightModels = false});
+    in.close();
+    std::filesystem::remove_all(user);
 }
 
 }

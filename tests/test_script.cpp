@@ -300,6 +300,24 @@ start(["a", "b"]);
     CHECK(f.var(o, "out").string() == "ab");
 }
 
+TEST_CASE("each object is a key of its own in a map") {
+    Fixture f;
+    f.in.define("thing", [](Interpreter&, const std::vector<Value>&) { return Value(std::static_pointer_cast<Object>(std::make_shared<Thing>())); });
+    const auto o = f.run(R"(
+$m = map [];
+$a = thing();
+$b = thing();
+$m[$a] = 1;
+$other = defined $m[$b];
+$m[$b] = 2;
+$sum = $m[$a] * 10 + $m[$b];
+)");
+    REQUIRE(o);
+    CHECK(f.in.errors().empty());
+    CHECK_FALSE(f.var(o, "other").truthy());
+    CHECK(f.var(o, "sum").toInt() == 12);
+}
+
 #include "ui/Text.h"
 
 TEST_CASE("number patterns print integers with fixed decimals") {
@@ -308,4 +326,56 @@ TEST_CASE("number patterns print integers with fixed decimals") {
     CHECK(expandPattern("%it,d.20", {Value(std::int64_t{-123456})}) == "-1,234.56");
     CHECK(expandPattern("%ip20", {Value(std::int64_t{7})}) == "07");
     CHECK(expandPattern("%0 %%", {Value(std::int64_t{5})}) == "5 %");
+}
+
+TEST_CASE("a value given by reference is written back after a wait") {
+    // As mainmenu.script's showDialog hands @$value to ui.script's, which waits for the player.
+    Fixture f;
+    const auto o = f.run(R"(
+$answer = 0;
+function ask($text, $value = "") {
+  wait_until $answer != 0;
+  $value = "t1";
+  return true;
+}
+function dialog() {
+  $value = "";
+  loop {
+    $result = ask("x", @$value);
+    if ($result) break;
+  }
+  echo "got " + $value;
+}
+thread :: dialog();
+)");
+    REQUIRE(o);
+    f.in.update(0.1);
+    f.in.update(0.1);
+    f.in.run("$answer = 1;", "answer.script", o);
+    f.in.update(0.1);
+    f.in.update(0.1);
+    CHECK(f.in.errors().empty());
+    CHECK(std::find(f.said.begin(), f.said.end(), "got t1") != f.said.end());
+}
+
+TEST_CASE("exported variables go into a copy of the object's own script") {
+    // scenario.script saves a scenario so, then calls its functions from the saved file.
+    Fixture f;
+    f.in.writer = [&](const std::string& p, const std::string& text, bool) {
+        f.files[p] = text;
+        return true;
+    };
+    f.files["level.scenario"] = "$money = 100;\n$cityID = \"amsterdam\";\nfunction mainloop($p) { return 7; }\n";
+    const auto o = f.run(R"(
+$s = load "/level.scenario";
+$s.$money = 250;
+$s.exportVariablesTo("memory/saved.scenario", "money");
+)");
+    REQUIRE(o);
+    CHECK(f.in.errors().empty());
+    const std::string& saved = f.files["memory/saved.scenario"];
+    CHECK(saved.find("$money = 250;") != std::string::npos);
+    CHECK(saved.find("$money = 100;") == std::string::npos);
+    CHECK(saved.find("$cityID = \"amsterdam\";") != std::string::npos);
+    CHECK(saved.find("function mainloop") != std::string::npos);
 }

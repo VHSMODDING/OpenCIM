@@ -45,7 +45,11 @@ Item:
 | i16 | Height |
 | u16 | z, in cells |
 | u32 | 1 + index of the parent item, 0 for none. Always an earlier item |
-| u32 | Flags. Bits 0-1: texture variation. Others unknown |
+| u32 | Flags. Bits 0-1: texture variation. Bit 25 (`0x2000000`): a part of its parent, such as the pillar of a bridge or the stairs of a station; they are demolished together (`FUN_100fa330`). Others unknown |
+
+OpenCiM writes maps in this layout for its saved games, with the items built since (rails as children of the road under
+them, metro pieces as parts of what they came with, new stops), their labels and the lines. The state of the traffic,
+people on foot and citizens is not written.
 
 ## Placing objects
 
@@ -298,12 +302,12 @@ unless noted.
   `tram-deadend.dds`. Trams do not turn round at the end of the rails: lines need loops. OpenCiM carries the rails straight
   across the first and last tile of a stretch.
 - **Price of rails.** What the player pays is computed by `onHoverConstruct` in `hoverinfo.script`: each new piece at its
-  price, less the price of each piece it replaces (the engine, `FUN_100f3dc0`, puts the replaced road in the list). A
+  price, less the price of the rails it replaces (`FUN_100f83e0` and `FUN_100f5520`: only rails go in the list, and the
+  road stays under them, as in the saved games. `FUN_100f3dc0`, quoted here before, belongs to the tool for alleys). A
   piece's price is its `$price`, or else that of its type, straight or diagonal (a diagonal piece has only odd connection
   bits): small rails 20.00 / 28.00, large and avenue rails 40.00 / 28.00, small road 20.00 / 28.00, large road 80.00 /
-  57.00, avenue 120.00 / 85.00. Each amount goes through the inflation of the day. Rails on a small road thus cost nothing,
-  and on a large road or an avenue the company gets money back, as in the original. The 20.00 of the build menu is only
-  shown on its button. No upkeep for rails in `player.script`, only for vehicles and stops.
+  57.00, avenue 120.00 / 85.00. Each amount goes through the inflation of the day. The 20.00 of the build menu is
+  the price of a piece on a small road. No upkeep for rails in `player.script`, only for vehicles and stops.
 - Not done yet: trams and cars seeing each other where rails cross or share a road.
 
 ## Metro
@@ -374,7 +378,10 @@ parts on scenarios 4 to 7 and 12 and Munich 4.
   Each amount goes through the inflation of the day.
 - *Assumed*: the height range of an item is its `height` and `negHeight` in cells times 256; ground tracks follow the
   rounded average ground without levelling it; stairs are placed with the station's corner cell.
-- Not done yet: demolishing, joining a new track to a parallel one beside it, and some special cases of the overlap test
+- Demolishing (`FUN_100fa330`): a part stands for its parent, and what hangs on that goes too. The tracks next to it lose
+  their connection: another piece takes their place, or they go as well when none fits. A slope becomes flat at the end
+  that stays.
+- Not done yet: joining a new track to a parallel one beside it, and some special cases of the overlap test
   (`FUN_100ea530`).
 
 ## Boats
@@ -448,3 +455,10 @@ Cars on the road after 10 minutes in OpenCiM, compared with the saved games:
 
 "Before": car owners always drove; "now": the engine's choice between line, car and walking. The remaining difference
 is not explained. No factor was added to hide it.
+
+## Underground view
+
+`viewMode` `GRID_VIEW_UNDERGROUND` (`0x180`) shows only the items of type flag `GRID_ITEM_TUNNEL` (`FUN_100e8250`). The
+ground is cut in blocks of 16 x 16 cells; a block holds a count of the tunnel items that reach it, one cell around their
+footprint (`FUN_100d4a50`). In a block with tunnels the ground is dug down to -0x800 height units (-24 m), with walls of
+`earthMaterial` along the blocks without (`FUN_100d6ab0`). ui.script lowers the camera by 14 m.

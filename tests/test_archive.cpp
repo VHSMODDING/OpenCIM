@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "Synthetic.h"
+#include "vfs/GsWriter.h"
 #include "vfs/Vfs.h"
 
 #include <doctest/doctest.h>
@@ -19,6 +20,22 @@ TEST_CASE("entries are listed and decompressed") {
     CHECK(a.read(a.entries()[0]) == Bytes{'h', 'e', 'l', 'l', 'o'});
     CHECK(a.read(a.entries()[1]).empty());
     CHECK(a.read(a.entries()[2]) == Bytes(large.begin(), large.end()));
+}
+
+TEST_CASE("an archive written as the game's writePackage reads back") {
+    synthetic::TempDir dir;
+    const std::string large(100000, 'y');
+    const auto path = dir.write("save.gs", writeGsArchive({{"map.grid", Bytes(large.begin(), large.end())}, {"empty.txt", {}}, {"game.campaign", Bytes{'$', 'a'}}}));
+    const GsArchive a(path);
+    REQUIRE(a.entries().size() == 3);
+    CHECK(a.mountPoint() == "save/");
+    CHECK(a.read(a.entries()[0]) == Bytes(large.begin(), large.end()));
+    CHECK(a.read(a.entries()[1]).empty());
+    CHECK(a.entries()[2].name == "game.campaign");
+    // A saved game shows as the folder the scripts read it from.
+    Vfs vfs;
+    vfs.mountArchive(path, "userdata/saves/save/");
+    CHECK(vfs.readText("userdata/saves/save/game.campaign") == "$a");
 }
 
 TEST_CASE("mount point comes from the location chunk") {

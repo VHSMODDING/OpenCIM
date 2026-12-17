@@ -2,6 +2,7 @@
 #include "sim/Metro.h"
 
 #include <algorithm>
+#include <bit>
 #include <cmath>
 
 namespace ocim {
@@ -118,12 +119,16 @@ MetroLayout::MetroLayout(const City& city) : city_(city) {
         const ObjectDef* def = city.catalog.find(city.map.names[item.name]);
         if (!def || def->type == "GRID_ITEM_MARKER") continue;
         defs_[i] = def;
+        if (item.parent) {
+            parents_[i] = item.parent - 1;
+            children_[item.parent - 1].push_back(i);
+        }
         addBlocks(i, *def, item.rotation, item.x, item.z, item.height);
         const auto kind = metroKind(def->type);
         if (!kind || def->stop || !def->connections) continue;
         const auto [nx, nz] = nodeOf(*def, item.rotation, item.x, item.z);
         const bool subway = *kind == Kind::Subway;
-        Node n{i, turn(static_cast<std::uint8_t>(def->connections >> 24), item.rotation), item.height, *kind, def->slope != 0};
+        Node n{i, turn(static_cast<std::uint8_t>(def->connections >> 24), item.rotation), item.height, *kind, def->slope != 0, climb(*def, item.rotation)};
         const std::uint64_t k = key(nx, nz, subway, item.height);
         nodes_[k] = n;
         nodeOfId_[i] = k;
@@ -133,6 +138,12 @@ MetroLayout::MetroLayout(const City& city) : city_(city) {
 std::uint64_t MetroLayout::key(int nx, int nz, bool subway, int height) {
     return static_cast<std::uint64_t>(static_cast<std::uint16_t>(nx)) | static_cast<std::uint64_t>(static_cast<std::uint16_t>(nz)) << 16 |
            static_cast<std::uint64_t>(subway) << 32 | static_cast<std::uint64_t>(static_cast<std::uint16_t>(subway ? height : 0)) << 40;
+}
+
+std::int8_t MetroLayout::climb(const ObjectDef& def, int rotation) {
+    if (!def.slope) return -1;
+    // Towards its first connection, see model().
+    return static_cast<std::int8_t>(std::countr_zero(turn((def.connections >> 24) & 0x55 ? 0x04 : 0x02, rotation)));
 }
 
 const MetroLayout::Node* MetroLayout::node(int nx, int nz, bool subway, int height) const {
@@ -623,16 +634,19 @@ void MetroLayout::finish(Plan& plan, const std::unordered_set<std::uint32_t>& re
     }
     // What stands in the way. Optional children (the pillars) are left out.
     std::vector<Piece> kept;
-    for (const Piece& p : plan.pieces) {
+    std::vector<std::uint32_t> at(plan.pieces.size(), kNone); // where each goes in `kept`
+    for (std::size_t i = 0; i < plan.pieces.size(); ++i) {
+        const Piece& p = plan.pieces[i];
         const std::string why = check ? blocked(p, replaced, plan.removed) : std::string();
-        if (why.empty()) {
-            kept.push_back(p);
-            continue;
+        if (!why.empty()) {
+            if (p.def->optional) continue;
+            if (plan.refusal.empty()) plan.refusal = why;
         }
-        if (p.def->optional) continue;
-        if (plan.refusal.empty()) plan.refusal = why;
+        at[i] = static_cast<std::uint32_t>(kept.size());
         kept.push_back(p);
     }
+    for (Piece& p : kept)
+        if (p.parent != kNone) p.parent = at[p.parent];
     plan.pieces = std::move(kept);
     plan.prices.clear();
     for (const Piece& p : plan.pieces) plan.prices.push_back(price(*p.def));
@@ -645,8 +659,83 @@ void MetroLayout::finish(Plan& plan, const std::unordered_set<std::uint32_t>& re
     }
 }
 
+std::uint32_t MetroLayout::rootOf(std::uint32_t id) const {
+    for (auto it = parents_.find(id); it != parents_.end() && part(id) && defOf(it->second); it = parents_.find(id)) id = it->second;
+    return id;
+}
+
+std::vector<std::uint32_t> MetroLayout::familyOf(std::uint32_t id, bool all) const {
+    std::vector<std::uint32_t> found{id};
+    for (std::size_t i = 0; i < found.size(); ++i)
+        if (const auto c = children_.find(found[i]); c != children_.end())
+            std::copy_if(c->second.begin(), c->second.end(), std::back_inserter(found), [&](std::uint32_t child) { return all || part(child); });
+    return found;
+}
+
+MetroLayout::Plan MetroLayout::planRemoval(std::uint32_t id) const {
+    Plan plan;
+    if (!defOf(rootOf(id))) {
+        plan.refusal = "Nothing there.";
+        return plan;
+    }
+    std::unordered_set<std::uint32_t> gone;
+    std::map<std::uint64_t, std::uint8_t> left; // nodes that lose connections, and those they keep
+    std::vector<std::uint32_t> open{rootOf(id)};
+    while (!open.empty()) {
+        const std::uint32_t item = open.back();
+        open.pop_back();
+        if (!defOf(item) || !gone.insert(item).second) continue;
+        plan.removed.push_back(item);
+        if (const auto c = children_.find(item); c != children_.end()) open.insert(open.end(), c->second.begin(), c->second.end());
+        const auto at = nodeOfId_.find(item);
+        if (at == nodeOfId_.end()) continue;
+        left.erase(at->second);
+        const Node& node = nodes_.at(at->second);
+        const int nx = static_cast<std::int16_t>(at->second & 0xFFFF), nz = static_cast<std::int16_t>(at->second >> 16 & 0xFFFF);
+        for (int k = 0; k < 8; ++k) {
+            if (!(node.connections >> k & 1)) continue;
+            const int ox = nx + kDx[k] * kStep, oz = nz + kDz[k] * kStep, back = (k + 4) & 7;
+            // The closest track there that comes this way; slopes may be half a step lower or higher.
+            const Node* other = nullptr;
+            std::uint64_t key = 0;
+            for (const auto& [otherKey, n] : nodes_)
+                if ((otherKey & 0xFFFFFFFFu) == (MetroLayout::key(ox, oz, false, 0) & 0xFFFFFFFFu) && (n.connections >> back & 1) && !gone.contains(n.id) &&
+                    std::abs(n.height - node.height) <= kRise && (!other || std::abs(n.height - node.height) < std::abs(other->height - node.height))) {
+                    other = &n;
+                    key = otherKey;
+                }
+            if (!other) continue;
+            const auto known = left.find(key);
+            const auto rest = static_cast<std::uint8_t>((known == left.end() ? other->connections : known->second) & ~(1u << back));
+            if (rest && model(other->kind, rest)) left[key] = rest;
+            else open.push_back(other->id);
+        }
+    }
+    for (const auto& [k, connections] : left) {
+        const Node& n = nodes_.at(k);
+        const auto m = model(n.kind, connections);
+        const auto [x, z] = cornerOf(*m->def, m->rotation, static_cast<std::int16_t>(k & 0xFFFF), static_cast<std::int16_t>(k >> 16 & 0xFFFF));
+        plan.removed.push_back(n.id);
+        if (const auto c = children_.find(n.id); c != children_.end()) plan.removed.insert(plan.removed.end(), c->second.begin(), c->second.end());
+        // What is left of a slope is flat, at the height of the end it keeps.
+        const int height = n.up >= 0 && (connections >> n.up & 1) ? n.height + kRise : n.height;
+        plan.pieces.push_back({m->def, x, z, height, m->rotation, kNone});
+    }
+    // The pillars of the pieces put back.
+    const std::vector<std::uint32_t> removed = plan.removed;
+    finish(plan, {removed.begin(), removed.end()});
+    plan.refusal.clear(); // what stood there may stay
+    return plan;
+}
+
 std::vector<std::uint32_t> MetroLayout::apply(const Plan& plan) {
     for (const std::uint32_t id : plan.removed) {
+        defs_.erase(id);
+        children_.erase(id);
+        if (const auto p = parents_.find(id); p != parents_.end()) {
+            if (const auto c = children_.find(p->second); c != children_.end()) std::erase(c->second, id);
+            parents_.erase(p);
+        }
         if (const auto it = nodeOfId_.find(id); it != nodeOfId_.end()) {
             if (const auto n = nodes_.find(it->second); n != nodes_.end() && n->second.id == id) nodes_.erase(n);
             nodeOfId_.erase(it);
@@ -665,12 +754,16 @@ std::vector<std::uint32_t> MetroLayout::apply(const Plan& plan) {
         const std::uint32_t id = kLaid | laid_++;
         ids.push_back(id);
         defs_[id] = p.def;
+        if (p.parent != kNone && p.parent < ids.size()) {
+            parents_[id] = ids[p.parent];
+            children_[ids[p.parent]].push_back(id);
+        }
         addBlocks(id, *p.def, p.rotation, p.x, p.z, p.height);
         const auto kind = metroKind(p.def->type);
         if (!kind || p.def->stop || !p.def->connections) continue;
         const auto [nx, nz] = nodeOf(*p.def, p.rotation, p.x, p.z);
         const std::uint64_t k = key(nx, nz, *kind == Kind::Subway, p.height);
-        nodes_[k] = Node{id, turn(static_cast<std::uint8_t>(p.def->connections >> 24), p.rotation), p.height, *kind, p.def->slope != 0};
+        nodes_[k] = Node{id, turn(static_cast<std::uint8_t>(p.def->connections >> 24), p.rotation), p.height, *kind, p.def->slope != 0, climb(*p.def, p.rotation)};
         nodeOfId_[id] = k;
     }
     return ids;

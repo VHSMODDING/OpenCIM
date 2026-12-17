@@ -212,8 +212,10 @@ RailLayout::RailLayout(const Vfs& vfs, const City& city) : set_(vfs, city.catalo
             around(r.point, [&](std::uint32_t j, std::uint8_t q) {
                 const Port& b = tiles_[j].ports[q];
                 if (b.dir == r.dir && near(b.point, r.point, kLink)) {
-                    tiles_[j].rails |= 1u << q;
-                    tiles_[j].fixed = true;
+                    Tile& t = tiles_[j];
+                    t.rails |= 1u << q;
+                    t.fixed = t.fixed || (t.item != kNone && t.item != p.item);
+                    t.item = p.item;
                 }
             });
     }
@@ -351,7 +353,59 @@ RailLayout::Plan RailLayout::plan(Vec3 from, Vec3 to) const {
     return result;
 }
 
+RailLayout::Plan RailLayout::planRemoval(std::uint32_t tile) const {
+    Plan result;
+    if (tile >= tiles_.size() || !tiles_[tile].rails) {
+        result.refusal = "There are no rails there.";
+        return result;
+    }
+    std::map<std::uint32_t, std::uint32_t> left; // tiles that change, and the ports that keep rails
+    std::vector<std::uint32_t> open{tile};
+    while (!open.empty()) {
+        const std::uint32_t i = open.back();
+        open.pop_back();
+        left[i] = 0;
+        for (std::uint32_t k = 0; k < tiles_[i].ports.size(); ++k) {
+            const auto [next, port] = tiles_[i].links[k];
+            if (!(tiles_[i].rails >> k & 1) || next == kNone || !(tiles_[next].rails >> port & 1)) continue;
+            const auto known = left.find(next);
+            const std::uint32_t rest = (known == left.end() ? tiles_[next].rails : known->second) & ~(1u << port);
+            if (known != left.end() && known->second == 0) continue; // goes already
+            // Does it still lead to other rails? In the engine it ends there with
+            // a buffer. Those pieces have no lanes: here the rails just end (see endPorts).
+            bool leads = false;
+            for (std::uint32_t q = 0; q < tiles_[next].ports.size(); ++q) {
+                const auto [beyond, back] = tiles_[next].links[q];
+                const auto state = beyond == kNone ? left.end() : left.find(beyond);
+                leads |= (rest >> q & 1) && beyond != kNone && (tiles_[beyond].rails >> back & 1) && (state == left.end() || state->second != 0);
+            }
+            if (tiles_[next].fixed) continue;
+            if (!leads) open.push_back(next);
+            else if (piece(next, rest)) left[next] = rest;
+        }
+    }
+    for (const auto& [i, ports] : left) {
+        Change c;
+        c.tile = i;
+        c.ports = ports;
+        if (ports) c.piece = *piece(i, ports);
+        result.changes.push_back(c);
+    }
+    return result;
+}
+
+std::uint32_t RailLayout::tileOfLaid(std::uint32_t laid) const {
+    const auto it = std::find_if(tiles_.begin(), tiles_.end(), [&](const Tile& t) { return t.laid == laid; });
+    return it == tiles_.end() || laid == kNone ? kNone : static_cast<std::uint32_t>(it - tiles_.begin());
+}
+
+std::uint32_t RailLayout::tileOfItem(std::uint32_t item) const {
+    const auto it = std::find_if(tiles_.begin(), tiles_.end(), [&](const Tile& t) { return t.item == item; });
+    return it == tiles_.end() || item == kNone ? kNone : static_cast<std::uint32_t>(it - tiles_.begin());
+}
+
 void RailLayout::apply(const Change& change, std::uint32_t laid) {
+    tiles_[change.tile].item = kNone;
     tiles_[change.tile].rails = change.ports;
     tiles_[change.tile].laid = laid;
 }

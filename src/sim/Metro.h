@@ -61,6 +61,25 @@ public:
     Plan planStation(const ObjectDef& station, int x, int z, int rotation, int level = kDefaultLevel, bool check = true) const;
     /// The corner cell of a station centred on a point.
     static std::pair<int, int> stationCorner(const ObjectDef& station, Vec3 centre, int rotation, float cellSize);
+    /// Taking an item away (FUN_100fa330): a part stands for the item it came
+    /// with, and what hangs on that goes too. The tracks next to it lose their
+    /// connection: another piece takes their place, or they go as well when
+    /// there is none. `plan.removed` starts with the item itself.
+    Plan planRemoval(std::uint32_t id) const;
+    /// The item a piece came with, or kNone.
+    std::uint32_t parentOf(std::uint32_t id) const {
+        const auto it = parents_.find(id);
+        return it == parents_.end() ? kNone : it->second;
+    }
+    /// The item a part belongs to (stairs, platforms, pillars), or itself.
+    std::uint32_t rootOf(std::uint32_t id) const;
+    /// An item and its parts; with `all`, also what merely hangs on it (signs on a wall).
+    std::vector<std::uint32_t> familyOf(std::uint32_t id, bool all = false) const;
+    /// What an id is, or null once it is gone.
+    const ObjectDef* defOf(std::uint32_t id) const {
+        const auto it = defs_.find(id);
+        return it == defs_.end() ? nullptr : it->second;
+    }
     /// Records what a plan lays; returns the ids of its pieces, in order.
     std::vector<std::uint32_t> apply(const Plan& plan);
 
@@ -92,6 +111,7 @@ private:
         int height = 0;
         Kind kind = Kind::Subway;
         bool slope = false; ///< slopes are never joined (FUN_100f4790)
+        std::int8_t up = -1; ///< the direction a slope climbs towards
     };
     struct Block {
         std::uint32_t id = kNone;
@@ -101,6 +121,7 @@ private:
         bool subway = false;
     };
     static std::uint64_t key(int nx, int nz, bool subway, int height);
+    static std::int8_t climb(const ObjectDef& def, int rotation);
     const Node* node(int nx, int nz, bool subway, int height) const;
     /// Height of the ground in height units, averaged over cells.
     float ground(int x, int z, int w, int l) const;
@@ -123,6 +144,10 @@ private:
     std::unordered_map<std::uint32_t, std::vector<Block>> blocks_; ///< by cell
     std::unordered_map<std::uint32_t, const ObjectDef*> defs_;     ///< what each id is
     std::unordered_map<std::uint32_t, std::uint64_t> nodeOfId_;
+    std::unordered_map<std::uint32_t, std::uint32_t> parents_;                ///< the item each part came with
+    std::unordered_map<std::uint32_t, std::vector<std::uint32_t>> children_;
+    /// Is it inseparable from its parent?
+    bool part(std::uint32_t id) const { return id & kLaid ? parents_.contains(id) : city_.map.items[id].part(); }
     std::unordered_map<std::uint32_t, std::array<int, 4>> cellsOfId_; ///< x, z, w, l
     bool hasSlope(Kind kind, std::uint8_t connections) const { return models_.contains({static_cast<int>(kind), connections, true}); }
     std::uint32_t laid_ = 0;

@@ -66,6 +66,15 @@ public:
     void setPriceMultiplier(float m) { priceMultiplier_ = m; }
     void step(float seconds, Traffic& traffic, Pedestrians& pedestrians, Transit& transit);
 
+    /// A building was demolished. Its inhabitants move to other homes and its
+    /// workers look for another job (*assumed*: what the engine does with them
+    /// was not read); who is on the way there still goes.
+    void removeBuilding(std::uint32_t placement);
+    /// The stop of some journeys is now another place of the network.
+    void moveStop(std::uint32_t from, std::uint32_t to) {
+        for (auto& [citizen, journey] : journeys_) journey.moveStop(from, to);
+    }
+
     std::size_t count() const { return citizens_.size(); }
     std::size_t owners() const { return owners_; }
     std::size_t drivers() const { return drivers_; }

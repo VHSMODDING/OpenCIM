@@ -2,6 +2,7 @@
 #include "script/Value.h"
 
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 
 namespace ocim::script {
@@ -71,6 +72,12 @@ std::string Value::toString() const {
     case Type::Callable: return "[function]";
     }
     return "";
+}
+
+std::string Value::key() const {
+    // Each object is a key of its own, even among those of one class.
+    if (type() == Type::Object) return "[object " + std::to_string(reinterpret_cast<std::uintptr_t>(std::get<std::shared_ptr<Object>>(v_).get())) + "]";
+    return toString();
 }
 
 std::shared_ptr<Object> Value::object() const {

@@ -80,10 +80,11 @@ public:
 
     void setRect(double x, double y, double w, double h);
     // For controls the engine itself gives a behaviour: the pointer came or
-    // moved over it, left it, a button went down on it; each frame, its place.
+    // moved over it, left it, a button went down on it and up again; each frame, its place.
     virtual void pointerMoved() {}
     virtual void pointerLeft() {}
     virtual void pressed(int) {}
+    virtual void released(int) {}
     virtual void follow() {}
     /// Position in the window.
     double screenLeft() const;

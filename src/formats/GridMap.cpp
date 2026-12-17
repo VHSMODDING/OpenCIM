@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "formats/GridMap.h"
 
+#include <algorithm>
+#include <cstring>
+
 namespace ocim {
 namespace {
 
@@ -63,7 +66,9 @@ GridMap::SavedLine parseLine(ByteReader r, const std::vector<std::string>& names
     GridMap::SavedLine line;
     r.skip(4); // unknown
     line.type = r.u32();
-    r.skip(24); // unknown, vehicles, stops, average wait, ticket price, passengers
+    r.skip(16); // unknown, vehicles, stops, average wait
+    line.ticket = r.f32();
+    r.skip(4); // passengers
     line.active = r.u32() != 0;
     while (!r.atEnd()) {
         const std::uint32_t type = r.u32();
@@ -106,7 +111,142 @@ void parseLines(GridMap& map, ByteReader r) {
     }
 }
 
+class Writer {
+public:
+    Bytes out;
+    void u8(std::uint8_t v) { out.push_back(v); }
+    void u16(std::uint16_t v) { u8(static_cast<std::uint8_t>(v)), u8(static_cast<std::uint8_t>(v >> 8)); }
+    void u32(std::uint32_t v) { u16(static_cast<std::uint16_t>(v)), u16(static_cast<std::uint16_t>(v >> 16)); }
+    void f32(float v) {
+        std::uint32_t bits;
+        std::memcpy(&bits, &v, 4);
+        u32(bits);
+    }
+    void text(const std::string& s) {
+        out.insert(out.end(), s.begin(), s.end());
+        u8(0);
+    }
+    /// Opens a chunk; close() writes its size.
+    std::size_t open(std::uint32_t type) {
+        u32(type);
+        u32(0);
+        return out.size();
+    }
+    void close(std::size_t body) {
+        const auto size = static_cast<std::uint32_t>(out.size() - body);
+        for (int i = 0; i < 4; ++i) out[body - 4 + static_cast<std::size_t>(i)] = static_cast<std::uint8_t>(size >> (8 * i));
+    }
+};
+
 } // namespace
+
+Bytes GridMap::write() const {
+    Writer w;
+    const std::size_t root = w.open(0x07000000);
+    w.u32(width);
+    w.u32(depth);
+    w.f32(cellSize);
+    w.u32(4);
+    w.u32(kGroundLevel);
+    w.u32(0);
+
+    std::size_t c = w.open(0x07010000);
+    for (const Cell& cell : cells) {
+        w.u16(static_cast<std::uint16_t>(cell.height));
+        w.u16(cell.attributes);
+    }
+    w.close(c);
+
+    c = w.open(0x07020000);
+    w.u32(static_cast<std::uint32_t>(names.size()));
+    w.u32(static_cast<std::uint32_t>(items.size()));
+    std::size_t part = w.open(0x07020100);
+    for (const std::string& n : names) w.text(n);
+    while (w.out.size() % 4) w.u8(0);
+    w.close(part);
+    part = w.open(0x07020210);
+    for (const Item& item : items) {
+        w.u16(static_cast<std::uint16_t>((item.name & 0x3FFF) | (item.rotation & 3) << 14));
+        w.u16(item.x);
+        w.u16(static_cast<std::uint16_t>(item.height));
+        w.u16(item.z);
+        w.u32(item.parent);
+        w.u32(item.flags);
+    }
+    w.close(part);
+    if (!labels.empty()) {
+        part = w.open(0x07020310);
+        for (const std::string& l : labels) {
+            w.text(l);
+            while (w.out.size() % 4) w.u8(0); // the chunks start on 4 bytes
+        }
+        w.close(part);
+    }
+    w.close(c);
+
+    if (!lines.empty()) {
+        // Vehicle names, then each line with its stops and vehicles (docs/formats/grid.md).
+        std::vector<std::string> vehicleNames;
+        const auto nameOf = [&](const std::string& n) {
+            const auto it = std::find(vehicleNames.begin(), vehicleNames.end(), n);
+            if (it != vehicleNames.end()) return static_cast<std::uint32_t>(it - vehicleNames.begin());
+            vehicleNames.push_back(n);
+            return static_cast<std::uint32_t>(vehicleNames.size() - 1);
+        };
+        std::size_t vehicles = 0, stops = 0;
+        for (const SavedLine& l : lines) {
+            vehicles += l.vehicles.size();
+            stops += l.stops.size();
+            for (const auto& v : l.vehicles)
+                for (const std::string& u : v.units) nameOf(u);
+        }
+        c = w.open(0x07060000);
+        w.u32(static_cast<std::uint32_t>(vehicleNames.size()));
+        w.u32(static_cast<std::uint32_t>(lines.size()));
+        w.u32(static_cast<std::uint32_t>(vehicles));
+        w.u32(static_cast<std::uint32_t>(stops));
+        part = w.open(0x07060100);
+        for (const std::string& n : vehicleNames) w.text(n);
+        while (w.out.size() % 4) w.u8(0);
+        w.close(part);
+        std::uint32_t vehicle = 0;
+        for (const SavedLine& l : lines) {
+            const std::size_t line = w.open(0x07060200);
+            w.f32(0);
+            w.u32(l.type);
+            w.f32(0);
+            w.u32(static_cast<std::uint32_t>(l.vehicles.size()));
+            w.u32(static_cast<std::uint32_t>(l.stops.size()));
+            w.f32(0);
+            w.f32(l.ticket);
+            w.u32(0);
+            w.u32(l.active ? 1 : 0);
+            for (const std::uint32_t s : l.stops) {
+                const std::size_t stop = w.open(0x07060220);
+                w.u32(s + 1);
+                for (int i = 0; i < 4; ++i) w.u32(0);
+                w.close(stop);
+            }
+            for (const auto& v : l.vehicles) {
+                const std::size_t at = w.open(0x07060210);
+                w.u32(++vehicle);
+                w.u32(l.stops.empty() ? 0 : v.lastStop + 1);
+                for (int i = 0; i < 8; ++i) w.u32(0); // offsets 8 to 39: unknown or the running state
+                w.f32(v.attractiveness);
+                w.f32(v.distance);
+                w.u32(static_cast<std::uint32_t>(v.units.size()));
+                w.u32(0);
+                w.u32(0);
+                for (const std::string& u : v.units) w.u32(nameOf(u));
+                w.close(at);
+            }
+            w.close(line);
+        }
+        w.close(c);
+    }
+    w.close(root);
+    return std::move(w.out);
+}
 
 GridMap GridMap::parse(ByteView data) {
     ByteReader file(data);

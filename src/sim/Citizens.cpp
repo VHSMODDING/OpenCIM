@@ -158,6 +158,29 @@ void Citizens::findWork(Citizen& c) {
     }
 }
 
+void Citizens::removeBuilding(std::uint32_t placement) {
+    const auto b = std::find_if(buildings_.begin(), buildings_.end(), [&](const Building& x) { return x.placement == placement; });
+    if (b == buildings_.end()) return;
+    const auto gone = static_cast<std::uint32_t>(b - buildings_.begin());
+    for (auto& places : freeWork_) std::erase(places, gone);
+    for (Pool& pool : visits_) {
+        Pool rest;
+        for (std::size_t i = 0; i < pool.buildings.size(); ++i)
+            if (pool.buildings[i] != gone) rest.add(pool.buildings[i], pool.cumulative[i] - (i ? pool.cumulative[i - 1] : 0.0f));
+        pool = std::move(rest);
+    }
+    std::array<std::vector<std::uint32_t>, kCitizenKinds> homes;
+    for (const Citizen& c : citizens_)
+        if (c.home != gone) homes[c.kind].push_back(c.home);
+    for (Citizen& c : citizens_) {
+        if (c.work == gone) {
+            c.work = kNone;
+            c.duty = Visit::None;
+        }
+        if (c.home == gone && !homes[c.kind].empty()) c.home = homes[c.kind][random_.below(static_cast<std::uint32_t>(homes[c.kind].size()))];
+    }
+}
+
 void Citizens::dismiss(Citizen& c) {
     freeWork_[c.kind].push_back(c.work);
     c.work = kNone;

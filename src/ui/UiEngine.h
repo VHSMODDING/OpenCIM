@@ -22,7 +22,7 @@ namespace ocim::ui {
 class UiEngine {
 public:
     /// `userDir` holds what the game keeps in its "userdata" folder.
-    UiEngine(const Vfs& vfs, std::filesystem::path userDir);
+    UiEngine(Vfs& vfs, std::filesystem::path userDir);
     ~UiEngine();
     UiEngine(const UiEngine&) = delete;
     UiEngine& operator=(const UiEngine&) = delete;
@@ -77,7 +77,14 @@ public:
     bool writeFile(const std::string& path, const std::string& text, bool append);
     bool fileExists(const std::string& path) const;
     std::vector<std::string> listFiles(const std::string& dir, const std::string& extension) const;
+    /// How often userdata/settings.script was written: a script changed a setting.
+    int settingsWrites() const { return settingsWrites_; }
     std::filesystem::path diskPath(const std::string& userPath) const;
+    /// Makes a folder of userdata (or the archive that stands for it) part of
+    /// the game's files, for what reads them there: a saved game's map.
+    bool mountUserFolder(const std::string& dir);
+    /// writePackage(): an archive of these files, named after their last part.
+    bool writePackage(const std::string& path, const std::vector<std::string>& files);
 
     std::shared_ptr<const Font> font(const std::string& dir, const std::string& language);
     /// Size of a texture of the game, without uploading it.
@@ -123,7 +130,10 @@ private:
     std::shared_ptr<Desktop> inputDesktop() const;
     void sendKey(const std::string& event, const std::string& name);
 
-    const Vfs& vfs_;
+    Vfs& vfs_;
+    /// A file inside the archive that stands for a folder of userdata
+    /// (userdata/saves/NAME.gs for userdata/saves/NAME/), read or only found.
+    std::optional<std::string> packed(const std::string& path, bool read) const;
     std::filesystem::path userDir_;
     script::Interpreter in_;
     std::shared_ptr<script::Object> main_;
@@ -135,6 +145,7 @@ private:
     int pressedButton_ = -1;
     float mouseX_ = 0, mouseY_ = 0, pressX_ = 0, pressY_ = 0;
     bool quit_ = false;
+    int settingsWrites_ = 0;
     std::optional<std::string> url_;
     std::uint64_t frame_ = 0;
     double seconds_ = 0;

@@ -36,3 +36,10 @@ Entry, 0x90 bytes:
 One zlib stream per entry, aligned on 4 bytes. There is no encryption.
 
 The first 4 bytes of an entry are not checked by OpenCiM.
+
+## Writing
+
+OpenCiM writes archives as the game's `writePackage` does, checked against `userdata/state.gs` of the game: no location
+chunk, each file under its own name without folder, data aligned on 4 bytes, then the closing chunk `1` of 44 bytes. Its
+text is ignored when reading; OpenCiM writes its own. A saved game `userdata/saves/NAME.gs` is then read as the folder
+`userdata/saves/NAME/`.

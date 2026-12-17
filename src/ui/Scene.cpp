@@ -181,7 +181,7 @@ void installScene(UiEngine& engine) {
             return Value(std::static_pointer_cast<script::Object>(s));
         });
     }
-    for (const char* fn : {"loadMaterial", "loadObject", "colormap", "findCamera", "writePackage", "validatePackage", "toggle"}) {
+    for (const char* fn : {"loadMaterial", "loadObject", "colormap", "findCamera", "validatePackage", "toggle"}) {
         const std::string name = fn;
         in.define(fn, [&engine, name](Interpreter&, const Args&) {
             engine.stub(name + "()");

@@ -8,8 +8,15 @@ the object), then chunks:
 | Type | Content |
 |---|---|
 | `0x02010000` | Main mesh |
-| `0x02040000` | Second, lighter mesh, in 236 files. Role unknown |
+| `0x02040000` | Second, lighter mesh, in 236 files: replaces the main one from 300 m, see below |
 | `0x02600000` | Node: `u32` 0, char[32] name, `f32[3]` position, `f32[4]` rotation, stored as in [animation.md](animation.md) |
+
+### Lighter mesh
+
+The original engine draws the map in sectors, each prepared twice: with the main meshes, and with the second ones
+(`FUN_100d6ab0` in `GSystem.dll`). In the second version, an object without a lighter mesh keeps its main one, unless its
+script has `GRID_ITEM_HIDE_LOD`: then it is not drawn. Such small items also stop moving from 300 m. That the sectors change
+at the same 300 m is *assumed*: the main version is prepared from 400 m. OpenCiM chooses for each object, not for each sector.
 
 ### Lanes
 

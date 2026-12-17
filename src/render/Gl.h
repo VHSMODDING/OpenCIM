@@ -9,7 +9,13 @@
     X(PFNGLATTACHSHADERPROC, AttachShader)                     \
     X(PFNGLBINDBUFFERPROC, BindBuffer)                         \
     X(PFNGLBINDFRAMEBUFFERPROC, BindFramebuffer)               \
+    X(PFNGLBINDRENDERBUFFERPROC, BindRenderbuffer)             \
+    X(PFNGLBLITFRAMEBUFFERPROC, BlitFramebuffer)               \
     X(PFNGLCHECKFRAMEBUFFERSTATUSPROC, CheckFramebufferStatus) \
+    X(PFNGLDELETERENDERBUFFERSPROC, DeleteRenderbuffers)       \
+    X(PFNGLFRAMEBUFFERRENDERBUFFERPROC, FramebufferRenderbuffer) \
+    X(PFNGLGENRENDERBUFFERSPROC, GenRenderbuffers)             \
+    X(PFNGLRENDERBUFFERSTORAGEMULTISAMPLEPROC, RenderbufferStorageMultisample) \
     X(PFNGLDELETEFRAMEBUFFERSPROC, DeleteFramebuffers)         \
     X(PFNGLFRAMEBUFFERTEXTURE2DPROC, FramebufferTexture2D)     \
     X(PFNGLGENFRAMEBUFFERSPROC, GenFramebuffers)               \

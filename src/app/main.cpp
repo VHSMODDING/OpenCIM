@@ -21,10 +21,14 @@ Usage: opencim [options]
   --screenshot FILE   render one frame to a BMP file and exit
   --hour H            light of that hour instead of the map's own (screenshots)
   --simulate SEC      let the city live that long before the screenshot
+  --benchmark         time the drawing of --map at several heights, then exit
+  --graphics LIST     settings for screenshots and benchmarks instead of the default ones, such as
+                      "$shadows = 0; $antialiasing = 2; $lightModels = false; $renderScale = 75;"
   --rails LIST        x,z,x,z...: lay tram rails between these points first (screenshots)
   --original-ui       start in the game's own interface (menus run by its scripts)
   --ui-actions LIST   with --original-ui and --screenshot: ';' between actions,
-                      click:TEXT, key:NAME, wait:SEC
+                      click:TEXT, key:NAME, wait:SEC, move:X,Y, down:X,Y,BUTTON, up:X,Y,BUTTON,
+                      run:STATEMENTS, shot:FILE.bmp
   --ui-seconds SEC    with --original-ui and --screenshot: how long to run it (15)
   --metro LIST        build metro first (screenshots), ';' between: "subway,x,z,x,z" (or ground,
                       elevated) for tracks, "station NAME,x,z,turns" for a station
@@ -42,6 +46,8 @@ int main(int argc, char** argv) {
         else if (a == "--camera") options.camera = value();
         else if (a == "--screenshot") options.screenshot = value();
         else if (a == "--hour") options.hour = static_cast<float>(std::atof(value().c_str()));
+        else if (a == "--benchmark") options.benchmark = true;
+        else if (a == "--graphics") options.graphics = value();
         else if (a == "--original-ui") options.originalUi = true;
         else if (a == "--ui-seconds") options.uiSeconds = std::atof(value().c_str());
         else if (a == "--ui-actions") {
@@ -75,6 +81,7 @@ int main(int argc, char** argv) {
             return a == "--help" ? 0 : 2;
         }
     }
+    const bool quiet = options.benchmark || !options.screenshot.empty();
     ocim::log::openFile(ocim::userDataDir() / "opencim.log");
     ocim::log::info("OpenCiM " OPENCIM_VERSION);
     try {
@@ -82,7 +89,7 @@ int main(int argc, char** argv) {
         return app.run();
     } catch (const std::exception& e) {
         ocim::log::error(e.what());
-        SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "OpenCiM", e.what(), nullptr);
+        if (!quiet) SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "OpenCiM", e.what(), nullptr);
         return 1;
     }
 }

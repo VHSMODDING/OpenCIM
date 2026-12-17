@@ -10,7 +10,10 @@
 #include <backends/imgui_impl_sdl3.h>
 #include <imgui.h>
 
+#include <algorithm>
 #include <cstdio>
+#include <fstream>
+#include <iterator>
 #include <stdexcept>
 
 namespace ocim {
@@ -92,17 +95,16 @@ App::App(AppOptions options) : options_(std::move(options)) {
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_CORE);
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_FLAGS, SDL_GL_CONTEXT_FORWARD_COMPATIBLE_FLAG);
     SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, 24);
-    SDL_GL_SetAttribute(SDL_GL_MULTISAMPLEBUFFERS, 1);
-    SDL_GL_SetAttribute(SDL_GL_MULTISAMPLESAMPLES, 4);
+    // No antialiasing here: CityRenderer does its own, which can change at any time.
 
-    const bool hidden = !options_.screenshot.empty();
+    const bool noWindow = hidden();
     SDL_WindowFlags flags = SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE;
-    flags |= hidden ? SDL_WINDOW_HIDDEN : SDL_WINDOW_HIGH_PIXEL_DENSITY;
+    flags |= noWindow ? SDL_WINDOW_HIDDEN : SDL_WINDOW_HIGH_PIXEL_DENSITY;
     window_ = SDL_CreateWindow("OpenCiM", options_.width, options_.height, flags);
     if (!window_) fail("cannot create a window");
     context_ = SDL_GL_CreateContext(window_);
     if (!context_) fail("OpenGL 4.1 is required");
-    SDL_GL_SetSwapInterval(hidden ? 0 : 1);
+    SDL_GL_SetSwapInterval(noWindow ? 0 : 1);
     gl::load();
     log::info(std::string("OpenGL ") + reinterpret_cast<const char*>(glGetString(GL_VERSION)) + " on " + reinterpret_cast<const char*>(glGetString(GL_RENDERER)));
     glEnable(GL_MULTISAMPLE);
@@ -117,7 +119,7 @@ App::App(AppOptions options) : options_(std::move(options)) {
     ImGui_ImplOpenGL3_Init("#version 410 core");
 
     // Options that skip the interface cannot ask, so they search on their own.
-    const bool ask = options_.map.empty() && options_.screenshot.empty();
+    const bool ask = options_.map.empty() && !hidden();
     if (!options_.gameDir.empty()) {
         openGame(inspectFolder(utf8Path(options_.gameDir)));
         if (!vfs_) problem_ = "No usable game files in this folder: " + options_.gameDir;
@@ -159,8 +161,83 @@ void App::openGame(const std::optional<GameInstall>& install) {
     textures_ = std::make_unique<TextureCache>(*vfs_);
     renderer_ = std::make_unique<CityRenderer>(*vfs_, *textures_);
     explorer_ = std::make_unique<AssetExplorer>(*vfs_, *textures_);
-    if (options_.screenshot.empty()) sound_ = std::make_unique<Soundscape>(*vfs_);
+    loadGraphics();
+    if (!hidden()) sound_ = std::make_unique<Soundscape>(*vfs_);
     maps_ = listMaps(*vfs_);
+}
+
+void App::loadGraphics() {
+    if (hidden()) {
+        // The same pictures and times on every computer, whatever its settings.
+        std::string lines = options_.graphics;
+        std::replace(lines.begin(), lines.end(), ';', '\n');
+        graphics_ = {};
+        graphics_.read(lines);
+    } else {
+        std::ifstream file(userDataDir() / "userdata/settings.script", std::ios::binary);
+        graphics_.read(std::string(std::istreambuf_iterator<char>(file), {}));
+    }
+    applyGraphics();
+}
+
+void App::saveGraphics() {
+    const auto path = userDataDir() / "userdata/settings.script";
+    std::string text;
+    {
+        std::ifstream file(path, std::ios::binary);
+        text.assign(std::istreambuf_iterator<char>(file), {});
+    }
+    // A first start of the original interface copies this file too.
+    if (text.empty() && vfs_ && vfs_->exists("metro/defaults/settings.script")) text = vfs_->readText("metro/defaults/settings.script");
+    std::error_code ec;
+    std::filesystem::create_directories(path.parent_path(), ec);
+    std::ofstream file(path, std::ios::binary | std::ios::trunc);
+    file << graphics_.writeTo(std::move(text));
+    if (!file) log::warning("could not save the graphics settings");
+}
+
+void App::applyGraphics() {
+    // The game's shadows are 1024 and 2048 texels wide around what the camera
+    // sees (engine.script). OpenCiM's map reaches further: it is kept between frames.
+    render_.shadowSize = graphics_.shadows * 2048;
+    render_.samples = graphics_.antialiasing;
+    render_.scale = static_cast<float>(graphics_.renderScale) / 100;
+    render_.lightModels = graphics_.lightModels;
+    if (textures_) textures_->setAnisotropy(graphics_.anisotropy);
+    if (!hidden()) SDL_GL_SetSwapInterval(graphics_.vsync ? 1 : 0);
+}
+
+void App::drawGraphicsSettings() {
+    if (!ImGui::CollapsingHeader("Graphics")) return;
+    const GraphicsSettings before = graphics_;
+    const auto combo = [](const char* label, int& value, std::initializer_list<std::pair<const char*, int>> choices) {
+        const char* shown = "";
+        for (const auto& [name, v] : choices)
+            if (v == value) shown = name;
+        ImGui::SetNextItemWidth(160);
+        if (!ImGui::BeginCombo(label, shown)) return;
+        for (const auto& [name, v] : choices)
+            if (ImGui::Selectable(name, v == value)) value = v;
+        ImGui::EndCombo();
+    };
+    combo("Shadows", graphics_.shadows, {{"Off", 0}, {"Low", 1}, {"High", 2}});
+    combo("Antialiasing", graphics_.antialiasing, {{"Off", 0}, {"2x", 2}, {"4x", 4}, {"6x", 6}});
+    combo("Anisotropic filtering", graphics_.anisotropy, {{"Off", 0}, {"2x", 2}, {"4x", 4}, {"8x", 8}, {"16x", 16}});
+    ImGui::SetNextItemWidth(160);
+    ImGui::SliderInt("Resolution", &graphics_.renderScale, 50, 100, "%d %%", ImGuiSliderFlags_AlwaysClamp);
+    const bool dragging = ImGui::IsItemActive();
+    ImGui::SetItemTooltip("Of the city, the interface stays sharp");
+    ImGui::Checkbox("Simplified models in the distance", &graphics_.lightModels);
+    ImGui::SetItemTooltip("Beyond 300 m, as the original game does");
+    ImGui::Checkbox("Vertical synchronisation", &graphics_.vsync);
+    if (graphics_ != before) {
+        applyGraphics();
+        graphicsChanged_ = true;
+    }
+    if (graphicsChanged_ && !dragging) {
+        saveGraphics();
+        graphicsChanged_ = false;
+    }
 }
 
 void App::openMap(const std::string& path) {
@@ -171,7 +248,7 @@ void App::openMap(const std::string& path) {
         renderer_->setCity(loaded);
         city_.emplace(std::move(loaded));
         simulation_ = std::make_unique<Simulation>(*vfs_, *city_);
-        hiddenItems_ = 0;
+        hiddenItems_ = changedCells_ = 0;
         std::vector<CityRenderer::AgentKind> kinds;
         for (const Simulation::Kind& k : simulation_->kinds()) kinds.push_back({k.def, k.walk ? &*k.walk : nullptr});
         renderer_->setAgentKinds(kinds);
@@ -227,8 +304,14 @@ void App::clampCamera() {
     }
 }
 
+void App::showChanges(const City& city, const Simulation& simulation) {
+    for (; hiddenItems_ < simulation.removedItems().size(); ++hiddenItems_) renderer_->hideItem(simulation.removedItems()[hiddenItems_]);
+    for (; changedCells_ < city.changedCells.size(); ++changedCells_) renderer_->updateGround(city, city.changedCells[changedCells_]);
+}
+
 void App::showAgents() {
-    for (; hiddenItems_ < simulation_->removedItems().size(); ++hiddenItems_) renderer_->hideItem(simulation_->removedItems()[hiddenItems_]);
+    simulation_->settleGround(*city_);
+    showChanges(*city_, *simulation_);
     const auto preview = lines_.preview(*simulation_);
     if (!preview) return renderer_->setAgents(simulation_->agents());
     std::vector<Agent> agents = simulation_->agents();
@@ -324,16 +407,19 @@ bool App::drawUiScene(int pixelsW, int pixelsH, float seconds) {
     if (!grid || !grid->city() || !renderer_) return false;
     const auto view = grid->view();
     if (!view) return false;
-    if (uiCity_ != grid->city()) {
+    if (uiCity_ != grid->city()->serial) {
         renderer_->setCity(*grid->city());
         std::vector<CityRenderer::AgentKind> kinds;
         for (const Simulation::Kind& k : grid->simulation()->kinds()) kinds.push_back({k.def, k.walk ? &*k.walk : nullptr});
         renderer_->setAgentKinds(kinds);
-        uiCity_ = grid->city();
+        uiCity_ = grid->city()->serial;
+        hiddenItems_ = changedCells_ = 0;
     }
-    if (grid->preview) {
-        std::vector<Agent> agents = grid->simulation()->agents();
-        agents.push_back(*grid->preview);
+    showChanges(*grid->city(), *grid->simulation());
+    renderer_->markItems(grid->marked);
+    if (!grid->preview.empty()) {
+        std::vector<Agent> agents = grid->preview; // first: they win over the same model at the same place
+        agents.insert(agents.end(), grid->simulation()->agents().begin(), grid->simulation()->agents().end());
         renderer_->setAgents(agents);
     } else {
         renderer_->setAgents(grid->simulation()->agents());
@@ -345,14 +431,17 @@ bool App::drawUiScene(int pixelsW, int pixelsH, float seconds) {
     camera.distance = view->distance;
     camera.fovY = view->fovDegrees * kPi / 180.0f;
     render_.light = classicLighting(grid->city()->location);
+    render_.underground = grid->underground();
     stats_ = renderer_->draw(camera, pixelsW, pixelsH, seconds, render_);
+    render_.underground = false;
     return true;
 }
 
 void App::stopOriginalUi() {
     if (!ui_) return;
     if (uiCity_ && renderer_) renderer_->clear();
-    uiCity_ = nullptr;
+    uiCity_ = 0;
+    uiSettingsWrites_ = 0;
     ui_.reset(); // first: its sounds stop through uiSound_
     uiRenderer_.reset();
     uiSound_.reset();
@@ -541,11 +630,10 @@ void App::drawViewWindow() {
         ImGui::Checkbox("Objects", &render_.objects);
         ImGui::SameLine();
         ImGui::Checkbox("Traffic and people", &render_.agents);
-        ImGui::Checkbox("Shadows", &render_.shadows);
-        ImGui::SameLine();
         ImGui::Checkbox("Relief and reflections", &render_.surfaceDetail);
         ImGui::SameLine();
         ImGui::Checkbox("Wireframe", &render_.wireframe);
+        drawGraphicsSettings();
         if (simulation_) {
             ImGui::Separator();
             ImGui::TextUnformatted(formatDate(simulation_->company().date()).c_str());
@@ -648,15 +736,14 @@ void App::buildMetro(const std::string& order) {
     else log::info("metro: " + order + ": " + std::to_string(plan.pieces.size()) + " items, " + std::to_string(plan.removed.size()) + " taken away");
 }
 
-bool App::saveScreenshot(int w, int h) {
-    // Reading back a multisampled window resolves it.
+bool App::saveScreenshot(int w, int h, const std::string& file) {
     std::vector<std::uint8_t> pixels(static_cast<std::size_t>(w) * static_cast<std::size_t>(h) * 4);
     glPixelStorei(GL_PACK_ALIGNMENT, 1);
     glReadPixels(0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, pixels.data());
     for (std::size_t i = 3; i < pixels.size(); i += 4) pixels[i] = 255; // the window ignores alpha, an image file would not
     if (const GLenum e = glGetError()) log::warning("OpenGL error " + std::to_string(e));
     SDL_Surface* surface = SDL_CreateSurfaceFrom(w, h, SDL_PIXELFORMAT_RGBA32, pixels.data(), w * 4);
-    const bool ok = surface && SDL_FlipSurface(surface, SDL_FLIP_VERTICAL) && SDL_SaveBMP(surface, options_.screenshot.c_str());
+    const bool ok = surface && SDL_FlipSurface(surface, SDL_FLIP_VERTICAL) && SDL_SaveBMP(surface, file.c_str());
     SDL_DestroySurface(surface);
     if (!ok) log::error(std::string("cannot save the screenshot: ") + SDL_GetError());
     return ok;
@@ -672,6 +759,11 @@ int App::takeScreenshot() {
         // The game's interface alone: run it for a while, doing the actions
         // (one a second, "wait:SEC" waits longer), then draw it.
         startOriginalUi();
+        const auto shoot = [&](const std::string& file) {
+            const bool scene = drawUiScene(w, h, 0);
+            uiRenderer_->draw(*ui_, w, h, w, h, !scene);
+            return saveScreenshot(w, h, file);
+        };
         std::size_t next = 0;
         double due = 1;
         for (double t = 0; t < options_.uiSeconds && ui_; t += 1.0 / 30) {
@@ -680,13 +772,12 @@ int App::takeScreenshot() {
             const std::string& a = options_.uiActions[next++];
             due = t + 1;
             if (a.starts_with("wait:")) due = t + std::atof(a.c_str() + 5);
+            else if (a.starts_with("shot:")) shoot(a.substr(5));
             else if (!ui_->act(a)) log::warning("interface: cannot do " + a);
         }
         if (!ui_) return 1;
         for (const auto& e : ui_->interpreter().errors()) log::warning("script: " + e);
-        const bool scene = drawUiScene(w, h, 0);
-        uiRenderer_->draw(*ui_, w, h, w, h, !scene);
-        return saveScreenshot(w, h) ? 0 : 1;
+        return shoot(options_.screenshot) ? 0 : 1;
     }
     clampCamera();
     if (simulation_) {
@@ -705,9 +796,43 @@ int App::takeScreenshot() {
     }
     updateLight();
     stats_ = renderer_->draw(camera_, w, h, 0, render_);
-    const bool ok = saveScreenshot(w, h);
+    const bool ok = saveScreenshot(w, h, options_.screenshot);
     log::info(std::to_string(stats_.instances) + " objects, " + std::to_string(stats_.drawCalls) + " draw calls, " + std::to_string(stats_.triangles) + " triangles");
     return ok ? 0 : 1;
+}
+
+int App::runBenchmark() {
+    if (!city_ || !simulation_) {
+        log::error("--benchmark needs a city: --map FILE");
+        return 2;
+    }
+    // Each frame is finished before the next one: the time is all its work,
+    // on the processor and on the graphics card.
+    constexpr int kFrames = 120;
+    std::printf("%s, %d x %d\n%8s %10s %10s %8s %8s %10s %9s\n", title_.c_str(), options_.width, options_.height, "height m", "median ms", "worst ms", "objects", "calls", "M triangles", "shadows");
+    const Vec3 start = camera_.target;
+    for (const float distance : {150.0f, 310.0f, 800.0f, 1500.0f, 3000.0f}) {
+        std::vector<double> times;
+        int redrawn = 0;
+        for (int i = -10; i < kFrames; ++i) { // the first ones load textures
+            camera_.target = start + Vec3{distance * 0.005f * static_cast<float>(i), 0, 0};
+            camera_.distance = distance;
+            clampCamera();
+            simulation_->update(1.0f / 60);
+            showAgents();
+            updateLight();
+            glFinish();
+            const Uint64 before = SDL_GetTicksNS();
+            stats_ = renderer_->draw(camera_, options_.width, options_.height, 0, render_);
+            glFinish();
+            if (i < 0) continue;
+            times.push_back(static_cast<double>(SDL_GetTicksNS() - before) * 1e-6);
+            redrawn += stats_.shadowsRedrawn;
+        }
+        std::sort(times.begin(), times.end());
+        std::printf("%8.0f %10.1f %10.1f %8zu %8zu %10.2f %5d/%d\n", static_cast<double>(distance), times[times.size() / 2], times.back(), stats_.instances, stats_.drawCalls, static_cast<double>(stats_.triangles) / 1e6, redrawn, kFrames);
+    }
+    return 0;
 }
 
 int App::run() {
@@ -717,6 +842,7 @@ int App::run() {
         if (!problem_.empty() && !options_.screenshot.empty()) return 1;
         if (!options_.camera.empty()) applyCameraOption();
     }
+    if (options_.benchmark) return runBenchmark();
     if (!options_.screenshot.empty()) return takeScreenshot();
     if (options_.originalUi) startOriginalUi();
 
@@ -729,6 +855,10 @@ int App::run() {
             const double elapsed = std::min(static_cast<double>(now - last) * 1e-9, 0.1);
             last = now;
             ui_->update(elapsed);
+            if (ui_->settingsWrites() != uiSettingsWrites_) { // the graphics menu, perhaps
+                uiSettingsWrites_ = ui_->settingsWrites();
+                loadGraphics();
+            }
             if (const auto url = ui_->takeUrl()) SDL_OpenURL(url->c_str());
             if (ui_->quitting()) {
                 // Started on its own, the game's interface is the program;

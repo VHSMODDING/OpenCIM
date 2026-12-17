@@ -70,7 +70,7 @@ public:
 
     bool operator==(const Value& o) const;
     /// Keys of maps: strings and numbers alike, as text.
-    std::string key() const { return toString(); }
+    std::string key() const;
 
 private:
     std::variant<std::monostate, bool, std::int64_t, double, std::string, std::shared_ptr<List>, std::shared_ptr<Map>, std::shared_ptr<Object>,

@@ -24,7 +24,8 @@ public:
         std::filesystem::path loose;
     };
 
-    void mountArchive(const std::filesystem::path& path);
+    /// `mountPoint` (ending with '/') replaces the folder the archive names itself.
+    void mountArchive(const std::filesystem::path& path, std::string_view mountPoint = {});
     void mountDirectory(const std::filesystem::path& dir, std::string_view mountPoint = {});
 
     /// Mounts every archive of a data folder, then its loose "addons" folder.

@@ -469,6 +469,24 @@ bool GridPlace::call(Interpreter& in, const std::string& name, const Args& a, Va
     return true;
 }
 
+// GridPiece
+
+Value GridPiece::get(Interpreter& in, const std::string& name) {
+    if (name == "name") {
+        const auto it = props.find(name);
+        return it == props.end() ? Value(std::string()) : it->second;
+    }
+    if (name == "type") return engine.interpreter().member(grid() ? grid()->type(model()) : Value(), "type");
+    return GridThing::get(in, name);
+}
+
+bool GridPiece::call(Interpreter& in, const std::string& name, const Args& a, Value& result) {
+    if (name == "getFlags") result = count(thing == Simulation::kNothing ? 0x100000 : 0); // GRID_ITEM_TEMP
+    else if (name == "getPos" || name == "getStats") result = count(0);
+    else return GridThing::call(in, name, a, result);
+    return true;
+}
+
 // GridCitizen
 
 bool GridCitizen::call(Interpreter& in, const std::string& name, const Args& a, Value& result) {

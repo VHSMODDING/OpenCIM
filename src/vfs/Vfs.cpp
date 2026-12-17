@@ -29,12 +29,12 @@ std::string Vfs::normalise(std::string_view path) {
     return out;
 }
 
-void Vfs::mountArchive(const fs::path& path) {
+void Vfs::mountArchive(const fs::path& path, std::string_view mountPoint) {
     auto archive = std::make_unique<GsArchive>(path);
     for (std::size_t i = 0; i < archive->entries().size(); ++i) {
         const auto& e = archive->entries()[i];
         File f;
-        f.path = archive->mountPoint() + e.name;
+        f.path = (mountPoint.empty() ? archive->mountPoint() : std::string(mountPoint)) + e.name;
         f.size = e.size;
         f.archive = archive.get();
         f.entry = i;

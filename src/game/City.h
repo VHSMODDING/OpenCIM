@@ -5,6 +5,7 @@
 #include "game/Location.h"
 #include "game/ObjectCatalog.h"
 
+#include <array>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -30,6 +31,7 @@ public:
     City(City&&) = default;
     City& operator=(City&&) = default;
 
+    std::uint64_t serial = 0; ///< another one for each city loaded
     std::string path; ///< the .grid file
     GridMap map;
     ObjectCatalog catalog;
@@ -37,7 +39,13 @@ public:
     std::vector<Placement> placements;
     /// Per cell, the covered triangles that show paving instead of an object.
     std::vector<std::uint8_t> pavedMask;
+    /// Every area cover() changed, in order.
+    std::vector<std::array<std::uint32_t, 4>> changedCells;
     std::size_t unresolved = 0; ///< items whose name is in no environment script
+
+    /// An object that covers the ground was built or taken away. Adds the
+    /// cells touched to changedCells: first x and z, then those after the last.
+    void cover(const Placement& placement, bool covered);
 
     /// Ground height in metres, interpolated between cell corners.
     float groundHeight(float x, float z) const;
@@ -50,5 +58,7 @@ private:
 /// Where an item's mesh goes. Verified against the original maps, see
 /// docs/formats/grid.md ("Placing objects").
 Placement placeItem(const GridMap::Item& item, const ObjectDef& def, float cellSize);
+/// The other way: the item that placeItem() puts there. Name and parent are left to the caller.
+GridMap::Item itemOf(const Placement& placement, float cellSize);
 
 } // namespace ocim

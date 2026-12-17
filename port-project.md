@@ -568,6 +568,81 @@ Ce qui manque ou reste supposé :
 - À l'écran : numéros des repères de la petite carte, tracé des lignes sur cette carte, étiquettes qui se chevauchent, texte des nouvelles coupé.
 - Les passants ne sont pas encore des objets des scripts. Arrêts de tram posés à la souris : pas essayés. Démolition : pas faite.
 
+### 2026-12-17 - Performances et réglages graphiques
+
+Problème : la ville entière affichée tournait à environ 30 images par seconde. Mesuré sur un MacBook Pro M1 Pro en 3024 x 1890.
+
+Cause : les ombres étaient redessinées à chaque image (jusqu'à 15 millions de triangles), et les objets lointains gardaient leur modèle complet, surtout les arbres.
+
+Lu dans le moteur :
+
+- Le second maillage des modèles sert au loin (`FUN_100d6ab0`). Les petits objets `GRID_ITEM_HIDE_LOD` n'y sont pas dessinés. Seuils : 300 et 400 m.
+- La caméra d'origine s'arrête à 310 m et l'affichage à 600 m : le jeu ne montrait jamais toute la ville.
+
+Réalisé :
+
+- Ombres de la carte gardées d'une image à l'autre, refaites si la caméra sort de la zone, si le soleil tourne d'un demi-degré ou si un objet disparaît. Vue de haut, une seule carte couvre la ville. Les ombres de ce qui bouge sont ajoutées par-dessus.
+- Modèles simplifiés à partir de 300 m, réglage actif par défaut comme dans l'original.
+- Réglages : ombres, anticrénelage, filtrage, synchronisation verticale, résolution de la ville, modèles simplifiés. Ils sont dans la fenêtre View et dans le menu Graphismes du jeu, avec le même fichier `settings.script`, et s'appliquent aussitôt.
+- `opencim --map CARTE --benchmark` mesure le dessin à cinq hauteurs ; `--graphics` choisit les réglages.
+- Interpréteur : les objets d'une même classe partageaient la même clé dans un tableau. Une seule case à la fois paraissait cochée dans les menus.
+
+Temps par image, réglages au maximum :
+
+| Ville | 800 m | 1500 m | 3000 m |
+|---|---|---|---|
+| Amsterdam | 19,8 puis 9,3 ms | 23,5 puis 10,7 ms | 19,1 puis 8,2 ms |
+| Vienne 1971 | 27,7 puis 9,9 ms | 34,1 puis 13,8 ms | 31,1 puis 11,3 ms |
+| New York 2010 | 23,0 puis 10,4 ms | 29,5 puis 14,7 ms | 28,1 puis 14,7 ms |
+
+Contrôles :
+
+- Tous les tests réussis, dont quatre nouveaux ; l'un ouvre le menu Graphismes du jeu, décoche la case et enregistre.
+- Captures comparées avant et après à Vienne : identiques de près à l'oeil. De loin, la teinte de quelques maisons change avec leur modèle simplifié.
+- Changer tous les réglages puis revenir donne exactement la même image.
+
+Ce qui manque ou reste supposé :
+
+- De près (150 m), le gain est faible, et nul à New York (7,5 puis 7,9 ms).
+- Supposé : le seuil de 300 m pour changer de modèle, appliqué objet par objet et non par secteur.
+- Les véhicules et les piétons n'ont plus d'ombre quand elle ne ferait que quelques pixels.
+- Éclairage HDR et saturation du menu du jeu : sans effet.
+- La fenêtre View n'a pas été essayée à la souris. Windows et Linux : pas essayés.
+
+### 2026-12-17 - Version 0.6 : construire, démolir, voir sous terre, sauvegarder
+
+Les outils de construction de la barre du jeu marchent à la souris, la vue souterraine est dessinée, et une partie se sauvegarde et se recharge par les menus du jeu.
+
+Lu dans le moteur :
+
+- Démolition (`FUN_100fa330`) : un objet qui fait partie d'un autre (drapeau `0x2000000`, comme les piles d'un pont) désigne son parent, et tout ce qui en dépend part avec lui. Les voies voisines perdent leur connexion : une autre pièce les remplace, ou elles partent aussi si aucune ne convient. Les pentes deviennent plates au bout gardé.
+- Correction : la règle du prix des rails notée plus haut (« pièce neuve moins la route remplacée ») venait de l'outil des ruelles (`FUN_100f3dc0`). Les rails passent par `FUN_100f83e0` et `FUN_100f5520` : chaque pièce neuve au prix de sa classe, moins les rails qu'elle remplace. La route reste sous les rails, comme dans les sauvegardes. Les rails ne rapportent donc plus d'argent.
+- Vue souterraine (`GRID_VIEW_UNDERGROUND`, `FUN_100e8250`, `FUN_100d6ab0`, `FUN_100d4a50`) : seuls les objets `GRID_ITEM_TUNNEL` restent. Le sol est creusé par carrés de 16 x 16 cases là où passe un tunnel, avec une case de marge, jusqu'à -0x800 unités (-24 m), et des parois de terre (`earthMaterial`) bordent les carrés creusés.
+
+Réalisé :
+
+- Outils de la barre : poser les rails de tram, les voies de métro au sol, souterraines et aériennes, les stations, quais et arrêts ; démolir. Le prix s'affiche au survol, ce qui serait démoli ou ne peut pas être construit est montré en rouge. Pendant qu'un dialogue du jeu attend une réponse, le projet ne bouge plus.
+- Démolition des bâtiments (après confirmation, les habitants et emplois partent ; supposé : ils sont relogés ou sans emploi), des arbres, des rails, des voies, des arrêts. Un arrêt utilisé par une ligne est refusé (pas encore essayé à la souris).
+- Le sol se met à jour sous ce qui est construit et démoli.
+- Vue souterraine dans le rendu : terre, parois, eau et objets cachés au-dessus des carrés creusés. Pas d'ombres sous terre (supposé).
+- Sauvegarde : `writePackage` écrit une archive GS10 comme celle du jeu ; `$grid.saveToFile` écrit la carte au format d'origine avec ce qui a été construit et démoli, les noms des arrêts, les lignes et leurs véhicules ; les rails sont des enfants de la route sous eux. La chronologie est recopiée telle qu'elle a été lue.
+- Chargement : `userdata/saves/NOM.gs` se lit comme le dossier `userdata/saves/NOM/` et apparaît dans la liste des parties. La petite carte d'une sauvegarde reprend l'image de sa ville (`$cityID`).
+- Interpréteur : `@$variable` sur une variable de fonction était une copie ; c'est maintenant une vraie référence, même après une attente. C'est par là que le dialogue de chargement rend le nom choisi. `defined .$membre` est compris. `exportVariablesTo` part du script de l'objet (fonctions comprises) au lieu d'un fichier vide (supposé, mais sinon une partie rechargée n'a plus les fonctions de son scénario).
+
+Contrôles :
+
+- Tous les tests réussis (114), dont quatre nouveaux : archive et carte écrites puis relues, référence `@` après une attente, `exportVariablesTo`. Le test des rails de Berlin sauvegarde la partie, la recharge comme une sauvegarde du jeu et vérifie que la ligne de tram, ses arrêts et son tram reviennent et que le tram roule encore.
+- Amsterdam en 1980, à la souris : arbre et bâtiment démolis et payés, rails posés et revendus (21,50), arrêt de tram créé, voie de métro aérienne avec ses piles, station refusée montrée en rouge avec son prix, vue souterraine avec un tunnel posé.
+- Partie sauvegardée par `saveGameData`, retrouvée dans « Charger une partie », chargée par OK : date, argent, rails, arrêt et petite carte revenus, aucune erreur de script.
+
+Ce qui manque ou reste supposé :
+
+- Les routes ne se construisent pas encore. Quais de bateaux, héliports, placement réussi d'une station et rotation au clic droit : pas essayés à la souris.
+- Sur les ponts, les rails sont presque cachés par le tablier : sans doute un décalage de profondeur du matériau que le lecteur ne connaît pas.
+- La sauvegarde ne garde ni la circulation, ni les passants, ni les citadins : la ville se remplit à nouveau au chargement. Les véhicules repartent de leur dernier arrêt. Le jeu d'origine ne pourrait sans doute pas lire ces sauvegardes : les parties manquantes de la carte n'y sont pas.
+- La chronologie de la ville n'est toujours pas appliquée.
+- Petite carte : tracé des lignes, cadre de la vue, numéros des repères et modes de données pas faits. Étiquettes qui se chevauchent, texte des nouvelles coupé.
+
 ### Où en est le projet
 
 | Version | État |
@@ -577,9 +652,9 @@ Ce qui manque ou reste supposé :
 | 0.2 | Terminée |
 | 0.3 | Terminée sur macOS |
 | 0.5 | Terminée : argent, prêts, pannes, dépôt, correspondances, choix du mode, trams, rails, métro, bateaux, hélicoptères |
-| 0.6 | Commencée : interpréteur, menus, chargement, une partie tourne sur la ville, graphiques, véhicules et lignes ; restent les outils de construction et la sauvegarde |
+| 0.6 | Bien avancée : interpréteur, menus, une partie tourne sur la ville, graphiques, véhicules et lignes, outils de construction et démolition, vue souterraine, sauvegarde ; restent les routes, la petite carte et la vérification des panneaux |
 | 0.8, 1.0 | Pas commencées |
 
 ### Prochaine étape
 
-Version 0.6 : les outils de construction de l'interface d'origine (rails, métro, stations, démolition, changement de nom), puis le tracé des lignes sur la petite carte et la sauvegarde.
+Version 0.6 : l'outil des routes, le tracé des lignes et le cadre de la vue sur la petite carte, puis la vérification des barres d'outils, panneaux, polices et sons de l'interface d'origine.

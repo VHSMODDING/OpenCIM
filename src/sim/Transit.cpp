@@ -63,11 +63,67 @@ void Transit::buildStop(std::uint32_t stop, std::uint8_t look, bool original, fl
     stops_[stop].original = original;
 }
 
-bool Transit::removeStop(std::uint32_t stop) {
-    if (stop >= stops_.size() || !stops_[stop].built || stops_[stop].original) return false;
-    if (std::any_of(lines_.begin(), lines_.end(), [&](const Line& l) { return serves(l, stop); })) return false;
-    stops_[stop].built = false;
+void Transit::changeLook(std::uint32_t stop, std::uint8_t look, float attractiveness) {
+    stops_[stop].look = look;
+    stops_[stop].original = false;
+    stops_[stop].attractiveness = attractiveness;
+    stops_[stop].todaysAttractiveness.reset();
+}
+
+bool Transit::used(std::uint32_t stop) const {
+    return std::any_of(lines_.begin(), lines_.end(), [&](const Line& l) { return serves(l, stop); });
+}
+
+bool Transit::removeStop(std::uint32_t stop, bool original) {
+    if (stop >= stops_.size() || !stops_[stop].built || (stops_[stop].original && !original) || used(stop)) return false;
+    for (const Stop::Waiting& w : stops_[stop].queue) deserters_.push_back(w.citizen);
+    stops_[stop] = {};
     return true;
+}
+
+void Transit::moveStop(std::uint32_t from, std::uint32_t to) {
+    if (from == to || from >= stops_.size() || to >= stops_.size()) return;
+    stops_[to] = std::exchange(stops_[from], {});
+    const auto move = [&](std::uint32_t& stop) {
+        if (stop == from) stop = to;
+    };
+    const auto moveVehicle = [&](Vehicle& v) {
+        move(v.stop);
+        for (Passenger& p : v.aboard) {
+            move(p.to);
+            p.rest.moveStop(from, to);
+        }
+    };
+    for (Line& l : lines_) {
+        for (std::uint32_t& s : l.stops) move(s);
+        if (auto use = l.use.extract(from)) {
+            use.key() = to;
+            l.use.insert(std::move(use));
+        }
+        for (Vehicle& v : l.vehicles) moveVehicle(v);
+    }
+    for (Stop& s : stops_)
+        for (Stop::Waiting& w : s.queue) {
+            move(w.to);
+            w.rest.moveStop(from, to);
+        }
+    for (Arrival& a : arrivals_) {
+        move(a.stop);
+        a.next.moveStop(from, to);
+    }
+}
+
+void Transit::leaveRemoved(Traffic& traffic) {
+    const auto gone = [&](const std::vector<std::uint32_t>& way) {
+        return std::any_of(way.begin(), way.end(), [&](std::uint32_t s) { return network_.lanes()[network_.segments()[s].lane].removed; });
+    };
+    for (Line& l : lines_)
+        for (Vehicle& v : l.vehicles)
+            if (const Traffic::Car* car = traffic.find(v.car); car && gone(car->route)) {
+                traffic.remove(v.car);
+                v.car = kNone;
+                v.standing = false;
+            }
 }
 
 std::uint32_t Transit::createLine(int transport, bool closed) {

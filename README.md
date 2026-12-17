@@ -106,7 +106,7 @@ Start with buses in the *Lines* window:
 
 Use *Pause*, *Delete line* and the small *x* buttons to manage lines and vehicles. Scenario maps can contain existing lines.
 
-Trams can use the map's rails, and rails can be laid along roads. Metro tracks can be laid and stations built underground, at ground level or elevated, and docks and heliports can be built for boat and helicopter lines. Demolition is not implemented yet.
+Trams can use the map's rails, and rails can be laid along roads. Metro tracks can be laid and stations built underground, at ground level or elevated, and docks and heliports can be built for boat and helicopter lines. Buildings, trees, rails, tracks and stops can be demolished, and a game can be saved and loaded from the original menus.
 
 ## What works
 
@@ -118,7 +118,7 @@ Trams can use the map's rails, and rails can be laid along roads. Metro tracks c
 | Traffic and citizens | Road traffic, parked cars, pedestrians and journeys between homes, workplaces and other destinations; traffic density differs from the original |
 | Buses | Stops, lines, vehicles, passengers and transfers; some passenger waiting times still differ |
 | Trams and trolleys | Existing and new lines on map rails, plus laying rails along roads; trams and cars still ignore each other |
-| Metro | Saved map lines and new lines, track laying and station construction at the three levels; no demolition |
+| Metro | Saved map lines and new lines, track laying and station construction at the three levels, demolition, underground view |
 | Boats and helicopters | Docks, heliports, waterways, flights and lines |
 | Original interface | `--original-ui`: all menus, loading screen, and a sandbox game where one builds stops, makes lines and buys vehicles through the game's own panels; other building tools are work in progress |
 | Company finances | Calendar, ticket income, purchases, operating costs, loans, repairs and vehicle wear; partial implementation, with interface checks still needed |
@@ -209,7 +209,7 @@ Read [ARCHITECTURE.md](ARCHITECTURE.md) for the engine structure and [docs/forma
 
 1. Refine the city rendering and validate Windows, Linux and Steam Deck support.
 2. Finish the original interface: in-game panels and tools driven by the game's own scripts.
-3. Add demolition and further economy validation.
+3. Add road building, the small map's routes and further economy validation.
 4. Add scenarios, campaigns, original saved games and the map editor.
 5. Work towards full game compatibility and a stable modding interface.
 

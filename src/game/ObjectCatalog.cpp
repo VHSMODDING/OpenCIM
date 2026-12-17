@@ -165,6 +165,7 @@ void readMetadata(const Vfs& vfs, const std::string& scriptPath, ObjectDef& def)
     // Values of the engine's constants (GSystem.dll registers them by name).
     for (const auto& [name, bit] : {std::pair{"GRID_ITEM_SLOPE_1p16", 0x10u}, {"GRID_ITEM_SLOPE_1p8", 0x20u}, {"GRID_ITEM_SLOPE_1p4", 0x40u}, {"GRID_ITEM_SLOPE_1p2", 0x80u}})
         if (flags.find(name) != std::string::npos) def.slope |= bit;
+    def.hiddenFar = flags.find("GRID_ITEM_HIDE_LOD") != std::string::npos;
     def.optional = flags.find("GRID_ITEM_OPTIONAL") != std::string::npos;
     def.height = number("this.height", 0);
     def.negHeight = number("this.negHeight", 0);

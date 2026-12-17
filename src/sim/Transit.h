@@ -71,6 +71,12 @@ public:
         bool empty() const { return count == 0; }
         bool changes() const { return count > 1; }
         std::uint32_t from() const { return legs[0].from; }
+        void moveStop(std::uint32_t old, std::uint32_t now) {
+            for (Leg& leg : legs) {
+                if (leg.from == old) leg.from = now;
+                if (leg.to == old) leg.to = now;
+            }
+        }
         void add(const Leg& leg) { if (count < kMaxLegs) legs[count++] = leg; }
         /// What is left after the first line.
         Journey rest() const {
@@ -174,6 +180,8 @@ public:
     /// Closest place for a stop on that kind of way, or kNone.
     std::uint32_t nearestSite(Vec3 point, float reach, int way = RoadNetwork::Road) const;
     void buildStop(std::uint32_t stop, std::uint8_t look, bool original = false, float attractiveness = 0.7f);
+    /// The stop gets another model, which shows instead of the map's.
+    void changeLook(std::uint32_t stop, std::uint8_t look, float attractiveness);
     /// Ticket prices in cents and upkeep levels of the stops (0 to 100), by
     /// kind of transport, as the citizens weigh them.
     void setFares(const std::array<float, 5>& tickets, const std::array<int, 5>& stopCare) {
@@ -182,8 +190,15 @@ public:
     }
     /// A stop's attractiveness today: its model's, times the effect of its upkeep (player.script).
     float attractiveness(std::uint32_t stop) const;
-    /// False while a line uses the stop.
-    bool removeStop(std::uint32_t stop);
+    /// False while a line uses the stop. The map's own stops only with `original`.
+    bool removeStop(std::uint32_t stop, bool original = false);
+    /// Is there a line through that stop?
+    bool used(std::uint32_t stop) const;
+    /// The rails under a stop were replaced: it goes on at another place, with
+    /// its lines, passengers and name. Call rerouted() after.
+    void moveStop(std::uint32_t from, std::uint32_t to);
+    /// Vehicles on ways that are gone, or about to take one, start again at their stop.
+    void leaveRemoved(Traffic& traffic);
 
     /// The network changed: new places for stops, other ways between them.
     void rerouted();

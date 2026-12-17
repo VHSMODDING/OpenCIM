@@ -72,7 +72,7 @@ public:
 
     RailLayout(const Vfs& vfs, const City& city);
 
-    /// A piece to lay, replacing what the tile had.
+    /// A piece to lay, replacing what the tile had; without a model the rails go away.
     struct Change {
         std::uint32_t tile = 0;
         std::uint32_t ports = 0; ///< bits of the tile's ports that will have rails
@@ -85,12 +85,18 @@ public:
     };
     /// Rails along the roads from the tile nearest `from` to the one nearest `to`.
     Plan plan(Vec3 from, Vec3 to) const;
+    /// Taking the rails of a tile away (FUN_100fa330): the tiles next to it get
+    /// the piece without that connection, or lose their rails too.
+    Plan planRemoval(std::uint32_t tile) const;
     /// Records a change once laid. `laid` is the caller's id for the piece.
     void apply(const Change& change, std::uint32_t laid);
     /// The caller's id of the piece on that tile, or kNone.
     std::uint32_t laidOn(std::uint32_t tile) const { return tiles_[tile].laid; }
-    /// The map's own piece on a tile: the road (or rails) the map was made with.
-    const ObjectDef* mapPiece(std::uint32_t tile) const { return tiles_[tile].road ? tiles_[tile].road->def : nullptr; }
+    /// The map's own rails still on that tile, by their index in GridMap::items, or kNone.
+    std::uint32_t itemOn(std::uint32_t tile) const { return tiles_[tile].item; }
+    /// The tile with that piece of the caller's, or that item of the map, or kNone.
+    std::uint32_t tileOfLaid(std::uint32_t laid) const;
+    std::uint32_t tileOfItem(std::uint32_t item) const;
 
     std::uint32_t tileAt(Vec3 point, float reach = 20) const;
     std::size_t tileCount() const { return tiles_.size(); }
@@ -102,7 +108,8 @@ private:
         std::vector<Port> ports;
         std::vector<std::pair<std::uint32_t, std::uint8_t>> links; ///< per port: the tile and port beyond, or kNone
         std::uint32_t rails = 0; ///< ports with rails
-        bool fixed = false;      ///< the map's own rails, which stay as they are
+        bool fixed = false;      ///< rails of the map in several pieces, which stay as they are
+        std::uint32_t item = kNone; ///< the map's own rails
         std::uint32_t laid = kNone;
     };
     /// Can the tile have rails on exactly these ports?

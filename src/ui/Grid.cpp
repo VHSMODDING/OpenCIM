@@ -2,6 +2,7 @@
 #include "ui/Grid.h"
 
 #include "core/Log.h"
+#include "core/Text.h"
 #include "render/Camera.h"
 #include "ui/UiEngine.h"
 
@@ -157,18 +158,24 @@ bool Grid::call(Interpreter& in, const std::string& name, const Args& a, Value& 
         // comes with that picture (`<map>.dds`, the menus' preview): it stands
         // in for the drawing, whatever the data mode (assumed).
         if (const auto t = std::dynamic_pointer_cast<TextureRef>(arg(a, 0).object()); t && city_) {
-            const std::string dds = city_->path.substr(0, city_->path.rfind('.')) + ".dds";
-            if (engine.vfs().exists(dds)) {
-                t->path = dds;
-                std::tie(t->width, t->height) = engine.textureSize(dds);
+            if (!picture_.empty()) {
+                t->path = picture_;
+                std::tie(t->width, t->height) = engine.textureSize(picture_);
             }
         }
         result = Value();
         return true;
     }
     if (name == "saveToFile") {
-        log::warning("grid: saving a map is not done yet (" + arg(a, 0).toString() + ")");
         result = Value(false);
+        if (!sim_ || !city_) return true;
+        try {
+            sim_->settleGround(*city_);
+            const Bytes data = sim_->saveMap().write();
+            result = Value(engine.writeFile(arg(a, 0).toString(), std::string(data.begin(), data.end()), false));
+        } catch (const std::exception& e) {
+            log::error("grid: cannot save " + arg(a, 0).toString() + ": " + e.what());
+        }
         return true;
     }
     return Stub::call(in, name, a, result);
@@ -229,6 +236,8 @@ bool GridType::call(Interpreter& in, const std::string& name, const Args& a, Val
 
 bool Grid::load(Interpreter& in, const std::string& path) {
     const std::string file = path.starts_with("/") ? path.substr(1) : path;
+    // A saved game, or a map of the player: their folder becomes part of the game's files.
+    if (toLower(file).starts_with("userdata/") && file.rfind('/') != std::string::npos) engine.mountUserFolder(file.substr(0, file.rfind('/')));
     if (!engine.vfs().exists(file)) {
         // Maps of the player (userdata/maps, saves) come later.
         log::warning("grid: cannot open " + path);
@@ -251,6 +260,16 @@ bool Grid::load(Interpreter& in, const std::string& path) {
     length_ = static_cast<int>(city_->map.depth);
     makeLines();
     makeStops();
+    // A saved game has no picture of its own: that of its city, by the $cityID of its map.scenario.
+    picture_ = file.substr(0, file.rfind('.')) + ".dds";
+    if (!engine.vfs().exists(picture_)) {
+        picture_.clear();
+        const std::string scenario = file.substr(0, file.rfind('.')) + ".scenario";
+        const std::string id = engine.vfs().exists(scenario) ? scanAssignment(engine.vfs().readText(scenario), "$cityID") : "";
+        const std::string city = id.size() > 2 && id.front() == '"' ? id.substr(1, id.size() - 2) : "";
+        for (const auto& [key, f] : engine.vfs().files())
+            if (!city.empty() && key.ends_with("/maps/" + toLower(city) + ".dds")) picture_ = f.path;
+    }
     log::info("grid: " + path + ", " + std::to_string(width_) + " x " + std::to_string(length_) + " cells, " +
               std::to_string(city_->placements.size()) + " objects");
     in.fire(shared_from_this(), "onLoadProgress", Value(), {Value(1.0)});
@@ -456,7 +475,7 @@ std::shared_ptr<GridStop> Grid::plannedStop(std::uint32_t site, std::uint8_t loo
 
 bool Grid::buildStop(std::uint32_t site, std::uint8_t look, const std::string& name) {
     if (!sim_ || !sim_->placeStop(site, look, name)) return false;
-    engine.interpreter().fire(shared_from_this(), "transportStopCreated", Value(), {object(stop(site))});
+    changed();
     return true;
 }
 
@@ -500,11 +519,145 @@ std::optional<std::pair<float, float>> Grid::project(Vec3 point) const {
     return std::pair{(c.x / w * 0.5f + 0.5f) * p->width, (0.5f - c.y / w * 0.5f) * p->height};
 }
 
-std::optional<Vec3> Grid::ground(float x, float y) const {
+std::optional<Vec3> Grid::sight(float x, float y) const {
     const auto p = projection();
     if (!p || !city_) return std::nullopt;
     const float u = (x / p->width * 2 - 1) * p->tanY * p->width / p->height, v = (1 - y / p->height * 2) * p->tanY;
-    const Vec3 ray = normalize(p->forward + p->right * u + p->up * v);
+    return normalize(p->forward + p->right * u + p->up * v);
+}
+
+std::optional<Vec3> Grid::atHeight(float x, float y, float height) const {
+    const auto ray = sight(x, y);
+    if (!ray || ray->y > -1e-3f) return std::nullopt;
+    const Vec3 eye = projection()->eye;
+    const float t = (height - eye.y) / ray->y;
+    return t > 0 && t < 3000 ? std::optional(eye + *ray * t) : std::nullopt;
+}
+
+/// The roads and railways of a city, which the player cannot demolish.
+static bool cityWay(const ObjectDef& def) {
+    return isCarRoad(def) || def.type == "GRID_ITEM_SINGLE_TRACK" || def.type == "GRID_ITEM_DOUBLE_TRACK" || def.type.ends_with("_RAMP");
+}
+
+Simulation::Thing Grid::pickThing(float x, float y) const {
+    const auto ray = sight(x, y);
+    if (!ray || !sim_) return Simulation::kNothing;
+    const Vec3 eye = projection()->eye;
+    const bool below = underground();
+    const float cell = city_->map.cellSize;
+    Simulation::Thing best = Simulation::kNothing;
+    // Nothing on the surface hides behind the ground.
+    float nearest = 3000;
+    if (!below)
+        if (const auto g = ground(x, y)) nearest = length(*g - eye) + cell / 2;
+    const auto consider = [&](Simulation::Thing thing, const Placement& p) {
+        const ObjectDef& def = *p.def;
+        const bool deep = p.position.y + static_cast<float>(def.height) * cell < city_->groundHeight(p.position.x, p.position.z) - cell / 2;
+        if (deep != below) return;
+        const float step = def.generatedDiagonal ? 1.41421356f : 1.0f;
+        const float half[3] = {static_cast<float>(def.width) * step * cell / 2, 0, static_cast<float>(def.length) * step * cell / 2};
+        const float bottom = p.position.y - static_cast<float>(def.negHeight) * cell, top = p.position.y + std::max(static_cast<float>(def.height) * cell, 0.6f);
+        const Vec3 d = eye - p.position;
+        const float c = std::cos(p.yaw), s = std::sin(p.yaw);
+        const float from[3] = {d.x * c - d.z * s, eye.y, d.x * s + d.z * c}, along[3] = {ray->x * c - ray->z * s, ray->y, ray->x * s + ray->z * c};
+        const float low[3] = {-half[0], bottom, -half[2]}, high[3] = {half[0], top, half[2]};
+        float in = 0, out = nearest;
+        for (int a = 0; a < 3; ++a) {
+            if (std::abs(along[a]) < 1e-6f) {
+                if (from[a] < low[a] || from[a] > high[a]) return;
+                continue;
+            }
+            const float t0 = (low[a] - from[a]) / along[a], t1 = (high[a] - from[a]) / along[a];
+            in = std::max(in, std::min(t0, t1));
+            out = std::min(out, std::max(t0, t1));
+        }
+        if (in <= out && in < nearest) {
+            nearest = in;
+            best = thing;
+        }
+    };
+    for (const Placement& p : city_->placements)
+        if (!cityWay(*p.def) && sim_->standing(p.item)) consider(p.item, p);
+    for (const Simulation::Thing t : sim_->builtThings()) consider(t, *sim_->standing(t));
+    for (const auto& s : stops_)
+        if (const Simulation::Thing t = sim_->thingOf(s->site); t == (Simulation::kStopThing | s->site))
+            if (const auto p = sim_->standing(t)) consider(t, *p);
+    // The pillar of a bridge stands for the bridge.
+    const auto whole = sim_->standing(sim_->wholeOf(best));
+    return whole && !cityWay(*whole->def) ? sim_->wholeOf(best) : Simulation::kNothing;
+}
+
+bool Grid::underground() const {
+    const auto it = props.find("viewMode");
+    return it != props.end() && it->second.isNumber() && it->second.toInt() == 0x180; // GRID_VIEW_UNDERGROUND
+}
+
+std::shared_ptr<GridPiece> Grid::plannedPiece(const Placement& placement) {
+    return std::make_shared<GridPiece>(engine, link_, placement, Simulation::kNothing);
+}
+
+std::shared_ptr<GridThing> Grid::thing(Simulation::Thing thing) {
+    if (!sim_) return nullptr;
+    if (const std::uint32_t site = sim_->siteOf(thing); site != Transit::kNone && sim_->transit().stops()[site].built) return stop(site);
+    const auto place = sim_->standing(thing);
+    if (!place) return nullptr;
+    if (!(thing & (Simulation::kBuiltThing | Simulation::kRailThing | Simulation::kStopThing))) {
+        const auto it = std::lower_bound(city_->placements.begin(), city_->placements.end(), thing, [](const Placement& p, std::uint32_t item) { return p.item < item; });
+        return building(static_cast<std::uint32_t>(it - city_->placements.begin()));
+    }
+    auto& p = pieces_[thing];
+    if (!p) p = std::make_shared<GridPiece>(engine, link_, *place, thing);
+    return p;
+}
+
+void Grid::changed(const std::vector<std::pair<Vec3, std::string>>& names) {
+    if (!sim_) return;
+    auto& in = engine.interpreter();
+    sim_->settleGround(*city_);
+    for (const auto& [before, now] : sim_->takeMovedStops())
+        for (const auto& s : stops_)
+            if (s->site == before) {
+                s->site = now;
+                break;
+            }
+    const auto& built = sim_->transit().stops();
+    std::vector<std::shared_ptr<GridStop>> gone;
+    std::erase_if(stops_, [&](const auto& s) {
+        if (built[s->site].built) return false;
+        gone.push_back(s);
+        return true;
+    });
+    for (const auto& s : gone) {
+        in.fire(s, "onDestroy");
+        s->destroy();
+    }
+    for (auto it = pieces_.begin(); it != pieces_.end();) {
+        if (sim_->standing(it->first)) {
+            ++it;
+            continue;
+        }
+        it->second->destroy();
+        it = pieces_.erase(it);
+    }
+    for (const auto& [at, name] : names) {
+        if (const std::uint32_t site = sim_->transit().nearestSite(at, 2, RoadNetwork::Metro); site != Transit::kNone && built[site].built) sim_->transit().setStopName(site, name);
+        for (const int way : {RoadNetwork::Water, RoadNetwork::Air})
+            if (const std::uint32_t site = sim_->transit().nearestSite(at, 8, way); site != Transit::kNone && built[site].built) sim_->transit().setStopName(site, name);
+        for (const Simulation::Thing t : sim_->builtThings())
+            if (const auto p = sim_->standing(t); p && length(p->position - at) < 0.1f)
+                if (const auto o = std::dynamic_pointer_cast<GridPiece>(thing(t))) o->props["name"] = Value(name);
+    }
+    std::vector<std::shared_ptr<GridStop>> fresh;
+    for (std::uint32_t i = 0; i < built.size(); ++i)
+        if (built[i].built && std::none_of(stops_.begin(), stops_.end(), [&](const auto& s) { return s->site == i; })) fresh.push_back(stop(i));
+    for (const auto& s : fresh) in.fire(shared_from_this(), "transportStopCreated", Value(), {object(s)});
+}
+
+std::optional<Vec3> Grid::ground(float x, float y) const {
+    const auto p = projection();
+    const auto sightLine = sight(x, y);
+    if (!sightLine) return std::nullopt;
+    const Vec3 ray = *sightLine;
     // Down the ray until it goes under the ground, then closer.
     float before = 0;
     for (float t = 0; t < 3000; t += 4) {
@@ -530,12 +683,13 @@ std::shared_ptr<GridThing> Grid::pick(float x, float y, bool stopsOnly) {
     // that follows the distance (this project's own way; the engine asks its
     // renderer which model the pointer is on).
     const auto here = ground(x, y);
-    if (!here) return nullptr;
+    const bool below = underground();
+    if (!here && !below) return nullptr;
     std::shared_ptr<GridThing> best;
     float least = 1e9f;
     const auto consider = [&](const std::shared_ptr<GridThing>& thing, float height, float metres) {
         const auto at = thing->place();
-        if (!at || Transit::distance(*at, *here) > metres * 4) return;
+        if (!at || (below ? at->y > city_->groundHeight(at->x, at->z) - 3 : Transit::distance(*at, *here) > metres * 4)) return;
         const Vec3 middle = *at + Vec3{0, height, 0};
         const auto a = project(middle), b = project(middle + projection()->right * metres);
         if (!a || !b) return;
@@ -552,11 +706,11 @@ std::shared_ptr<GridThing> Grid::pick(float x, float y, bool stopsOnly) {
         for (const std::uint32_t id : ids) consider(vehicle(id), 1.5f, 5);
     }
     for (const auto& s : stops_) consider(s, 1, 4);
-    if (best || stopsOnly) return best;
+    if (best || stopsOnly || below) return best;
     // The building whose ground the point is on.
     for (std::uint32_t i = 0; i < city_->placements.size(); ++i) {
         const Placement& p = city_->placements[i];
-        if (p.def->type != "GRID_ITEM_BUILDING") continue;
+        if (p.def->type != "GRID_ITEM_BUILDING" || !sim_->standing(p.item)) continue;
         const float dx = here->x - p.position.x, dz = here->z - p.position.z;
         const float c = std::cos(p.yaw), s = std::sin(p.yaw), cell = city_->map.cellSize / 2;
         const float u = dx * c - dz * s, v = dx * s + dz * c;
@@ -693,6 +847,7 @@ public:
     bool call(Interpreter& in, const std::string& name, const Args& a, Value& result) override {
         if (name == "loadFromFile") {
             log::warning("timeline: the changes of " + arg(a, 0).toString() + " are not applied yet");
+            loaded_ = engine.readFile(arg(a, 0).toString()).value_or("");
             result = Value(false);
         } else if (name == "applyChanges") {
             result = Value::undefined(); // no zone conflict, nothing changed
@@ -701,7 +856,8 @@ public:
         } else if (name == "getActions") {
             result = Value(std::make_shared<script::List>());
         } else if (name == "saveToFile") {
-            result = Value(false);
+            // Kept as it was read: its changes are not applied yet.
+            result = Value(engine.writeFile(arg(a, 0).toString(), loaded_, false));
         } else if (name == "clear" || name == "removeAction" || name == "removeDay" || name == "removeLastAction" ||
                    name == "removeRedundantActions") {
             result = Value();
@@ -713,6 +869,7 @@ public:
 
 private:
     std::int64_t currentDay_ = 0;
+    std::string loaded_; ///< the file as read
 };
 
 } // namespace

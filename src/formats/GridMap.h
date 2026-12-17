@@ -36,6 +36,9 @@ struct GridMap {
         std::uint32_t flags = 0;
 
         unsigned textureVariation() const { return flags & 3; }
+        static constexpr std::uint32_t kPart = 0x2000000;
+        /// A part of its parent, such as the pillar of a bridge: they go together.
+        bool part() const { return flags & kPart; }
     };
 
     std::uint32_t width = 0, depth = 0;
@@ -57,6 +60,7 @@ struct GridMap {
         };
         std::uint32_t type = 0; ///< 0 bus, 1 tram, 2 metro, 3 boat, 4 helicopter
         bool active = false;
+        float ticket = 0; ///< price in cents, 380 for a bus in gamedata.script
         std::vector<std::uint32_t> stops; ///< indices into items, in order
         std::vector<Vehicle> vehicles;
     };
@@ -65,6 +69,9 @@ struct GridMap {
     const Cell& cell(std::uint32_t x, std::uint32_t z) const { return cells[std::size_t(z) * width + x]; }
 
     static GridMap parse(ByteView data);
+    /// The map as a .grid file: cells, objects, labels and lines. The rest of a
+    /// running game (traffic, people on foot, citizens) is not written.
+    Bytes write() const;
 };
 
 } // namespace ocim

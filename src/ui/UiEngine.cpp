@@ -9,9 +9,11 @@
 #include "script/StateMachine.h"
 #include "ui/Clock.h"
 #include "ui/Constants.h"
+#include "ui/GraphicsMenu.h"
 #include "ui/Grid.h"
 #include "ui/Scene.h"
 #include "ui/Sound.h"
+#include "vfs/GsWriter.h"
 
 #include <algorithm>
 #include <cmath>
@@ -75,7 +77,7 @@ const char* mouseButtonName(int button) {
     }
 }
 
-UiEngine::UiEngine(const Vfs& vfs, fs::path userDir) : vfs_(vfs), userDir_(std::move(userDir)) {}
+UiEngine::UiEngine(Vfs& vfs, fs::path userDir) : vfs_(vfs), userDir_(std::move(userDir)) {}
 
 UiEngine::~UiEngine() {
     // Handlers and threads hold controls that hold the engine: drop them
@@ -89,11 +91,81 @@ fs::path UiEngine::diskPath(const std::string& userPath) const {
     return userDir_ / utf8Path(p.substr(std::min<std::size_t>(p.size(), 9))); // after "userdata/"
 }
 
+std::optional<std::string> UiEngine::packed(const std::string& path, bool read) const {
+    // userdata/saves/a/map.grid: userdata/saves/a.gs, then userdata/saves.gs...
+    for (std::size_t slash = path.rfind('/'); slash != std::string::npos && slash > 9; slash = path.rfind('/', slash - 1)) {
+        const fs::path archive = diskPath(path.substr(0, slash) + ".gs");
+        std::error_code ec;
+        if (!fs::is_regular_file(archive, ec)) continue;
+        try {
+            const GsArchive gs(archive);
+            const std::string rest = toLower(path.substr(slash + 1));
+            for (const GsArchive::Entry& e : gs.entries())
+                if (toLower(e.name) == rest) {
+                    if (!read) return std::string();
+                    const Bytes b = gs.read(e);
+                    return std::string(b.begin(), b.end());
+                }
+        } catch (const std::exception& e) {
+            log::warning(archive.string() + ": " + e.what());
+        }
+        return std::nullopt;
+    }
+    return std::nullopt;
+}
+
+bool UiEngine::mountUserFolder(const std::string& dirIn) {
+    std::string dir = clean(dirIn);
+    while (!dir.empty() && dir.back() == '/') dir.pop_back();
+    if (!under(dir + "/", "userdata/") || dir.size() <= 9) return false;
+    std::error_code ec;
+    try {
+        if (fs::is_directory(diskPath(dir), ec)) vfs_.mountDirectory(diskPath(dir), dir + "/");
+        else if (fs::is_regular_file(diskPath(dir + ".gs"), ec)) vfs_.mountArchive(diskPath(dir + ".gs"), dir + "/");
+        else return false;
+    } catch (const std::exception& e) {
+        log::error("cannot open " + dir + ": " + e.what());
+        return false;
+    }
+    return true;
+}
+
+bool UiEngine::writePackage(const std::string& pathIn, const std::vector<std::string>& files) {
+    const std::string path = clean(pathIn);
+    if (!under(path, "userdata/")) return false;
+    std::vector<std::pair<std::string, Bytes>> content;
+    const std::string folder = path.substr(0, path.size() - fs::path(path).extension().string().size()) + "/";
+    for (const std::string& f : files) {
+        const auto text = readFile(f);
+        if (!text) {
+            log::warning("writePackage: no file " + f);
+            continue;
+        }
+        const std::string name = clean(f).substr(clean(f).rfind('/') + 1);
+        content.emplace_back(name, Bytes(text->begin(), text->end()));
+        in_.forgetFile(folder + name); // scripts read again from the new archive
+    }
+    try {
+        const Bytes archive = writeGsArchive(content);
+        const fs::path disk = diskPath(path);
+        std::error_code ec;
+        fs::create_directories(disk.parent_path(), ec);
+        std::ofstream out(disk, std::ios::binary | std::ios::trunc);
+        out.write(reinterpret_cast<const char*>(archive.data()), static_cast<std::streamsize>(archive.size()));
+        out.close();
+        if (!out) throw std::runtime_error("cannot write " + disk.string());
+    } catch (const std::exception& e) {
+        log::error(std::string("writePackage: ") + e.what());
+        return false;
+    }
+    return true;
+}
+
 std::optional<std::string> UiEngine::readFile(const std::string& pathIn) const {
     const std::string path = clean(pathIn);
     if (under(path, "userdata/")) {
         std::ifstream f(diskPath(path), std::ios::binary);
-        if (!f) return std::nullopt;
+        if (!f) return packed(path, true);
         std::stringstream s;
         s << f.rdbuf();
         return s.str();
@@ -104,6 +176,7 @@ std::optional<std::string> UiEngine::readFile(const std::string& pathIn) const {
         return it->second;
     }
     if (!vfs_.exists(path)) return std::nullopt;
+    if (toLower(path).ends_with("ui/menus/graphics.script")) return extendGraphicsMenu(vfs_.readText(path));
     return vfs_.readText(path);
 }
 
@@ -121,6 +194,8 @@ bool UiEngine::writeFile(const std::string& pathIn, const std::string& text, boo
     fs::create_directories(disk.parent_path(), ec);
     std::ofstream f(disk, std::ios::binary | (append ? std::ios::app : std::ios::trunc));
     f << text;
+    f.close();
+    if (toLower(path) == "userdata/settings.script") ++settingsWrites_;
     return static_cast<bool>(f);
 }
 
@@ -128,7 +203,7 @@ bool UiEngine::fileExists(const std::string& pathIn) const {
     const std::string path = clean(pathIn);
     if (under(path, "userdata/")) {
         std::error_code ec;
-        return fs::is_regular_file(diskPath(path), ec);
+        return fs::is_regular_file(diskPath(path), ec) || packed(path, false).has_value();
     }
     if (under(path, "memory/")) return memory_.contains(toLower(path));
     return vfs_.exists(path);
@@ -386,8 +461,12 @@ void UiEngine::install() {
         std::vector<std::string> names;
         if (under(dir + "/", "userdata/")) {
             std::error_code ec;
-            for (fs::directory_iterator it(diskPath(dir), ec), end; !ec && it != end; it.increment(ec))
-                if (it->is_directory(ec)) names.push_back(it->path().filename().generic_string());
+            for (fs::directory_iterator it(diskPath(dir), ec), end; !ec && it != end; it.increment(ec)) {
+                std::error_code entry;
+                if (it->is_directory(entry)) names.push_back(it->path().filename().generic_string());
+                // An archive stands for a folder of its name: the saved games.
+                else if (toLower(it->path().extension().string()) == ".gs") names.push_back(it->path().stem().generic_string());
+            }
         } else {
             const std::string prefix = Vfs::normalise(dir) + "/";
             for (auto it = vfs_.files().lower_bound(prefix); it != vfs_.files().end() && it->first.starts_with(prefix); ++it) {
@@ -402,6 +481,12 @@ void UiEngine::install() {
         names.erase(std::unique(names.begin(), names.end()), names.end());
         for (const auto& n : names) l->items.emplace_back(n);
         return Value(l);
+    });
+    in.define("writePackage", [this](Interpreter&, const Args& a) {
+        std::vector<std::string> files;
+        if (const auto list = arg(a, 1).list())
+            for (const Value& v : list->items) files.push_back(v.toString());
+        return Value(writePackage(arg(a, 0).toString(), files));
     });
     in.define("init_userdata", [this](Interpreter&, const Args&) {
         std::error_code ec;
@@ -620,6 +705,7 @@ void UiEngine::mouseButton(int button, bool down) {
             pressedButton_ = -1;
         }
         if (p && !p->destroyed) in_.fire(p, "mouseUp", Value(name));
+        if (p && !p->destroyed) p->released(button);
     }
 }
 
@@ -714,6 +800,16 @@ bool UiEngine::act(const std::string& action) {
         const auto comma = action.find(',');
         if (comma == std::string::npos) return false;
         mouseMove(std::stof(action.substr(5, comma - 5)), std::stof(action.substr(comma + 1)));
+        return true;
+    }
+    for (const bool down : {true, false}) { // down:X,Y,BUTTON (0 left, 2 right)
+        const std::string what = down ? "down:" : "up:";
+        if (!action.starts_with(what)) continue;
+        float x = 0, y = 0;
+        int button = 0;
+        if (std::sscanf(action.c_str() + what.size(), "%f,%f,%d", &x, &y, &button) < 2) return false;
+        mouseMove(x, y);
+        mouseButton(button, down);
         return true;
     }
     if (action.starts_with("run:")) { // statements of the game's language

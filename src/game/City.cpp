@@ -9,8 +9,9 @@
 namespace ocim {
 namespace {
 
-/// Marks the covered triangles under a paved building.
-void pave(const GridMap& map, std::vector<std::uint8_t>& mask, const Placement& p) {
+/// Visits the triangles of the cells under an object: cell x, z, triangle.
+/// Returns the cells looked at: first x and z, then those after the last.
+std::array<std::uint32_t, 4> under(const GridMap& map, const Placement& p, auto&& visit) {
     const ObjectDef& def = *p.def;
     const float step = def.generatedDiagonal ? 1.41421356f : 1.0f;
     const float halfW = static_cast<float>(def.width) * step / 2, halfL = static_cast<float>(def.length) * step / 2;
@@ -20,15 +21,23 @@ void pave(const GridMap& map, std::vector<std::uint8_t>& mask, const Placement& 
     const auto clampTo = [](float v, std::uint32_t n) { return static_cast<std::uint32_t>(std::clamp(v, 0.0f, static_cast<float>(n))); };
     constexpr float kCentroid[4][2] = {{0.5f, 0.17f}, {0.83f, 0.5f}, {0.5f, 0.83f}, {0.17f, 0.5f}};
 
-    for (std::uint32_t z = clampTo(cz - radius, map.depth); z < clampTo(cz + radius + 1, map.depth); ++z)
-        for (std::uint32_t x = clampTo(cx - radius, map.width); x < clampTo(cx + radius + 1, map.width); ++x)
+    const std::array<std::uint32_t, 4> cells{clampTo(cx - radius, map.width), clampTo(cz - radius, map.depth), clampTo(cx + radius + 1, map.width),
+                                             clampTo(cz + radius + 1, map.depth)};
+    for (std::uint32_t z = cells[1]; z < cells[3]; ++z)
+        for (std::uint32_t x = cells[0]; x < cells[2]; ++x)
             for (unsigned q = 0; q < 4; ++q) {
                 const float dx = static_cast<float>(x) + kCentroid[q][0] - cx, dz = static_cast<float>(z) + kCentroid[q][1] - cz;
                 const float u = std::abs(dx * c - dz * s), v = std::abs(dx * s + dz * c);
-                const bool inside = u < halfW && v < halfL && (!def.hasDiagonalShape || def.generatedDiagonal || u + v < std::max(halfW, halfL));
-                if (inside && (map.cell(x, z).coverMask() >> q & 1))
-                    mask[std::size_t(z) * map.width + x] |= static_cast<std::uint8_t>(1u << q);
+                if (u < halfW && v < halfL && (!def.hasDiagonalShape || def.generatedDiagonal || u + v < std::max(halfW, halfL))) visit(x, z, q);
             }
+    return cells;
+}
+
+/// Marks the covered triangles under a paved building.
+void pave(const GridMap& map, std::vector<std::uint8_t>& mask, const Placement& p) {
+    under(map, p, [&](std::uint32_t x, std::uint32_t z, unsigned q) {
+        if (map.cell(x, z).coverMask() >> q & 1) mask[std::size_t(z) * map.width + x] |= static_cast<std::uint8_t>(1u << q);
+    });
 }
 
 } // namespace
@@ -54,9 +63,31 @@ Placement placeItem(const GridMap::Item& item, const ObjectDef& def, float cellS
     return p;
 }
 
+GridMap::Item itemOf(const Placement& p, float cellSize) {
+    const ObjectDef& def = *p.def;
+    const float turns = (p.yaw - kPi - (def.generatedDiagonal ? kPi / 4 : 0)) / (kPi / 2);
+    GridMap::Item item;
+    item.rotation = static_cast<std::uint8_t>((std::lround(turns) % 4 + 4) % 4);
+    float cx, cz;
+    if (def.generatedDiagonal) {
+        cx = cz = static_cast<float>(def.width + def.length) / 2;
+    } else {
+        const bool swap = item.rotation & 1;
+        cx = static_cast<float>(swap ? def.length : def.width) / 2;
+        cz = static_cast<float>(swap ? def.width : def.length) / 2;
+    }
+    item.x = static_cast<std::uint16_t>(std::max(0L, std::lround(p.position.x / cellSize - cx)));
+    item.z = static_cast<std::uint16_t>(std::max(0L, std::lround(p.position.z / cellSize - cz)));
+    item.height = static_cast<std::int16_t>(std::lround(p.position.y / GridMap::kHeightUnit));
+    item.flags = p.variation & 3;
+    return item;
+}
+
 City City::load(const Vfs& vfs, std::string_view mapPath) {
     City city(GridMap::parse(vfs.read(mapPath)), ObjectCatalog::forMap(vfs, mapPath));
     city.path = mapPath;
+    static std::uint64_t loaded = 0;
+    city.serial = ++loaded;
     city.pavedMask.assign(city.map.cells.size(), 0);
 
     city.location = Location::load(vfs, mapPath, city.catalog.location());
@@ -90,6 +121,17 @@ City City::load(const Vfs& vfs, std::string_view mapPath) {
     log::info("map " + std::string(mapPath) + ": " + std::to_string(city.map.width) + "x" + std::to_string(city.map.depth) +
               " cells, " + std::to_string(city.placements.size()) + " objects placed");
     return city;
+}
+
+void City::cover(const Placement& p, bool covered) {
+    if (!p.def->covers) return;
+    changedCells.push_back(under(map, p, [&](std::uint32_t x, std::uint32_t z, unsigned q) {
+        const std::size_t i = std::size_t(z) * map.width + x;
+        const auto bit = static_cast<std::uint16_t>(0x100u << q);
+        map.cells[i].attributes = static_cast<std::uint16_t>(covered ? map.cells[i].attributes | bit : map.cells[i].attributes & ~bit);
+        pavedMask[i] &= static_cast<std::uint8_t>(~(1u << q));
+    }));
+    if (covered && p.def->paved) pave(map, pavedMask, p);
 }
 
 float City::groundHeight(float x, float z) const {

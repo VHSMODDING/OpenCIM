@@ -28,6 +28,9 @@ enum class Opcode : std::uint8_t {
     Jump, JumpIfFalse, JumpIfTrue, ///< to a; the conditional ones pop
     JumpIfArgs,              ///< to b when the call gave more than a arguments
     MakeReference,           ///< pops a setter, gives it to the `@` getter below
+    /// `@$local`: the variable moves into a box that it and the reference share.
+    RefLocal,                ///< slot a
+    RefVar,                  ///< names[a], a variable of the function; else on to the general way, at the next instruction; done: to b
     JumpIfUndefined,         ///< pops and goes to a when the top is undefined
     MakeList, MakeMap,       ///< a items
     MakeClosure,             ///< functions[a]; b values on the stack for a macro

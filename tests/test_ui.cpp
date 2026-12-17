@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Controls of the game's interface, without the game's files.
+#include "game/GraphicsSettings.h"
+#include "ui/GraphicsMenu.h"
 #include "ui/UiEngine.h"
 
 #include <doctest/doctest.h>
@@ -8,7 +10,7 @@ using namespace ocim;
 using namespace ocim::ui;
 
 TEST_CASE("a graph keeps its newest values and scales to them") {
-    const Vfs vfs;
+    Vfs vfs;
     UiEngine engine(vfs, std::filesystem::temp_directory_path() / "opencim-test-ui");
     script::Interpreter& in = engine.interpreter();
     const auto graph = std::make_shared<GraphControl>(engine);
@@ -42,4 +44,34 @@ TEST_CASE("a graph keeps its newest values and scales to them") {
     g.call(in, "reset", {}, r);
     CHECK(g.drawing().lines.empty());
     CHECK(g.get(in, "maxValue").toFloat() == doctest::Approx(0));
+}
+
+TEST_CASE("graphics settings are read from the game's settings file and written back") {
+    const std::string file = "// graphics\r\n$antialiasing = 2;\r\n\t$shadows = 9;\n$shadowsOfOthers = 5;\n$vsync = false;\n$language = \"fr\";\n";
+    GraphicsSettings g;
+    g.read(file);
+    CHECK(g.antialiasing == 2);
+    CHECK(g.shadows == 2); // limited
+    CHECK(g.anisotropy == 8); // not there: the default
+    CHECK_FALSE(g.vsync);
+    CHECK(g.lightModels);
+
+    g.shadows = 1;
+    g.lightModels = false;
+    g.renderScale = 75;
+    const std::string written = g.writeTo(file);
+    CHECK(written.find("$shadows = 1;\n$shadowsOfOthers = 5;") != std::string::npos);
+    CHECK(written.find("$language = \"fr\";") != std::string::npos);
+    CHECK(written.ends_with("$lightModels = false;\n$renderScale = 75;\n"));
+    GraphicsSettings again;
+    again.read(written);
+    CHECK(again == g);
+    CHECK(g.writeTo(written) == written);
+}
+
+TEST_CASE("only the expected graphics menu is extended") {
+    CHECK(extendGraphicsMenu("$x = 1;") == "$x = 1;");
+    const std::string menu = extendGraphicsMenu("with ($okButton = 1) {}\nfunction save() { $settings.exportVariables(\"vsync\"); }");
+    CHECK(menu.find("function setLightModels") < menu.find("with ($okButton"));
+    CHECK(menu.find("exportVariables(\"lightModels\"") < menu.find("exportVariables(\"vsync\""));
 }

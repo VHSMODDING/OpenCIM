@@ -111,6 +111,20 @@ public:
     std::uint32_t index;
 };
 
+/// A piece the player's tools show or have built: a track, rails, a station or
+/// one of its parts.
+class GridPiece : public GridThing {
+public:
+    GridPiece(UiEngine& engine, std::shared_ptr<GridLink> link, const Placement& placement, std::uint32_t thing)
+        : GridThing(engine, "gridItem", std::move(link)), placement(placement), thing(thing) { visible = true; }
+    Value get(script::Interpreter& in, const std::string& name) override;
+    bool call(script::Interpreter& in, const std::string& name, const std::vector<Value>& args, Value& result) override;
+    std::optional<Vec3> place() const override { return placement.position; }
+    std::string model() const override { return placement.def->name; }
+    Placement placement;
+    std::uint32_t thing; ///< Simulation::Thing, kNothing while only shown
+};
+
 /// A citizen.
 class GridCitizen : public GridThing {
 public:

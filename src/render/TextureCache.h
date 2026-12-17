@@ -24,6 +24,8 @@ public:
     /// A missing or unreadable texture is logged once and replaced by white().
     const Texture& get(const std::string& path);
     const Texture& white() const { return white_; }
+    /// Samples along slanted surfaces, 0 or 1 for none. Also changes the textures already loaded.
+    void setAnisotropy(int samples);
     void clear();
 
 private:
@@ -31,7 +33,7 @@ private:
 
     const Vfs& vfs_;
     bool s3tc_ = false;
-    float anisotropy_ = 1;
+    float anisotropy_ = 1, maxAnisotropy_ = 1;
     Texture white_;
     std::unordered_map<std::string, Texture> textures_;
 };

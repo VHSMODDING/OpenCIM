@@ -35,6 +35,7 @@ add_library(opencim_engine STATIC
   src/steam/SteamLocator.cpp
   src/steam/Vdf.cpp
   src/vfs/GsArchive.cpp
+  src/vfs/GsWriter.cpp
   src/vfs/Vfs.cpp
   src/formats/Bmp.cpp
   src/formats/Dds.cpp
@@ -44,6 +45,7 @@ add_library(opencim_engine STATIC
   src/formats/Skeleton.cpp
   src/game/CitizenRules.cpp
   src/game/City.cpp
+  src/game/GraphicsSettings.cpp
   src/game/IntegrityCheck.cpp
   src/game/Lighting.cpp
   src/game/Location.cpp
@@ -72,6 +74,7 @@ add_library(opencim_engine STATIC
   src/ui/Controls.cpp
   src/ui/Font.cpp
   src/ui/Graph.cpp
+  src/ui/GraphicsMenu.cpp
     src/ui/Grid.cpp
     src/ui/GridPlayer.cpp
     src/ui/TransitObjects.cpp

@@ -38,6 +38,9 @@ as the application. Each layer only uses the ones below it.
    literal arguments. There is no script interpreter yet.
 5. `City` computes the position of each object.
 6. `CityRenderer` loads meshes and textures, and draws each mesh once per frame for all its copies (instancing).
+   The shadows of the map are kept between frames: they are drawn again when the camera leaves the area they cover, when the
+   sun moves by half a degree or when an object goes. The city is drawn off-screen, which is how antialiasing and
+   resolution can change at any time, then copied to the window.
 
 ## From a city to its traffic
 
@@ -54,7 +57,8 @@ Steps last at most 0.05 s. The same seed always gives the same traffic. On loadi
 
 ## Decisions
 
-- **The installation is read-only.** OpenCiM writes only in its own user folder: the log, and the game folder it was given.
+- **The installation is read-only.** OpenCiM writes only in its own user folder: the log, the game folder it was given, and what the
+  original keeps in `userdata`. `GraphicsSettings` shares its `settings.script` with the game's graphics menu.
 - **Damaged data is an error, not a crash.** All reads are bounds-checked.
 - **Rendering is separate from the simulation.** `Simulation` gives a list of agents (model, position, colour); the renderer
   only reads it. The terminal tool runs the same simulation with `simulate`.
@@ -62,5 +66,6 @@ Steps last at most 0.05 s. The same seed always gives the same traffic. On loadi
 
 ## Planned, not present
 
-Other vehicles than buses, economy, scripting, saved games, map editor and modding modules do not exist
-yet. See [ROADMAP.md](ROADMAP.md).
+Reading the original saved games, the map editor and a modding interface do not exist yet. OpenCiM's own saves are
+written by `Simulation::saveMap` (`GridMap::write`) and `writeGsArchive`, and read back through the `Vfs` like any map. See
+[ROADMAP.md](ROADMAP.md).

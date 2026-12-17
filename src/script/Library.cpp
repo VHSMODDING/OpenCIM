@@ -45,13 +45,21 @@ std::vector<std::string> names(const Args& a, std::size_t from) {
     return out;
 }
 
-/// Writes `$name = value;` for each variable into a script file: a line
-/// already there for the variable is replaced, others are added at the end
-/// (assumed layout: the game's own files have one variable per line).
+/// Writes the script the object came from into a file, with `$name = value;`
+/// for each variable: a line already there for the variable is replaced, others
+/// are added at the end (assumed layout: the game's own files have one variable
+/// per line). That the object's own script is the start, functions and all, is
+/// assumed: scenario.script saves a scenario this way and later calls its
+/// functions from the saved file, then makes that file the object's script.
 void exportTo(Interpreter& in, const std::shared_ptr<Object>& o, const std::string& file, const std::vector<std::string>& vars) {
     if (!in.writer) throw ScriptError("cannot write " + file);
-    const std::string path = file.starts_with('/') ? file.substr(1) : file;
-    std::string text = in.reader ? in.reader(path).value_or("") : "";
+    const auto bare = [](const std::string& f) { return f.starts_with('/') ? f.substr(1) : f; };
+    const std::string path = bare(file);
+    std::optional<std::string> source;
+    if (const auto so = std::dynamic_pointer_cast<ScriptObject>(o); so && !so->scriptFilename.empty() && in.reader)
+        source = in.reader(bare(so->scriptFilename));
+    if (!source && in.reader) source = in.reader(path);
+    std::string text = source.value_or("");
     for (const std::string& n : vars) {
         const auto v = o->variables.find(n);
         if (v == o->variables.end()) continue;

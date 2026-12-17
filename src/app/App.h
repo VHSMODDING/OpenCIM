@@ -5,6 +5,7 @@
 #include "app/LinePanel.h"
 #include "app/Soundscape.h"
 #include "game/City.h"
+#include "game/GraphicsSettings.h"
 #include "game/MapList.h"
 #include "render/CityRenderer.h"
 #include "render/UiRenderer.h"
@@ -33,6 +34,8 @@ struct AppOptions {
     /// tracks, "station NAME,x,z,quarter turns" for a station; ';' between them.
     std::vector<std::string> metro;
     int width = 1440, height = 900;
+    bool benchmark = false;  ///< time the drawing of the map at several heights, then exit
+    std::string graphics;    ///< settings for screenshots and benchmarks, as in settings.script
     /// Start in the game's own interface (its scripts), not OpenCiM's.
     bool originalUi = false;
     /// For a screenshot of the original interface: seconds to run it, and
@@ -68,15 +71,24 @@ private:
     void chooseFolder();
     void useFolder(const std::filesystem::path& folder);
     int takeScreenshot();
+    int runBenchmark();
+    bool hidden() const { return options_.benchmark || !options_.screenshot.empty(); }
+    /// The settings shared with the original's graphics menu.
+    void loadGraphics();
+    void saveGraphics();
+    void applyGraphics();
+    void drawGraphicsSettings();
     void clampCamera();
     void updateLight();
     void showAgents();
+    /// Brings what was built and demolished to the renderer.
+    void showChanges(const City& city, const Simulation& simulation);
     void drawOverlay();
     void startOriginalUi();
     void stopOriginalUi();
     void uiEvent(const SDL_Event& event);
     bool uiAction(const std::string& action);
-    bool saveScreenshot(int w, int h);
+    bool saveScreenshot(int w, int h, const std::string& file);
     /// The game's city under its interface: draws it if a grid is loaded
     /// and a viewport shows it. False when there is nothing to draw.
     bool drawUiScene(int pixelsW, int pixelsH, float seconds);
@@ -95,11 +107,11 @@ private:
     std::unique_ptr<ui::UiEngine> ui_;          ///< the game's own interface, when shown
     std::unique_ptr<UiRenderer> uiRenderer_;
     std::unique_ptr<ui::SoundOutput> uiSound_;
-    const City* uiCity_ = nullptr; ///< the grid's city the renderer holds
+    std::uint64_t uiCity_ = 0; ///< City::serial of the grid's city the renderer holds
     std::vector<MapInfo> maps_;
     std::optional<City> city_;
     std::unique_ptr<Simulation> simulation_; ///< refers to city_
-    std::size_t hiddenItems_ = 0;
+    std::size_t hiddenItems_ = 0, changedCells_ = 0; ///< how much showChanges() has shown
     void buildMetro(const std::string& order); ///< one of AppOptions::metro            ///< of simulation_->removedItems(), already hidden
     LinePanel lines_;
     CompanyPanel company_;
@@ -110,6 +122,9 @@ private:
 
     Camera camera_;
     RenderOptions render_;
+    GraphicsSettings graphics_;
+    bool graphicsChanged_ = false; ///< and not saved yet
+    int uiSettingsWrites_ = 0; ///< of ui_, already applied
     RenderStats stats_;
     Mode mode_ = Mode::Enhanced;
     bool showExplorer_ = false, showView_ = true, showLines_ = true, showCompany_ = true, showLog_ = false;

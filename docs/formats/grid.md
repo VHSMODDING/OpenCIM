@@ -206,7 +206,18 @@ Measured on 279 stops and 2,000 passengers of those maps. OpenCiM does the same 
 
 - **Where a bus stops.** With its front 5 m past the middle of the tile, whatever its length. This reading supposes that the
   distance in a vehicle record is the one of the rear bumper.
-- **Stopping time**: the timer stays at 3 s while people get on, then runs out.
+- **Stopping time** (`FUN_101152a0`): between 4 and 15 s, 4 s plus what the vehicle is ahead of the line's headway. While people
+  get on the clock waits 1 s before the end, for 30 s at most. OpenCiM stops 4 s and does not space the vehicles out: where
+  the headway comes from was not found.
+- **Breakdowns** (`FUN_101152a0`): each second of driving, with the chance `0.001 * (1 - condition) / condition`, the vehicle will
+  break down at its next stop. It stands there 60 s unless the script's `onBroken` sets `stopTime`, and nobody gets on.
+- **How a line is put together.** A line starts open. The tool adds a stop at the end (`FUN_10119660`); a stop the line already
+  has is refused, but the first one closes a line of two stops or more. On a closed line a new stop goes where the detour is
+  the shortest. Deleting the first stop of a closed line only opens it (`FUN_10119980`). Nothing runs on an open line.
+- **Names of stops** (`FUN_100c62b0`): the labels of the items around, and the kinds of large buildings (10 tourist homes, 20
+  jobs, or 20 places for shopping, leisure and government). The reach of an item is half its width plus length, at least
+  20 cells; street markers (`GRID_ITEM_MARKER`) reach 1.667 times their width. The score is the squared distance over the squared
+  reach, under 4 to count, 1 less for a label; markers come after the others for a stop and before them for a station.
 - **Walk to a stop**: within the stop's catchment area, 100 m in a straight line for bus and tram stops, 150 m for metro
   platforms, docks and heliports (`FUN_10119070` sets it by the item type of the stop; `FUN_10114560` looks for the stops in
   reach). **From a stop** to the target: within 50 cells (150 m) along each axis (`FUN_1011a200`). Checked with
@@ -220,17 +231,22 @@ Measured on 279 stops and 2,000 passengers of those maps. OpenCiM does the same 
   `rand(0, 1 - 0.8 * stop attractiveness) * 6`, plus the ticket `max(1, ticketPrice - 200) * priceSignificance`.
   Each stretch between two stops costs `rand(1, 2 - 0.8 * q) * its time`, where `q` is a value of the line that scripts do
   not see (probably the attractiveness of its vehicles), and 5 s more at each stop passed. Changing to another line costs
-  the walk, `rand(2, 3 - 0.8 * stop attractiveness) * 6`, and the ticket again unless that line was already taken. The walk
-  from the last stop is added. No time is counted for waiting. The walks are straight distances at the citizen's walking
+  the walk, `rand(2, 3 - 0.8 * stop attractiveness) * 6`, and the ticket of the line unless one for that kind of transport is already
+  counted. A change leads to every stretch that leaves from close by, also of the same line, save the one that goes straight on
+  (`FUN_10119290`). The walk from the last stop is added. No time is counted for waiting. The walks are straight distances at the citizen's walking
   speed. The value `q` is *assumed* to be the mean attractiveness of the line's vehicles. A stop's attractiveness is its
   model's `$attractiveness` times `1.167 - 0.2 / (upkeep level * 0.01 + 0.2)` (`player.script`).
-- Nobody has waited more than about 490 s. OpenCiM has people give up after 480 s (*assumed*).
+- **Patience**: 256 ticks of about a second, plus the lowest byte of the citizen's number, so up to 511 (the longest wait in the
+  saved games is about 490 s). A citizen shows a first mood at half of it, a second at three quarters, then leaves. A stop
+  shows the worst mood: 3 when at least two left angry (`FUN_101110c0`). OpenCiM forgets those who left after 20 s (*assumed*),
+  and does not have people give up at once when the ticket is too dear.
 - **Changing lines.** Of 4,542 passengers on their way in 13 saved games, 1,356 make a trip that no single line serves
   and that one change explains, and 84 need two. In the engine (`FUN_10118830`) a stop is linked to the stops within the
   larger catchment area of the two, so a change means a walk of at most 100 m between bus or tram stops and 150 m when a
   metro platform is one of them. OpenCiM does so, and takes three lines at most; three changes never show. 105 trips
-  (2 %) have no way at all, probably because the start is only known as a building. The ticket is paid on the first line
-  only: the engine tells the vehicle that a passenger has "already paid". Measured with a separate study tool on the
+  (2 %) have no way at all, probably because the start is only known as a building. One ticket pays for a
+  kind of transport: the engine tells the vehicle that a passenger has "already paid" when the trip used a line of that kind
+  before, so a bus then a metro cost two. Measured with a separate study tool on the
   citizens' start and target and the saved lines.
 - Own choice of OpenCiM: one person gets on and one gets off per second.
 
@@ -239,16 +255,16 @@ OpenCiM with the measured distances and car owners always driving, "now" with th
 
 | Scenario | Buses | Aboard, saved | Before | Now | Wait, saved | Before | Now |
 |---|---|---|---|---|---|---|---|
-| 1 | 5 | 20 | 32 | 18 | 72 s | 104 s | 60 to 85 s |
-| 3 | 5 | 40 | 31 | 28 | 42 s | 61 s | 45 to 65 s |
-| 8 | 8 | 70 | 79 | 43 | 101 s | 112 s | 42 to 66 s |
-| 9 | 19 | 33 | 61 | 64 | 121 s | 31 s | 16 to 32 s |
-| 10 | 2 | 28 | 17 | 25 | 114 s | 123 s | 170 s |
-| 11 | 28 | 438 | 433 | 280 | 154 s | 87 s | 44 to 85 s |
+| 1 | 5 | 20 | 32 | 20 | 72 s | 104 s | 59 to 80 s |
+| 3 | 5 | 40 | 31 | 17 | 42 s | 61 s | 46 to 50 s |
+| 8 | 8 | 70 | 79 | 47 | 101 s | 112 s | 40 to 71 s |
+| 9 | 19 | 33 | 61 | 84 | 121 s | 31 s | 18 to 31 s |
+| 10 | 2 | 28 | 17 | 27 | 114 s | 123 s | 141 s |
+| 11 | 28 | 438 | 433 | 333 | 154 s | 87 s | 55 to 86 s |
 
 Scenarios 8, 9 and 11 have the longest history and buses that bunch together. The numbers of OpenCiM are averages over
-the last five minutes, the waits those of each line at the end. Scenarios 8 and 11 now carry fewer people than the
-saved games, and people wait less: the engine's journey cost counts no waiting, so more trips go by car or on foot
+the last five minutes of one run, the waits those of each line since the start. Scenarios 3, 8 and 11 now carry fewer people
+than the saved games, and people wait less: the engine's journey cost counts no waiting, so more trips go by car or on foot
 than before. Scenario 9 still has too few people waiting.
 
 The code of the Mac executable is encrypted by its copy protection, and OpenCiM does not break it. The Windows version's

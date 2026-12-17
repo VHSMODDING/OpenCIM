@@ -301,8 +301,11 @@ void UiEngine::install() {
         e->visible = true;
         return e;
     });
-    for (const char* kind : {"new_textControl", "new_gaugeControl", "new_pointerControl", "new_tracerControl", "new_pinControl",
-                             "new_mapControl", "new_mapViewport", "new_mapItem", "new_mapRoute", "new_tracerOrganizer"})
+    control("new_tracerControl", [this] { return std::make_shared<TracerControl>(*this, "tracerControl"); });
+    control("new_pinControl", [this] { return std::make_shared<TracerControl>(*this, "pinControl"); });
+    control("new_mapControl", [this] { return std::make_shared<MapControl>(*this, "mapControl"); });
+    control("new_mapItem", [this] { return std::make_shared<MapItem>(*this, "mapItem"); });
+    for (const char* kind : {"new_textControl", "new_gaugeControl", "new_pointerControl", "new_mapViewport", "new_mapRoute", "new_tracerOrganizer"})
         control(kind, [this, kind] { return std::make_shared<Control>(*this, std::string(kind).substr(4)); });
 
     control("new_graphControl", [this] { return std::make_shared<GraphControl>(*this); });
@@ -513,7 +516,10 @@ void UiEngine::update(double seconds) {
     while (!stack.empty()) {
         const auto m = stack.back();
         stack.pop_back();
-        if (const auto c = std::dynamic_pointer_cast<Control>(m)) c->tick(seconds);
+        if (const auto c = std::dynamic_pointer_cast<Control>(m)) {
+            c->tick(seconds);
+            c->follow();
+        }
         if (const auto d = std::dynamic_pointer_cast<Desktop>(m); d && d->mouse && !d->mouse->destroyed) {
             const auto p = std::dynamic_pointer_cast<Control>(d->mouse->parent());
             const double x = mouseX_ - (p ? p->screenLeft() : 0), y = mouseY_ - (p ? p->screenTop() : 0);
@@ -576,11 +582,15 @@ void UiEngine::mouseMove(float x, float y) {
     const auto before = hovered_.lock();
     if (now != before) {
         hovered_ = now;
-        if (before && !before->destroyed) in_.fire(before, "onMouseOut");
+        if (before && !before->destroyed) {
+            in_.fire(before, "onMouseOut");
+            before->pointerLeft();
+        }
         if (now && now->enabled) in_.fire(now, "onMouseOver");
     }
     if (now && now->enabled)
         in_.fire(now, "onMouseMove", Value(), {Value(static_cast<double>(x) - now->screenLeft()), Value(static_cast<double>(y) - now->screenTop())});
+    if (now && now->enabled && !now->destroyed) now->pointerMoved();
 }
 
 void UiEngine::mouseButton(int button, bool down) {
@@ -600,6 +610,7 @@ void UiEngine::mouseButton(int button, bool down) {
         pressY_ = mouseY_;
         if (c->canActivate) setActive(c);
         in_.fire(c, "mouseDown", Value(name));
+        if (!c->destroyed) c->pressed(button);
         sendKey("keyDown", name); // mouse buttons are keys too (controls.keys: "MouseMiddle")
     } else {
         sendKey("keyUp", name);
@@ -699,6 +710,16 @@ bool UiEngine::act(const std::string& action) {
         return true;
     }
     if (action.starts_with("click:")) return clickText(action.substr(6));
+    if (action.starts_with("move:")) {
+        const auto comma = action.find(',');
+        if (comma == std::string::npos) return false;
+        mouseMove(std::stof(action.substr(5, comma - 5)), std::stof(action.substr(comma + 1)));
+        return true;
+    }
+    if (action.starts_with("run:")) { // statements of the game's language
+        in_.evaluate(action.substr(4) + ";", action, nullptr);
+        return true;
+    }
     return false;
 }
 

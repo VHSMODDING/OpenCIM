@@ -306,7 +306,9 @@ private:
                 {"pause", Kind::Pause},            {"resume", Kind::Resume}, {"global", Kind::Global}, {"local", Kind::Local}};
             for (const auto& [word, kind] : kWithValue) {
                 // "pause" and the others are also method names: only a keyword when a value follows.
-                if (w != word || is("(", 1) || is("=", 1) || is(";", 1) || is(".", 1)) continue;
+                if (w != word || is("(", 1) || is("=", 1) || is(";", 1)) continue;
+                // `delete .$x` deletes a member of the current object.
+                if (is(".", 1) && kind != Kind::Delete && kind != Kind::Echo) continue;
                 NodePtr n = make(kind);
                 ++at_;
                 if (kind == Kind::Global || kind == Kind::Local) {

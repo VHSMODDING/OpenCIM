@@ -189,7 +189,7 @@ TEST_CASE("a bus goes round and carries people to their stop") {
     CHECK(w.transit.takeDeserters().empty());
 }
 
-TEST_CASE("a bus stands with its front at the stop, for three seconds") {
+TEST_CASE("a bus stands with its front at the stop, for four seconds") {
     World w(5);
     REQUIRE(w.transit.addVehicle(w.line, 0));
     float standing = 0;
@@ -208,7 +208,7 @@ TEST_CASE("a bus stands with its front at the stop, for three seconds") {
         before = car.halted;
     }
     CHECK(halts >= 3);
-    CHECK(standing / static_cast<float>(halts + 1) == doctest::Approx(3).epsilon(0.1));
+    CHECK(standing / static_cast<float>(halts + 1) == doctest::Approx(4).epsilon(0.1));
 }
 
 TEST_CASE("only useful journeys are proposed") {
@@ -260,11 +260,112 @@ TEST_CASE("people do not wait for ever") {
     World w(1);
     REQUIRE(w.transit.addVehicle(w.line, 0));
     for (std::uint32_t citizen = 0; citizen < 30; ++citizen) w.transit.wait(citizen, 0, trip(w.line, 0, 3));
-    w.run(Transit::kPatience + 5);
+    w.run(Transit::kMaxPatience + 5);
     CHECK(w.transit.stats().waiting == 0);
     CHECK(w.transit.takeDeserters().size() + w.transit.stats().carried == 30);
 }
 
+}
+
+TEST_CASE("a line is put together as the add stop tool does") {
+    World w(10);
+    const std::uint32_t l = w.transit.createLine(0, false);
+    const auto stops = [&] { return w.transit.line(l)->stops; };
+    using Stops = std::vector<std::uint32_t>;
+    CHECK(w.transit.extend(l, 0));
+    CHECK_FALSE(w.transit.extend(l, 0)); // one stop does not make a loop
+    CHECK(w.transit.extend(l, 1));
+    CHECK_FALSE(w.transit.extend(l, 1));
+    CHECK(w.transit.extend(l, 3));
+    CHECK_FALSE(w.transit.line(l)->closed);
+    CHECK(w.transit.extend(l, 0)); // the first stop again closes it
+    CHECK(w.transit.line(l)->closed);
+    CHECK(stops() == Stops{0, 1, 3});
+    // On a closed line a stop goes where the detour is the shortest: the road runs 0, 1, 2, 3.
+    CHECK(w.transit.extend(l, 2));
+    CHECK(stops() == Stops{0, 1, 2, 3});
+    CHECK_FALSE(w.transit.extend(l, 2));
+    w.transit.swapStops(l, 1, 2);
+    CHECK(stops() == Stops{0, 2, 1, 3});
+    w.transit.shorten(l, 1);
+    CHECK(stops() == Stops{0, 1, 3});
+    CHECK(w.transit.line(l)->closed);
+    w.transit.shorten(l, 0); // opens the line, its stops stay
+    CHECK_FALSE(w.transit.line(l)->closed);
+    CHECK(stops() == Stops{0, 1, 3});
+    w.transit.shorten(l, 0);
+    CHECK(stops() == Stops{1, 3});
+}
+
+TEST_CASE("nothing runs on an open line, and a vehicle may come before the stops") {
+    World w(10);
+    w.transit.removeLine(w.line, w.traffic);
+    const std::uint32_t l = w.transit.createLine(0, false);
+    REQUIRE(w.transit.addVehicle(l, 0));
+    w.run(1);
+    for (const std::uint32_t s : {0u, 1u, 2u}) REQUIRE(w.transit.extend(l, s));
+    w.run(1);
+    CHECK(w.traffic.cars().empty());
+    CHECK_FALSE(w.transit.plan(w.transit.sites()[0].position, w.transit.sites()[2].position));
+    REQUIRE(w.transit.extend(l, 0));
+    w.run(1);
+    CHECK(w.traffic.cars().size() == 1);
+    CHECK(w.transit.plan(w.transit.sites()[0].position, w.transit.sites()[2].position));
+    CHECK_FALSE(w.transit.plan(w.transit.sites()[0].position, w.transit.sites()[2].position, Transit::Rider{}, 1e9f, 2)); // trams only
+}
+
+TEST_CASE("a worn vehicle breaks down at a stop and lets nobody on until repaired") {
+    CHECK(Transit::breakdownChance(1) == 0);
+    CHECK(Transit::breakdownChance(0.5f) == doctest::Approx(0.001f));
+    World w(10);
+    REQUIRE(w.transit.addVehicle(w.line, 0, 0, 0.001f)); // one chance in one each second
+    for (int i = 0; i < 100 && w.transit.line(w.line)->vehicles[0].broken <= 0; ++i) w.run(1);
+    const auto& v = w.transit.line(w.line)->vehicles[0];
+    REQUIRE(v.broken > 0);
+    CHECK(v.standing);
+    REQUIRE(w.transit.takeBreakdowns().size() == 1);
+    const std::uint32_t here = v.stop;
+    w.transit.wait(1, 0, trip(w.line, here, (here + 2) % 4));
+    w.transit.repair({w.line, 0}, 30);
+    w.run(20);
+    CHECK(v.aboard.empty());
+    CHECK(v.stop == here);
+    w.run(15);
+    CHECK(v.aboard.size() == 1);
+}
+
+TEST_CASE("nobody gets off to go on with the same line from the same stop") {
+    World w(10);
+    REQUIRE(w.transit.addVehicle(w.line, 0));
+    Random random(5);
+    const Transit::Rider rider{1.4f, 0.001f, &random}; // the ticket hardly matters
+    int found = 0;
+    for (int i = 0; i < 500; ++i)
+        if (const auto c = w.transit.plan(w.transit.sites()[0].position, w.transit.sites()[3].position, rider, 1e9f)) {
+            ++found;
+            for (std::size_t j = 1; j < c->journey.count; ++j)
+                CHECK(c->journey.legs[j].from != c->journey.legs[j - 1].to);
+        }
+    CHECK(found == 500);
+}
+
+TEST_CASE("people show their mood as they wait") {
+    World w(10);
+    w.transit.wait(3, 0, trip(w.line, 0, 2)); // no vehicle: the journey is not possible
+    CHECK(w.transit.takeDeserters().size() == 1);
+    REQUIRE(w.transit.addVehicle(w.line, 0, 0, 0.001f));
+    // The only bus breaks down again and again; two people wait where it does not stand.
+    w.transit.wait(3, 0, trip(w.line, 0, 2));
+    const auto limit = static_cast<float>(Transit::patience(3));
+    CHECK(limit >= Transit::kMinPatience);
+    CHECK(limit <= Transit::kMaxPatience);
+    Transit::Stop::Waiting one;
+    one.citizen = 3;
+    CHECK(one.mood() == 0);
+    one.since = limit * 0.6f;
+    CHECK(one.mood() == 1);
+    one.since = limit * 0.8f;
+    CHECK(one.mood() == 2);
 }
 
 TEST_CASE("the depot keeps six vehicles of a kind, and those of a deleted line") {
@@ -322,7 +423,7 @@ TEST_CASE("changing lines at a shared stop, with one ticket") {
     std::size_t boardings = 0;
     for (int i = 0; i < 600 && arrivals.empty(); ++i) {
         w.run(1);
-        boardings += w.transit.takeBoardings().size();
+        for (const auto& on : w.transit.takeBoardings()) boardings += !on.alreadyPaid;
         arrivals = w.transit.takeArrivals();
     }
     REQUIRE(arrivals.size() == 1);
@@ -392,7 +493,7 @@ TEST_CASE("two changes on three lines") {
     std::size_t boardings = 0;
     for (int i = 0; i < 900; ++i) {
         w.run(1);
-        boardings += w.transit.takeBoardings().size();
+        for (const auto& on : w.transit.takeBoardings()) boardings += !on.alreadyPaid;
         for (const auto& a : w.transit.takeArrivals()) arrivals.push_back(a);
         if (!arrivals.empty()) break;
     }

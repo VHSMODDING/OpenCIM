@@ -69,6 +69,7 @@ Citizens::Citizens(const City& city, const CitizenRules& rules, const RoadNetwor
                         }
         if (b.segment != kNone) b.kerb = std::sqrt(best);
         const auto index = static_cast<std::uint32_t>(buildings_.size());
+        b.placement = static_cast<std::uint32_t>(&p - city.placements.data());
         b.duties = p.def->places.duties;
         b.works = p.def->places.works;
         for (std::uint8_t k = 0; k < kCitizenKinds; ++k) {
@@ -231,6 +232,23 @@ void Citizens::unpark(Citizen& c) {
 void Citizens::arrive(Citizen& c) {
     c.place = c.target;
     c.state = State::Idle;
+}
+
+void Citizens::endRide(std::uint32_t id) {
+    Citizen& c = citizens_[id];
+    const auto used = used_.find(id);
+    // Kept for the scripts; without anyone to take them, the last ones will do.
+    if (rides_.size() > 4096) rides_.clear();
+    rides_.push_back({id, buildings_[c.place].placement, buildings_[c.target].placement, used == used_.end() ? std::uint8_t{0} : used->second});
+    if (used != used_.end()) used_.erase(used);
+    ++ridden_;
+    arrive(c);
+}
+
+Citizens::Info Citizens::info(std::uint32_t citizen) const {
+    const Citizen& c = citizens_.at(citizen);
+    const auto place = [&](std::uint32_t b) { return b == kNone ? kNowhere : buildings_[b].placement; };
+    return {c.kind, c.state, c.car, place(c.home), place(c.work), place(c.place), place(c.state == State::Idle ? c.place : c.target)};
 }
 
 bool Citizens::ride(std::uint32_t id, const Transit::Journey& chosen, Pedestrians& pedestrians, Transit& transit) {
@@ -398,7 +416,11 @@ void Citizens::step(float seconds, Traffic& traffic, Pedestrians& pedestrians, T
             c.state = State::Riding;
             continue;
         }
-        ++(c.state == State::FromStop ? ridden_ : walked_);
+        if (c.state == State::FromStop) {
+            endRide(i);
+            continue;
+        }
+        ++walked_;
         arrive(c);
     }
     for (const Transit::Arrival& a : transit.takeArrivals()) {
@@ -413,12 +435,9 @@ void Citizens::step(float seconds, Traffic& traffic, Pedestrians& pedestrians, T
             }
             continue;
         }
-        if (pedestrians.depart(a.citizen, c.kind, transit.sites()[a.stop].position, buildings_[c.target].position)) {
-            c.state = State::FromStop;
-        } else {
-            arrive(c);
-            ++ridden_;
-        }
+        used_[a.citizen] = a.used;
+        if (pedestrians.depart(a.citizen, c.kind, transit.sites()[a.stop].position, buildings_[c.target].position)) c.state = State::FromStop;
+        else endRide(a.citizen);
     }
     for (const std::uint32_t i : transit.takeDeserters()) {
         // Back to where they came from, until the next cycle.

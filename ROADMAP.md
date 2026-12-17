@@ -20,7 +20,9 @@ A version is done when its features have been tested with the real game files.
   - [x] Boats, helicopters: waterways, docks, heliports, flights
 - [ ] **0.6 Original Interface**: the game's own menus and in-game interface, drawn from its files
   - [x] Main menu, options, map and campaign selection, loading screen
-  - [ ] In-game toolbars, info panels, line and company windows
+  - [x] Stops, lines, vehicles and money through the game's own panels
+  - [ ] The other building tools: rails, roads, metro, stations, demolition
+  - [ ] In-game toolbars, info panels, line and company windows: all to be checked
   - [ ] Original fonts, icons, cursors and interface sounds
 - [ ] **0.8 Compatibility**: game scripts, scenarios, campaigns, original saved games, map editor
 - [ ] **1.0**: complete game, stable modding interface

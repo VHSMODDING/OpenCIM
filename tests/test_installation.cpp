@@ -11,6 +11,8 @@
 #include "script/StateMachine.h"
 #include "sim/Simulation.h"
 #include "steam/SteamLocator.h"
+#include "ui/Grid.h"
+#include "ui/UiEngine.h"
 
 #include <doctest/doctest.h>
 
@@ -207,7 +209,7 @@ TEST_CASE("bus lines of the saved games run again") {
         CHECK(s.meanWait > 20);
         CHECK(s.meanWait < 150); // 72 and 101 s in the saved games
         CHECK(simulation.citizens().tripsByLine() > 30);
-        for (const auto& l : transit.lines()) CHECK(l.carried > 10);
+        for (const auto& l : transit.lines()) CHECK(l.carried >= 5); // every line is of use
     }
 }
 
@@ -491,6 +493,72 @@ TEST_CASE("rails laid round a block carry a new tram line") {
     REQUIRE(made->vehicles.size() == 1);
     CHECK(made->vehicles[0].metres > 200);
     MESSAGE(simulation.railPieces() << " pieces, " << made->carried << " passengers, " << made->vehicles[0].metres << " m");
+}
+
+TEST_CASE("scripts build stops, make a line and run buses on it") {
+    const Vfs* vfs = game();
+    if (!vfs) return;
+    ui::UiEngine engine(*vfs, std::filesystem::temp_directory_path() / "opencim-test-grid");
+    script::Interpreter& in = engine.interpreter();
+    const auto grid = std::make_shared<ui::Grid>(engine);
+    in.globals["grid"] = script::Value(std::static_pointer_cast<script::Object>(grid));
+    const auto made = in.run(R"(
+$stops = 0; $boarded = 0; $free = 0; $arrived = 0; $spawned = 0; $broken = 0; $fixed = 0;
+event $grid.transportStopCreated::($stop) { $stops++; }
+event $grid.citizens.onCitizenArrive::($citizen) {
+  if ($citizen.getState() == 48 && $citizen.usedTransport(0) && $citizen.usedTransport() == 1 && $citizen.getTarget() != null) $arrived++;
+}
+$grid.loadFromFile("metro/maps/amsterdam.grid");
+)", "line.script");
+    REQUIRE(grid->simulation());
+    for (const Vec3 at : {Vec3{-255, 0, -66}, Vec3{6, 0, -297}, Vec3{345, 0, -150}, Vec3{246, 0, 135}, Vec3{-159, 0, 162}}) {
+        const std::uint32_t site = grid->simulation()->transit().nearestSite(grid->toMap(at), 30);
+        REQUIRE(site != Transit::kNone);
+        REQUIRE(grid->buildStop(site, 1, "Stop " + std::to_string(grid->stops().size())));
+        CHECK_FALSE(grid->buildStop(site, 1, "Twice"));
+    }
+    const auto line = in.run(R"(
+$line = $grid.lines.createLine();
+$line.type = 0;
+$line.active = false;
+$line.ticketPrice = 380;
+)", "make.script")->variables.at("line");
+    const auto l = std::dynamic_pointer_cast<ui::GridLine>(line.object());
+    REQUIRE(l);
+    for (const auto& s : grid->stops()) CHECK(grid->simulation()->transit().extend(l->id, s->site));
+    CHECK_FALSE(in.member(line, "isClosed").truthy());
+    CHECK(grid->simulation()->transit().extend(l->id, grid->stops()[0]->site));
+    CHECK(in.member(line, "isClosed").truthy());
+    in.globals["line"] = line;
+    in.globals["seen"] = script::Value(std::static_pointer_cast<script::Object>(made));
+    in.run(R"(
+$bus = $line.addVehicle("bus01");
+$line.addVehicle("bus01");
+event $bus.onSpawn::() { $seen.$spawned++; }
+event $bus.onGetPassenger::($citizen, $wait, $paid) { if ($paid) $seen.$free++; else $seen.$boarded++; }
+event $bus.onBroken::() { $seen.$broken++; .stopTime = 20.0; }
+event $bus.onFixed::() { $seen.$fixed++; }
+$line.active = true;
+)", "buses.script");
+    const auto seen = [&](const char* what) { return made->variables.at(what).toInt(); };
+    for (int i = 0; i < 1800; ++i) grid->advance(1);
+    for (const auto& e : in.errors()) MESSAGE(e);
+    CHECK(in.errors().empty());
+    CHECK(seen("stops") == 5);
+    CHECK(seen("spawned") == 1);
+    CHECK(seen("boarded") > 10);
+    CHECK(seen("free") == 0); // no second bus line to change to
+    CHECK(seen("arrived") > 10);
+    const auto bus = in.run("$bus = $line.getVehicles()[0]; $bus.condition = 0.001;", "worn.script")->variables.at("bus");
+    for (int i = 0; i < 120 && !seen("fixed"); ++i) grid->advance(1);
+    CHECK(seen("broken") >= 1);
+    CHECK(seen("fixed") >= 1);
+    CHECK(in.member(bus, "travelDistance").toFloat() > 1000);
+    // The scripts own the vehicles: they do not go to OpenCiM's depot.
+    in.run("delete $bus; delete $line;", "end.script");
+    CHECK(in.errors().empty());
+    CHECK(grid->simulation()->transit().lines().empty());
+    CHECK(grid->simulation()->transit().depot().empty());
 }
 
 TEST_CASE("metro pieces of the saved games are picked again from their connections") {

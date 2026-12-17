@@ -83,6 +83,11 @@ public:
         const int m = modelOf(citizen, kind);
         return m < 0 ? 1.4f : models_[static_cast<std::size_t>(m)].speed;
     }
+    /// What this citizen looks like, as an index into the simulation's kinds, or -1.
+    int kindOf(std::uint32_t citizen, std::uint8_t kind) const {
+        const int m = modelOf(citizen, kind);
+        return m < 0 ? -1 : models_[static_cast<std::size_t>(m)].kind;
+    }
     /// A citizen who waits somewhere, with the looks they have when walking.
     Agent standing(std::uint32_t citizen, std::uint8_t kind, Vec3 position, float yaw) const;
 

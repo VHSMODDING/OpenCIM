@@ -275,6 +275,10 @@ void Simulation::loadLines() {
     };
     for (const GridMap::Item& item : city_.map.items)
         if (const std::uint32_t site = siteOf(item); site != Transit::kNone) {
+            const auto index = static_cast<std::uint32_t>(&item - city_.map.items.data());
+            stopItems_[site] = index;
+            // The names given to the stops of a saved game.
+            if (city_.map.labels.size() == city_.map.items.size()) transit_->setStopName(site, city_.map.labels[index]);
             const std::string& name = city_.map.names[item.name]; // stop_bus02_large, stop_tram02_small
             if (transit_->sites()[site].way >= RoadNetwork::Metro) {
                 transit_->buildStop(site, 0, true, city_.catalog.find(name)->attractiveness);
@@ -713,7 +717,7 @@ void Simulation::setDrivers(std::size_t count) {
 }
 
 void Simulation::step(float seconds) {
-    {
+    if (!scripted_) {
         std::array<float, 5> tickets{};
         for (std::size_t i = 0; i < tickets.size(); ++i) tickets[i] = static_cast<float>(company_.policy.tickets[i]);
         transit_->setFares(tickets, company_.policy.stopCare);
@@ -723,8 +727,16 @@ void Simulation::step(float seconds) {
     }
     citizens_->step(seconds, *traffic_, *pedestrians_, *transit_);
     transit_->step(seconds, *traffic_);
+    if (scripted_) {
+        for (const Transit::Boarding& b : transit_->takeBoardings()) happened_.boardings.push_back(b);
+        for (const Transit::Breakdown& b : transit_->takeBreakdowns()) {
+            const Transit::Line* l = transit_->line(b.line);
+            if (l && b.vehicle < l->vehicles.size()) happened_.broken.push_back(l->vehicles[b.vehicle].id);
+        }
+        for (const Citizens::Ride& r : citizens_->takeRides()) happened_.rides.push_back(r);
+    }
     for (const Transit::Boarding& b : transit_->takeBoardings()) {
-        if (!paying_) continue;
+        if (!paying_ || b.alreadyPaid) continue;
         const Transit::Line* l = transit_->line(b.line);
         if (!l || b.vehicle >= l->vehicles.size()) continue;
         const int transport = transit_->types()[l->vehicles[b.vehicle].type].transport;
@@ -735,7 +747,7 @@ void Simulation::step(float seconds) {
         if (!l || b.vehicle >= l->vehicles.size()) continue;
         const Transit::Vehicle& v = l->vehicles[b.vehicle];
         if (paying_) company_.repair(company_.repairCost(transit_->types()[v.type].price, v.condition));
-        transit_->repair(b, company_.repairTime(), *traffic_);
+        transit_->repair(b, company_.repairTime());
     }
     traffic_->step(seconds);
     pedestrians_->step(seconds, [this](Vec3 p) {
@@ -756,10 +768,58 @@ void Simulation::update(float seconds) {
     while (seconds > 1e-5f) {
         const float step = std::min(seconds, kStep);
         this->step(step);
-        for (int months = company_.advance(step); months > 0; --months) closeMonth();
+        for (int months = company_.advance(step); months > 0; --months)
+            if (!scripted_) closeMonth();
         seconds -= step;
     }
     collectAgents();
+}
+
+Simulation::Happened Simulation::takeHappened() { return std::exchange(happened_, {}); }
+
+std::string Simulation::stopModel(std::uint32_t site) const {
+    if (const auto it = stopItems_.find(site); it != stopItems_.end()) return city_.map.names[city_.map.items[it->second].name];
+    return stopModel(site, transit_->stops()[site].look);
+}
+
+std::string Simulation::stopModel(std::uint32_t site, std::uint8_t look) const {
+    const auto a = stopAgent(site, look);
+    return a ? kinds_[a->kind].def->name : std::string();
+}
+
+bool Simulation::placeStop(std::uint32_t site, std::uint8_t look, const std::string& name) {
+    if (site >= transit_->stops().size() || transit_->stops()[site].built || stopModel(site, look).empty()) return false;
+    transit_->buildStop(site, look, false, stopAppeal(site, look));
+    transit_->setStopName(site, name);
+    collectAgents();
+    return true;
+}
+
+std::uint32_t Simulation::stopItem(std::uint32_t site) const {
+    const auto it = stopItems_.find(site);
+    return it == stopItems_.end() ? kNoItem : it->second;
+}
+
+std::string Simulation::personModel(std::uint32_t citizen) const {
+    const int kind = pedestrians_->kindOf(citizen, citizens_->info(citizen).kind);
+    return kind < 0 ? std::string() : kinds_[static_cast<std::size_t>(kind)].def->name;
+}
+
+std::string Simulation::carModel(int model) const {
+    const auto& models = traffic_->models();
+    if (model < 0 || static_cast<std::size_t>(model) >= models.size()) return {};
+    return kinds_[models[static_cast<std::size_t>(model)].units.front().kind].def->name;
+}
+
+std::optional<std::pair<Vec3, float>> Simulation::vehiclePlace(std::uint32_t id) const {
+    for (const Traffic::Car& c : traffic_->cars()) {
+        if (c.id != id) continue;
+        std::vector<Agent> parts;
+        traffic_->appendAgents(c, parts);
+        if (parts.empty()) return {};
+        return std::pair{parts.front().position, parts.front().yaw};
+    }
+    return {};
 }
 
 void Simulation::collectAgents() {

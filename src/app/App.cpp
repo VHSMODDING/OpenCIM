@@ -331,7 +331,13 @@ bool App::drawUiScene(int pixelsW, int pixelsH, float seconds) {
         renderer_->setAgentKinds(kinds);
         uiCity_ = grid->city();
     }
-    renderer_->setAgents(grid->simulation()->agents());
+    if (grid->preview) {
+        std::vector<Agent> agents = grid->simulation()->agents();
+        agents.push_back(*grid->preview);
+        renderer_->setAgents(agents);
+    } else {
+        renderer_->setAgents(grid->simulation()->agents());
+    }
     Camera camera;
     camera.target = view->target;
     camera.pitch = view->tilt;

@@ -2,6 +2,7 @@
 #include "ui/Grid.h"
 
 #include "core/Log.h"
+#include "render/Camera.h"
 #include "ui/UiEngine.h"
 
 #include <algorithm>
@@ -26,12 +27,12 @@ Value object(const std::shared_ptr<script::Object>& o) { return Value(o); }
 } // namespace
 
 Grid::Grid(UiEngine& engine) : Stub(engine, "grid") {
+    link_ = std::make_shared<GridLink>(this);
     citizens_ = std::make_shared<GridCitizens>(engine, *this);
-    lines_ = std::make_shared<Stub>(engine, "lines");
-    lines_->visible = true;
+    lines_ = std::make_shared<GridLines>(engine, link_);
 }
 
-Grid::~Grid() = default;
+Grid::~Grid() { link_->grid = nullptr; }
 
 Value Grid::get(Interpreter& in, const std::string& name) {
     if (name == "width") return Value(static_cast<std::int64_t>(width_));
@@ -77,9 +78,11 @@ bool Grid::call(Interpreter& in, const std::string& name, const Args& a, Value& 
         t.model = arg(a, 1).toString();
         t.lod = arg(a, 2).toString();
         if (!t.object) {
-            t.object = std::make_shared<Stub>(engine, type);
+            t.object = std::make_shared<GridType>(engine, type);
             t.object->visible = true;
+            t.object->props["idName"] = Value(type);
         }
+        describe(in, t.object, t.model, t.lod, a);
         result = object(t.object);
         return true;
     }
@@ -88,6 +91,24 @@ bool Grid::call(Interpreter& in, const std::string& name, const Args& a, Value& 
         // their vehicles or landmarks belong to this city.
         const auto it = types_.find(arg(a, 0).toString());
         result = it != types_.end() && it->second.object ? object(it->second.object) : Value();
+        return true;
+    }
+    if (name == "findNames") {
+        auto list = std::make_shared<script::List>();
+        for (const std::string& n : findNames(toMap(vectorOf(arg(a, 0))), arg(a, 1).truthy())) list->items.emplace_back(n);
+        result = Value(list);
+        return true;
+    }
+    if (name == "findItem") {
+        // The first object of that type on the map.
+        const std::string type = typeName(arg(a, 0));
+        result = Value();
+        if (city_)
+            for (std::size_t i = 0; i < city_->placements.size(); ++i)
+                if (city_->placements[i].def->name == type) {
+                    result = object(building(static_cast<std::uint32_t>(i)));
+                    break;
+                }
         return true;
     }
     if (name == "getAreaY") {
@@ -153,6 +174,59 @@ bool Grid::call(Interpreter& in, const std::string& name, const Args& a, Value& 
     return Stub::call(in, name, a, result);
 }
 
+void Grid::describe(Interpreter& in, const std::shared_ptr<Stub>& type, const std::string& model, const std::string& source, const Args& a) {
+    const auto scriptOf = [](std::string mesh) {
+        if (mesh.starts_with("/")) mesh.erase(0, 1);
+        return mesh.substr(0, mesh.rfind('.')) + ".script";
+    };
+    std::string path = scriptOf(model);
+    bool turned = false;
+    if (!engine.vfs().exists(path) && !source.empty()) {
+        // The diagonal form the engine makes from the straight one.
+        path = scriptOf(source);
+        turned = !engine.vfs().exists(model.starts_with("/") ? model.substr(1) : model);
+    }
+    if (!engine.vfs().exists(path)) return;
+    in.load("/" + path, type);
+    if (!turned) return;
+    const auto scale = [&](const char* size, std::size_t i) {
+        const double n = type->props[size].toFloat();
+        const double steps = a.size() > i ? n * a[i].toFloat() / 1.414213562373095 : n / 1.414213562373095;
+        type->props[size] = Value(std::max<std::int64_t>(1, static_cast<std::int64_t>(steps + 0.5)));
+    };
+    scale("width", 3);
+    scale("length", 4);
+}
+
+Value GridType::get(Interpreter& in, const std::string& name) {
+    if (!props.contains(name)) {
+        // What a script does not set has the engine's empty value.
+        for (const char* whole : {"width", "height", "negHeight", "length", "flags", "connections", "diagonals", "type", "variation", "offsetx", "offsetz", "capacity"})
+            if (name == whole) return Value(std::int64_t{0});
+        for (const char* real : {"frontOffset", "rearOffset", "frontAnchor", "rearAnchor", "acceleration", "braking", "turning", "speed"})
+            if (name == real) return Value(0.0);
+        if (name == "displayName") return Value(std::string());
+    }
+    return Stub::get(in, name);
+}
+
+bool GridType::call(Interpreter& in, const std::string& name, const Args& a, Value& result) {
+    const auto at = static_cast<std::size_t>(std::max<std::int64_t>(0, arg(a, 0).toInt()));
+    const auto places = [&](auto& list, const char* add, const char* get) {
+        if (name != add && name != get) return false;
+        if (name == add && at < list.size()) list[at] += arg(a, 1).toInt();
+        result = name == get ? Value(at < list.size() ? list[at] : std::int64_t{0}) : Value();
+        return true;
+    };
+    if (name == "addVisitPlaces" && at == 8) { // GRID_VISIT_EMERGENCY: injuries, fire and police (FUN_100e8500)
+        for (std::size_t v = 9; v <= 11; ++v) visits_[v] += arg(a, 1).toInt();
+        result = Value();
+        return true;
+    }
+    return places(homes_, "addHomePlaces", "getHomePlaces") || places(works_, "addWorkPlaces", "getWorkPlaces") ||
+           places(visits_, "addVisitPlaces", "getVisitPlaces") || Stub::call(in, name, a, result);
+}
+
 bool Grid::load(Interpreter& in, const std::string& path) {
     const std::string file = path.starts_with("/") ? path.substr(1) : path;
     if (!engine.vfs().exists(file)) {
@@ -171,9 +245,12 @@ bool Grid::load(Interpreter& in, const std::string& path) {
         city_.reset();
         return false;
     }
+    sim_->setScripted(true); // money, prices and wear are the scripts' business
+    std::static_pointer_cast<GridCitizens>(citizens_)->apply();
     width_ = static_cast<int>(city_->map.width);
     length_ = static_cast<int>(city_->map.depth);
     makeLines();
+    makeStops();
     log::info("grid: " + path + ", " + std::to_string(width_) + " x " + std::to_string(length_) + " cells, " +
               std::to_string(city_->placements.size()) + " objects");
     in.fire(shared_from_this(), "onLoadProgress", Value(), {Value(1.0)});
@@ -184,7 +261,7 @@ void Grid::makeLines() {
     lines_->children.clear();
     if (!sim_) return;
     for (const Transit::Line& l : sim_->transit().lines()) {
-        auto line = std::make_shared<GridLine>(engine, *this, l.id);
+        auto line = std::make_shared<GridLine>(engine, link_, l.id);
         line->visible = true;
         line->attach(lines_);
     }
@@ -227,7 +304,265 @@ std::optional<Grid::View> Grid::view() const {
 }
 
 void Grid::advance(double seconds) {
-    if (sim_ && seconds * timeSpeed_ > 0) sim_->update(static_cast<float>(seconds * timeSpeed_));
+    if (!sim_ || seconds * timeSpeed_ <= 0) return;
+    sim_->update(static_cast<float>(seconds * timeSpeed_));
+    report(seconds * timeSpeed_);
+}
+
+void Grid::makeStops() {
+    if (!sim_) return;
+    const auto& stops = sim_->transit().stops();
+    for (std::uint32_t i = 0; i < stops.size(); ++i)
+        if (stops[i].built) stop(i);
+    const auto made = stops_;
+    for (const auto& s : made) engine.interpreter().fire(shared_from_this(), "transportStopCreated", Value(), {object(s)});
+}
+
+void Grid::report(double seconds) {
+    const Simulation::Happened happened = sim_->takeHappened();
+    if (disableEvents_) return; // the streets fill up: nothing to tell
+    auto& in = engine.interpreter();
+    for (const Transit::Boarding& b : happened.boardings)
+        if (const auto v = vehicle(b.vehicleId))
+            in.fire(v, "onGetPassenger", Value(), {object(citizen(b.citizen)), Value(static_cast<double>(b.waited)), Value(b.alreadyPaid)});
+    for (const std::uint32_t id : happened.broken)
+        if (const auto v = vehicle(id)) in.fire(v, "onBroken"); // sets how long the repair takes (stopTime)
+    std::vector<std::uint32_t> ids;
+    for (const Transit::Line& l : sim_->transit().lines())
+        for (const Transit::Vehicle& v : l.vehicles) ids.push_back(v.id);
+    for (const std::uint32_t id : ids)
+        if (const auto v = vehicle(id)) v->report(seconds);
+    const auto stops = stops_;
+    for (const auto& s : stops) s->report();
+    for (const Citizens::Ride& r : happened.rides) {
+        const auto who = citizen(r.citizen);
+        if (!who) continue;
+        who->ride = &r;
+        in.fire(citizens_, "onCitizenArrive", Value(), {object(who)});
+        who->ride = nullptr;
+    }
+}
+
+Vec3 Grid::toScript(Vec3 p) const {
+    if (!city_) return p;
+    return {p.x - static_cast<float>(city_->map.width) * city_->map.cellSize * 0.5f, p.y, p.z - static_cast<float>(city_->map.depth) * city_->map.cellSize * 0.5f};
+}
+
+Vec3 Grid::toMap(Vec3 p) const {
+    if (!city_) return p;
+    return {p.x + static_cast<float>(city_->map.width) * city_->map.cellSize * 0.5f, p.y, p.z + static_cast<float>(city_->map.depth) * city_->map.cellSize * 0.5f};
+}
+
+Value Grid::type(const std::string& name) const {
+    const auto it = types_.find(name);
+    return it != types_.end() && it->second.object ? object(it->second.object) : Value();
+}
+
+std::string Grid::typeName(const Value& type) {
+    if (const auto o = std::dynamic_pointer_cast<Bag>(type.object())) {
+        const auto it = o->props.find("idName");
+        return it == o->props.end() ? std::string() : it->second.toString();
+    }
+    return type.toString();
+}
+
+std::shared_ptr<GridLine> Grid::line(std::uint32_t id) const {
+    for (const auto& c : lines_->children)
+        if (const auto l = std::dynamic_pointer_cast<GridLine>(c); l && l->id == id && !l->destroyed) return l;
+    return nullptr;
+}
+
+std::shared_ptr<GridVehicle> Grid::vehicle(std::uint32_t id) {
+    if (!sim_ || !sim_->transit().locate(id).first) {
+        vehicles_.erase(id);
+        return nullptr;
+    }
+    auto& v = vehicles_[id];
+    if (!v) v = std::make_shared<GridVehicle>(engine, link_, id);
+    return v;
+}
+
+std::shared_ptr<GridStop> Grid::stop(std::uint32_t site) {
+    for (const auto& s : stops_)
+        if (s->site == site && !s->destroyed) return s;
+    stops_.push_back(std::make_shared<GridStop>(engine, link_, site));
+    return stops_.back();
+}
+
+std::shared_ptr<GridPlace> Grid::building(std::uint32_t placement) {
+    if (!city_ || placement >= city_->placements.size()) return nullptr;
+    auto& p = places_[placement];
+    if (!p) p = std::make_shared<GridPlace>(engine, link_, placement);
+    return p;
+}
+
+std::shared_ptr<GridCitizen> Grid::citizen(std::uint32_t id) {
+    if (!sim_ || id >= sim_->citizens().count()) return nullptr;
+    if (people_.size() > 4096) std::erase_if(people_, [](const auto& p) { return p.second.expired(); });
+    auto& known = people_[id];
+    auto c = known.lock();
+    if (!c) known = c = std::make_shared<GridCitizen>(engine, link_, id);
+    return c;
+}
+
+std::vector<std::string> Grid::findNames(Vec3 point, bool station) const {
+    std::map<std::string, float> found;
+    if (!city_) return {};
+    const GridMap& map = city_->map;
+    const bool labelled = map.labels.size() == map.items.size();
+    std::vector<const ObjectDef*> defs;
+    for (const std::string& n : map.names) defs.push_back(city_->catalog.find(n));
+    for (std::size_t i = 0; i < map.items.size(); ++i) {
+        const ObjectDef* def = defs[map.items[i].name];
+        if (!def) continue;
+        const std::string label = labelled ? map.labels[i] : std::string();
+        // Buildings with many visitors, jobs or guests lend the name of their kind.
+        const Places& p = def->places;
+        int jobs = 0;
+        for (const auto n : p.works) jobs += n;
+        const bool large = p.homes[static_cast<std::size_t>(Citizen::Tourist)] >= 10 || jobs >= 20 ||
+                           p.visitors(Visit::Shopping) + p.visitors(Visit::Leisure) + p.visitors(Visit::Government) >= 20;
+        if (label.empty() && !large) continue;
+        const bool marker = def->type == "GRID_ITEM_MARKER"; // carries the name of a street
+        const float reach = map.cellSize * (marker ? static_cast<float>(def->width) * 1.66667f : static_cast<float>(std::max(20, def->width + def->length)) * 0.5f);
+        const Vec3 d = placeItem(map.items[i], *def, map.cellSize).position - point;
+        float score = dot(d, d) / (reach * reach);
+        if (score >= 4) continue;
+        if (marker != station) score += 4;
+        const auto keep = [&](const std::string& name, float value) {
+            const auto [it, added] = found.emplace(name, value);
+            if (!added) it->second = std::min(it->second, value);
+        };
+        if (!label.empty()) keep(label, score - 1);
+        if (!large) continue;
+        const Value kind = type(def->name);
+        const auto o = std::dynamic_pointer_cast<Bag>(kind.object());
+        if (!o) continue;
+        if (const auto it = o->props.find("displayName"); it != o->props.end() && !it->second.toString().empty()) keep(it->second.toString(), score);
+    }
+    std::vector<std::pair<float, std::string>> order;
+    for (const auto& [name, score] : found) order.emplace_back(score, name);
+    std::sort(order.begin(), order.end());
+    std::vector<std::string> names;
+    for (auto& [score, name] : order) names.push_back(std::move(name));
+    return names;
+}
+
+std::shared_ptr<GridStop> Grid::plannedStop(std::uint32_t site, std::uint8_t look) {
+    const auto s = std::make_shared<GridStop>(engine, link_, site);
+    s->planned = look;
+    return s;
+}
+
+bool Grid::buildStop(std::uint32_t site, std::uint8_t look, const std::string& name) {
+    if (!sim_ || !sim_->placeStop(site, look, name)) return false;
+    engine.interpreter().fire(shared_from_this(), "transportStopCreated", Value(), {object(stop(site))});
+    return true;
+}
+
+std::optional<Grid::Projection> Grid::projection() const {
+    if (projected_ == engine.frame() && projection_) return projection_;
+    projected_ = engine.frame();
+    projection_.reset();
+    const auto v = view();
+    if (!v) return std::nullopt;
+    Projection p;
+    for (const auto& vp : engine.window()->video->viewports)
+        if (vp->visible && !vp->destroyed && !vp->scene.isNull()) {
+            p.width = static_cast<float>(vp->width);
+            p.height = static_cast<float>(vp->height);
+            break;
+        }
+    if (p.width <= 0 || p.height <= 0) return std::nullopt;
+    Camera camera;
+    camera.target = v->target;
+    camera.pitch = v->tilt;
+    camera.yaw = v->direction;
+    camera.distance = v->distance;
+    camera.fovY = v->fovDegrees * kPi / 180.0f;
+    p.matrix = camera.viewProjection(p.width / p.height);
+    p.eye = camera.eye();
+    p.forward = normalize(camera.target - p.eye);
+    p.right = normalize(cross(p.forward, {0, 1, 0}));
+    p.up = cross(p.right, p.forward);
+    p.tanY = std::tan(camera.fovY / 2);
+    projection_ = p;
+    return p;
+}
+
+std::optional<std::pair<float, float>> Grid::project(Vec3 point) const {
+    const auto p = projection();
+    if (!p) return std::nullopt;
+    const auto& m = p->matrix.m;
+    const float w = m[3] * point.x + m[7] * point.y + m[11] * point.z + m[15];
+    if (w <= 0.1f) return std::nullopt;
+    const Vec3 c = p->matrix.point(point);
+    return std::pair{(c.x / w * 0.5f + 0.5f) * p->width, (0.5f - c.y / w * 0.5f) * p->height};
+}
+
+std::optional<Vec3> Grid::ground(float x, float y) const {
+    const auto p = projection();
+    if (!p || !city_) return std::nullopt;
+    const float u = (x / p->width * 2 - 1) * p->tanY * p->width / p->height, v = (1 - y / p->height * 2) * p->tanY;
+    const Vec3 ray = normalize(p->forward + p->right * u + p->up * v);
+    // Down the ray until it goes under the ground, then closer.
+    float before = 0;
+    for (float t = 0; t < 3000; t += 4) {
+        const Vec3 at = p->eye + ray * t;
+        if (at.y > city_->groundHeight(at.x, at.z)) {
+            before = t;
+            continue;
+        }
+        float lo = before, hi = t;
+        for (int i = 0; i < 12; ++i) {
+            const float mid = (lo + hi) / 2;
+            const Vec3 m = p->eye + ray * mid;
+            (m.y > city_->groundHeight(m.x, m.z) ? lo : hi) = mid;
+        }
+        return p->eye + ray * hi;
+    }
+    return std::nullopt;
+}
+
+std::shared_ptr<GridThing> Grid::pick(float x, float y, bool stopsOnly) {
+    if (!sim_ || !city_) return nullptr;
+    // Vehicles and stops are small: the closest on the screen, within a size
+    // that follows the distance (this project's own way; the engine asks its
+    // renderer which model the pointer is on).
+    const auto here = ground(x, y);
+    if (!here) return nullptr;
+    std::shared_ptr<GridThing> best;
+    float least = 1e9f;
+    const auto consider = [&](const std::shared_ptr<GridThing>& thing, float height, float metres) {
+        const auto at = thing->place();
+        if (!at || Transit::distance(*at, *here) > metres * 4) return;
+        const Vec3 middle = *at + Vec3{0, height, 0};
+        const auto a = project(middle), b = project(middle + projection()->right * metres);
+        if (!a || !b) return;
+        const float size = std::hypot(b->first - a->first, b->second - a->second), d = std::hypot(a->first - x, a->second - y);
+        if (d <= size && d < least) {
+            least = d;
+            best = thing;
+        }
+    };
+    if (!stopsOnly) {
+        std::vector<std::uint32_t> ids;
+        for (const Transit::Line& l : sim_->transit().lines())
+            for (const Transit::Vehicle& v : l.vehicles) ids.push_back(v.id);
+        for (const std::uint32_t id : ids) consider(vehicle(id), 1.5f, 5);
+    }
+    for (const auto& s : stops_) consider(s, 1, 4);
+    if (best || stopsOnly) return best;
+    // The building whose ground the point is on.
+    for (std::uint32_t i = 0; i < city_->placements.size(); ++i) {
+        const Placement& p = city_->placements[i];
+        if (p.def->type != "GRID_ITEM_BUILDING") continue;
+        const float dx = here->x - p.position.x, dz = here->z - p.position.z;
+        const float c = std::cos(p.yaw), s = std::sin(p.yaw), cell = city_->map.cellSize / 2;
+        const float u = dx * c - dz * s, v = dx * s + dz * c;
+        if (std::abs(u) <= static_cast<float>(p.def->width) * cell && std::abs(v) <= static_cast<float>(p.def->length) * cell) return building(i);
+    }
+    return nullptr;
 }
 
 void Grid::setModelMask(unsigned mask) {
@@ -235,61 +570,69 @@ void Grid::setModelMask(unsigned mask) {
     if (sim_) sim_->setModelMask(mask);
 }
 
-GridLine::GridLine(UiEngine& engine, Grid& grid, std::uint32_t id) : Stub(engine, "transportLine"), id(id), grid_(grid) {}
-
-Value GridLine::get(Interpreter& in, const std::string& name) {
-    const Transit::Line* l = grid_.simulation() ? grid_.simulation()->transit().line(id) : nullptr;
-    if (l) {
-        if (name == "type") return Value(static_cast<std::int64_t>(l->transport));
-        if (name == "active") return Value(l->active);
-        if (name == "id") return Value(static_cast<std::int64_t>(l->id));
-    }
-    return Stub::get(in, name);
-}
-
-void GridLine::set(Interpreter& in, const std::string& name, const Value& value) {
-    if (name == "active" && grid_.simulation()) {
-        grid_.simulation()->setLineActive(id, value.truthy());
-        return;
-    }
-    Stub::set(in, name, value);
-}
-
-bool GridLine::call(Interpreter& in, const std::string& name, const Args& a, Value& result) {
-    const Transit::Line* l = grid_.simulation() ? grid_.simulation()->transit().line(id) : nullptr;
-    if (name == "getVehicles") {
-        auto list = std::make_shared<script::List>();
-        if (l)
-            for (std::size_t i = 0; i < l->vehicles.size(); ++i) {
-                auto v = std::make_shared<Stub>(engine, "vehicle");
-                v->props["index"] = count(i);
-                list->items.emplace_back(std::static_pointer_cast<script::Object>(v));
-            }
-        result = Value(list);
-        return true;
-    }
-    if (name == "getStopCount") {
-        result = count(l ? l->stops.size() : 0);
-        return true;
-    }
-    return Stub::call(in, name, a, result);
-}
-
 GridCitizens::GridCitizens(UiEngine& engine, Grid& grid) : Stub(engine, "citizens"), grid_(grid) { visible = true; }
 
 Value GridCitizens::get(Interpreter& in, const std::string& name) {
     if (name == "count") return count(grid_.simulation() ? grid_.simulation()->citizens().count() : 0);
     if (name == "modelMask") return Value(static_cast<std::int64_t>(grid_.modelMask()));
+    if (name == "carMultiplier" || name == "joblessRate") {
+        const auto it = props.find(name);
+        return it == props.end() ? Value(name == "carMultiplier" ? 1.0 : 0.0) : it->second;
+    }
     return Stub::get(in, name);
 }
 
 void GridCitizens::set(Interpreter& in, const std::string& name, const Value& value) {
-    if (name == "modelMask") grid_.setModelMask(static_cast<unsigned>(value.toInt()));
-    else Stub::set(in, name, value);
+    if (name == "modelMask") return grid_.setModelMask(static_cast<unsigned>(value.toInt()));
+    Stub::set(in, name, value);
+    apply();
+}
+
+void GridCitizens::apply() {
+    Simulation* s = grid_.simulation();
+    if (!s) return;
+    if (const auto it = props.find("joblessRate"); it != props.end()) s->citizens().setJoblessRate(static_cast<int>(it->second.toInt()));
+    if (const auto it = props.find("carMultiplier"); it != props.end()) {
+        const auto drivers = static_cast<std::size_t>(std::max(0.0, it->second.toFloat()) * static_cast<double>(s->citizens().owners()));
+        if (drivers != s->citizens().drivers()) s->setDrivers(drivers);
+    }
+    CitizenRules& rules = s->citizens().rules();
+    const auto copy = [](auto& to, const auto& from) {
+        for (std::size_t i = 0; i < to.size(); ++i)
+            if (from[i]) to[i] = *from[i];
+    };
+    copy(rules.priceSignificance, significance_);
+    copy(rules.reasons, reasons_);
+    copy(rules.dutyProbability, duties_);
 }
 
 bool GridCitizens::call(Interpreter& in, const std::string& name, const Args& a, Value& result) {
     const Simulation* s = grid_.simulation();
+    const auto real = [&](std::size_t i) { return static_cast<float>(arg(a, i).toFloat()); };
+    if (name == "setPriceSignificance" || name == "setReasonProbability") {
+        // The rules the economy changes (economy.script); kept until the map is loaded.
+        result = Value();
+        const auto kind = static_cast<std::size_t>(arg(a, 0).toInt());
+        if (kind >= kCitizenKinds) return true;
+        if (name == "setPriceSignificance") significance_[kind] = real(1);
+        else reasons_[kind] = CitizenRules::Reasons{real(1), real(2), real(3), real(4)};
+        apply();
+        return true;
+    }
+    if (name == "findCitizen" || name == "getRandomCitizen") {
+        result = Value();
+        const std::size_t all = s ? s->citizens().count() : 0;
+        if (!all) return true;
+        std::optional<std::uint32_t> id;
+        if (name == "getRandomCitizen") {
+            id = random_.below(static_cast<std::uint32_t>(all));
+        } else {
+            for (std::uint32_t i = 0; i < all && !id; ++i)
+                if (GridCitizen::idNumber(i) == arg(a, 0).toInt()) id = i;
+        }
+        if (id) result = object(grid_.citizen(*id));
+        return true;
+    }
     const auto counted = [&](std::size_t n) {
         result = count(s ? n : 0);
         return true;
@@ -328,33 +671,6 @@ bool GridCitizens::call(Interpreter& in, const std::string& name, const Args& a,
         return true;
     }
     return Stub::call(in, name, a, result);
-}
-
-Value GridPlayer::get(Interpreter& in, const std::string& name) {
-    try {
-        return Control::get(in, name);
-    } catch (const script::ScriptError&) {
-    }
-    engine.stub(className() + "." + name);
-    auto child = std::make_shared<Stub>(engine, name);
-    child->visible = true;
-    props[name] = Value(std::static_pointer_cast<script::Object>(child));
-    return props[name];
-}
-
-void GridPlayer::set(Interpreter& in, const std::string& name, const Value& value) {
-    try {
-        Control::set(in, name, value);
-    } catch (const script::ScriptError&) {
-        props[name] = value;
-    }
-}
-
-bool GridPlayer::call(Interpreter& in, const std::string& name, const Args& a, Value& result) {
-    if (Control::call(in, name, a, result)) return true;
-    engine.stub(className() + "." + name + "()");
-    result = Value();
-    return true;
 }
 
 namespace {

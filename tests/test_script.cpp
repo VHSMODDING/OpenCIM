@@ -144,6 +144,20 @@ $thing.width = 1;
     CHECK(thing->width == 2);
 }
 
+TEST_CASE("delete and echo take a member of the current object") {
+    Fixture f;
+    auto thing = std::make_shared<Thing>();
+    auto part = std::make_shared<Thing>();
+    thing->variables["part"] = Value(std::static_pointer_cast<Object>(part));
+    thing->variables["label"] = Value("hello");
+    f.in.globals["thing"] = Value(std::static_pointer_cast<Object>(thing));
+    f.run("with ($thing) { delete .$part; echo .$label; }");
+    CHECK(f.in.errors().empty());
+    CHECK(part->destroyed);
+    REQUIRE(f.said.size() == 1);
+    CHECK(f.said[0] == "hello");
+}
+
 TEST_CASE("threads wait, skip frames, pause and stop") {
     Fixture f;
     const auto o = f.run(R"(

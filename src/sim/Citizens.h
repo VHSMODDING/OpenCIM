@@ -10,6 +10,7 @@
 
 #include <functional>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 namespace ocim {
@@ -88,6 +89,20 @@ public:
     std::size_t deserted() const { return deserted_; }
     void appendParked(const Traffic& traffic, std::vector<Agent>& out) const;
 
+    /// What the game's scripts ask about a citizen. Places are indices into the
+    /// city's placements, or kNowhere.
+    static constexpr std::uint32_t kNowhere = 0xFFFFFFFF;
+    struct Info {
+        std::uint8_t kind = 0;
+        State state = State::Idle;
+        int car = -1; ///< model in Traffic
+        std::uint32_t home = kNowhere, work = kNowhere, start = kNowhere, target = kNowhere;
+    };
+    Info info(std::uint32_t citizen) const;
+    /// Trips by line ended since the last call, and the kinds of line taken, a bit each.
+    struct Ride { std::uint32_t citizen = 0, start = kNowhere, target = kNowhere; std::uint8_t used = 0; };
+    std::vector<Ride> takeRides() { return std::exchange(rides_, {}); }
+
 private:
     static constexpr std::uint32_t kNone = 0xFFFFFFFF;
     /// A step of a plan: home, work, or a visit.
@@ -98,6 +113,7 @@ private:
         std::uint32_t segment = kNone; ///< lane where its visitors stop
         float kerb = 0;                ///< metres to that lane
         Vec3 position;
+        std::uint32_t placement = kNowhere; ///< in the city
         std::array<Places::Duty, kCitizenKinds> duties;
         std::array<std::uint16_t, kCitizenKinds> works;
     };
@@ -134,6 +150,7 @@ private:
     /// Sets out for a stop, if a line goes to the target.
     bool ride(std::uint32_t id, const Transit::Journey& journey, Pedestrians& pedestrians, Transit& transit);
     void arrive(Citizen& c);
+    void endRide(std::uint32_t id);
     void park(Citizen& c);
     void unpark(Citizen& c);
 
@@ -149,6 +166,8 @@ private:
     std::vector<Citizen> citizens_;
     std::size_t owners_ = 0, drivers_ = 0, parked_ = 0, walked_ = 0, driven_ = 0, ridden_ = 0, deserted_ = 0;
     std::unordered_map<std::uint32_t, Transit::Journey> journeys_; ///< of those in state ToStop
+    std::unordered_map<std::uint32_t, std::uint8_t> used_; ///< kinds of line, of those in state FromStop
+    std::vector<Ride> rides_;
     Trips trips_;
     unsigned modelMask_ = ~0u;
     float share_ = 1;

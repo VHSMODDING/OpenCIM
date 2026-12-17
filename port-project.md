@@ -530,6 +530,44 @@ Ce qui manque ou reste supposé :
 - Le moteur change l'apparence d'un citadin une fois sur 32 ; chez nous elle change dès le trajet suivant.
 - Où en est chacun dans son programme au lancement : supposé.
 
+### 2026-12-17 - Version 0.6 : véhicules et lignes dans l'interface d'origine
+
+Les panneaux du jeu pilotent maintenant les vrais arrêts, lignes, véhicules et habitants d'OpenCiM. C'est le jeu d'origine qui tient les comptes.
+
+Lu dans le moteur :
+
+- Construction d'une ligne (`FUN_10119660`, `FUN_10119980`, `FUN_10119b90`) : elle commence ouverte, reprendre le premier arrêt la ferme, un nouvel arrêt d'une ligne fermée va là où le détour est le plus court. Rien ne roule sur une ligne ouverte.
+- Arrêt et pannes (`FUN_101152a0`) : arrêt de 4 à 15 s ; la panne est tirée en roulant et se produit à l'arrêt suivant, 60 s sauf si le script dit autre chose.
+- Patience : 256 à 511 s selon le citadin, avec deux humeurs avant le départ. Humeur de l'arrêt : `FUN_101110c0`.
+- Noms des arrêts (`FUN_100c62b0`) : rues, lieux et genres de bâtiments autour.
+- Correspondances (`FUN_1011a200`, `FUN_10119290`) : un billet par genre de transport. On peut changer pour tout tronçon qui part d'un arrêt proche, sauf la suite directe de celui qu'on quitte.
+
+Réalisé :
+
+- Objets des scripts pour les lignes, véhicules, arrêts, lieux et habitants, avec leurs événements (montée, panne, réparation, humeur, arrivée, blocage).
+- Outils pour choisir, créer un arrêt et l'ajouter à une ligne ; étiquettes des arrêts et des véhicules, repères sur la petite carte.
+- Achat et vente de véhicules, prix des billets, recettes et frais de panne passent par les scripts du jeu.
+- Les scripts placés à côté des modèles sont lus : ils donnent le genre et le prix des arrêts.
+- Interpréteur : `delete .$x` et `echo .$x` étaient mal compris.
+- Deux défauts de la recherche de trajet corrigés : le billet était compté à chaque correspondance, et un voyageur pouvait descendre pour reprendre aussitôt la même ligne au même arrêt.
+
+Contrôles :
+
+- Tous les tests réussis (106), dont sept nouveaux sur les lignes, les trajets, l'interpréteur et un parcours complet par les scripts.
+- Bac à sable, Amsterdam en 1980 : 5 arrêts posés à la souris, ligne fermée, 2 bus achetés et mis en service, 236 voyageurs transportés en 2000 s environ, argent en hausse, panne facturée 56,50. Arrêt déplacé, arrêt retiré de la ligne, bus vendu, ligne supprimée. Aucune erreur de script. Une partie des actions appelait directement les fonctions des panneaux. Cet essai date d'avant la correction des trajets.
+- Scénarios 1, 8 et 11 lancés par le menu : leurs lignes et leurs véhicules sont là (3 et 5, 3 et 8, 4 et 28), aucune erreur de script en 100 s de jeu environ.
+- Voyageurs à bord en moyenne entre 10 et 15 min, un seul essai, entre parenthèses la sauvegarde : scénario 1, 20 (20) ; 3, 17 (40) ; 8, 47 (70) ; 9, 84 (33) ; 10, 27 (28) ; 11, 333 (438).
+- Le seuil d'un test est passé de "plus de 10" à "au moins 5" voyageurs par ligne en 400 s : une ligne du scénario 1 en transporte 10 depuis la correction.
+
+Ce qui manque ou reste supposé :
+
+- Les véhicules ne s'espacent pas sur la ligne : l'arrêt dure toujours 4 s, faute de savoir d'où vient l'intervalle voulu.
+- Personne ne renonce sur le moment quand le billet est trop cher.
+- Supposés : 20 s pour oublier ceux qui sont partis fâchés, une montée par seconde, l'attrait d'une ligne (moyenne de ses véhicules), 15 m de portée pour l'outil des arrêts, la façon de choisir un objet à la souris, trois lignes au plus par trajet.
+- Écarts avec les sauvegardes non expliqués : scénario 3 trop bas, scénario 9 trop haut.
+- À l'écran : numéros des repères de la petite carte, tracé des lignes sur cette carte, étiquettes qui se chevauchent, texte des nouvelles coupé.
+- Les passants ne sont pas encore des objets des scripts. Arrêts de tram posés à la souris : pas essayés. Démolition : pas faite.
+
 ### Où en est le projet
 
 | Version | État |
@@ -539,9 +577,9 @@ Ce qui manque ou reste supposé :
 | 0.2 | Terminée |
 | 0.3 | Terminée sur macOS |
 | 0.5 | Terminée : argent, prêts, pannes, dépôt, correspondances, choix du mode, trams, rails, métro, bateaux, hélicoptères |
-| 0.6 | Commencée : interpréteur, menus, chargement, une partie tourne sur la ville, graphiques ; restent véhicules, lignes et outils |
+| 0.6 | Commencée : interpréteur, menus, chargement, une partie tourne sur la ville, graphiques, véhicules et lignes ; restent les outils de construction et la sauvegarde |
 | 0.8, 1.0 | Pas commencées |
 
 ### Prochaine étape
 
-Version 0.6 : relier les véhicules et les lignes aux scripts (achat, création de lignes, arrêts, argent), puis les outils de construction.
+Version 0.6 : les outils de construction de l'interface d'origine (rails, métro, stations, démolition, changement de nom), puis le tracé des lignes sur la petite carte et la sauvegarde.

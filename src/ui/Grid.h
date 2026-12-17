@@ -3,11 +3,14 @@
 #include "game/City.h"
 #include "sim/Simulation.h"
 #include "ui/Scene.h"
+#include "ui/TransitObjects.h"
 
 #include <map>
 #include <optional>
 #include <memory>
 #include <string>
+#include <unordered_map>
+#include <vector>
 
 namespace ocim::ui {
 
@@ -49,13 +52,69 @@ public:
     };
     const std::map<std::string, ObjectType>& objectTypes() const { return types_; }
 
+    /// The scripts count metres from the middle of the map, OpenCiM from its corner.
+    Vec3 toScript(Vec3 p) const;
+    Vec3 toMap(Vec3 p) const;
+    /// What getGridObject gives for a type, or null.
+    Value type(const std::string& name) const;
+    /// The name of a type given as its object or as text.
+    static std::string typeName(const Value& type);
+
+    // The objects the scripts hold; each thing always has the same one.
+    std::shared_ptr<GridLine> line(std::uint32_t id) const;
+    std::shared_ptr<GridVehicle> vehicle(std::uint32_t id);
+    std::shared_ptr<GridStop> stop(std::uint32_t site);
+    std::shared_ptr<GridPlace> building(std::uint32_t placement);
+    std::shared_ptr<GridCitizen> citizen(std::uint32_t id);
+    /// The stops, in the order the scripts count them.
+    const std::vector<std::shared_ptr<GridStop>>& stops() const { return stops_; }
+
+    /// Names for a stop there, the best first: those given to the streets and
+    /// buildings around, and the kinds of the larger buildings. `station`:
+    /// the streets come first instead of last (FUN_100c62b0).
+    std::vector<std::string> findNames(Vec3 point, bool station) const;
+    /// Builds a stop and tells the scripts.
+    bool buildStop(std::uint32_t site, std::uint8_t look, const std::string& name);
+    /// A stop that is only shown, for the tool that builds it.
+    std::shared_ptr<GridStop> plannedStop(std::uint32_t site, std::uint8_t look);
+    /// What the player's tool would build, to show it in the view.
+    std::optional<Agent> preview;
+
+    /// Where a point of the map (OpenCiM's coordinates) shows in the main
+    /// view, in window pixels, or none if it is behind the camera.
+    std::optional<std::pair<float, float>> project(Vec3 point) const;
+    /// Point of the ground under a place of the window.
+    std::optional<Vec3> ground(float x, float y) const;
+    /// What the player points at: a vehicle, a stop or a building.
+    std::shared_ptr<GridThing> pick(float x, float y, bool stopsOnly);
+
 private:
     bool load(script::Interpreter& in, const std::string& path);
     void makeLines();
+    /// Makes the objects of new stops and tells the scripts (transportStopCreated).
+    void makeStops();
+    /// Tells the scripts what happened in the simulation.
+    void report(double seconds);
+    struct Projection {
+        Mat4 matrix;
+        Vec3 eye, right, up, forward;
+        float width = 0, height = 0, tanY = 0;
+    };
+    std::optional<Projection> projection() const;
+    /// Runs the script next to a mesh, which describes the type.
+    void describe(script::Interpreter& in, const std::shared_ptr<Stub>& type, const std::string& model, const std::string& source, const std::vector<Value>& args);
 
     std::unique_ptr<City> city_;
     std::unique_ptr<Simulation> sim_;
-    std::shared_ptr<Stub> citizens_, lines_;
+    std::shared_ptr<GridLink> link_;
+    std::shared_ptr<Stub> citizens_;
+    std::shared_ptr<GridLines> lines_;
+    std::vector<std::shared_ptr<GridStop>> stops_;
+    std::unordered_map<std::uint32_t, std::shared_ptr<GridVehicle>> vehicles_;
+    std::unordered_map<std::uint32_t, std::shared_ptr<GridPlace>> places_;
+    std::unordered_map<std::uint32_t, std::weak_ptr<GridCitizen>> people_;
+    mutable std::uint64_t projected_ = 0; ///< the frame projection_ is for
+    mutable std::optional<Projection> projection_;
     std::map<std::string, ObjectType> types_;
     int width_ = 0, length_ = 0;
     double timeSpeed_ = 1;
@@ -63,17 +122,17 @@ private:
     unsigned modelMask_ = 0;
 };
 
-/// One line of the grid (`$grid.lines.children()`).
-class GridLine : public Stub {
+/// A type of object a map may use (loadGridObject): its size, places and
+/// prices, as the script next to its mesh sets them.
+class GridType : public Stub {
 public:
-    GridLine(UiEngine& engine, Grid& grid, std::uint32_t id);
+    using Stub::Stub;
     Value get(script::Interpreter& in, const std::string& name) override;
-    void set(script::Interpreter& in, const std::string& name, const Value& value) override;
     bool call(script::Interpreter& in, const std::string& name, const std::vector<Value>& args, Value& result) override;
-    std::uint32_t id;
 
 private:
-    Grid& grid_;
+    std::array<std::int64_t, kCitizenKinds> homes_{}, works_{};
+    std::array<std::int64_t, 13> visits_{}; ///< by GRID_VISIT_*
 };
 
 /// `$grid.citizens`: counts from OpenCiM's citizens.
@@ -84,8 +143,15 @@ public:
     void set(script::Interpreter& in, const std::string& name, const Value& value) override;
     bool call(script::Interpreter& in, const std::string& name, const std::vector<Value>& args, Value& result) override;
 
+    /// Gives the simulation what the scripts have set.
+    void apply();
+
 private:
     Grid& grid_;
+    Random random_{7};
+    std::array<std::optional<float>, kCitizenKinds> significance_;
+    std::array<std::optional<CitizenRules::Reasons>, kCitizenKinds> reasons_;
+    std::array<std::optional<float>, kVisitKinds> duties_;
 };
 
 /// `new_gridPlayer(desktop)` and `new_editor(desktop)`: the control over the
@@ -98,6 +164,54 @@ public:
     Value get(script::Interpreter& in, const std::string& name) override;
     void set(script::Interpreter& in, const std::string& name, const Value& value) override;
     bool call(script::Interpreter& in, const std::string& name, const std::vector<Value>& args, Value& result) override;
+    void pointerMoved() override;
+    void pointerLeft() override;
+    void pressed(int button) override;
+
+private:
+    enum Mode : std::int64_t { kSelect = 1, kAddStop = 9, kCreateStop = 10 }; ///< GRIDMODE_*
+    /// Another tool starts with nothing chosen, then onModeChange is fired.
+    void setMode(std::int64_t mode);
+    /// What the tool is on, null: nothing. The add stop tool tries the stop on its line.
+    void hover(const std::shared_ptr<GridThing>& thing);
+    /// Takes a tried stop off the line again.
+    void untry();
+    bool apply();
+    /// The create stop tool shows its stop at the place nearest to the pointer, or none.
+    void plan(std::uint32_t site);
+    /// The tools that show what they would build: where the pointer is now.
+    void aim();
+
+    std::shared_ptr<GridStop> planned_;
+    std::int64_t mode_ = 0;
+    std::shared_ptr<GridThing> hovered_;
+    std::shared_ptr<GridLine> line_; ///< toolLine
+    bool tried_ = false;
+    std::vector<std::uint32_t> stopsBefore_;
+    bool closedBefore_ = false;
+};
+
+/// `new_tracerControl` and `new_pinControl`: a control that follows a thing
+/// of the city (targetModule) in the view, at targetPosition from it. anchorX
+/// and anchorY are the point of the control put there, 0.5 its middle.
+class TracerControl : public Control {
+public:
+    TracerControl(UiEngine& engine, std::string name) : Control(engine, std::move(name)) {}
+    void follow() override;
+};
+
+/// `new_mapControl`: the small map. Its picture shows the whole city.
+class MapControl : public Control {
+public:
+    MapControl(UiEngine& engine, std::string name) : Control(engine, std::move(name)) {}
+    bool call(script::Interpreter& in, const std::string& name, const std::vector<Value>& args, Value& result) override;
+};
+
+/// `new_mapItem(map)`: a pin on the small map, on targetModule or targetPos.
+class MapItem : public Control {
+public:
+    MapItem(UiEngine& engine, std::string name) : Control(engine, std::move(name)) {}
+    void follow() override;
 };
 
 void installGrid(UiEngine& engine);

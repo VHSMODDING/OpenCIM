@@ -65,6 +65,34 @@ public:
     /// Off while the game fills the streets: tickets and repairs cost nothing.
     void setPaying(bool on) { paying_ = on; }
     void resetTrips() { citizens_->resetTrips(); }
+
+    // The game's own scripts keep the accounts (the original's interface):
+    // they set the prices, wear and repairs, and are told what happens.
+    void setScripted(bool on) { scripted_ = on; }
+    struct Happened {
+        std::vector<Transit::Boarding> boardings;
+        std::vector<std::uint32_t> broken; ///< vehicles, by Transit::Vehicle::id
+        std::vector<Citizens::Ride> rides;
+    };
+    /// Since the last call, when scripted.
+    Happened takeHappened();
+    Transit& transit() { return *transit_; }
+    Traffic& traffic() { return *traffic_; }
+    Citizens& citizens() { return *citizens_; }
+    /// Name of the stop's model, such as stop_bus01_small, or "".
+    std::string stopModel(std::uint32_t site) const;
+    /// The same for a stop that could be built there.
+    std::string stopModel(std::uint32_t site, std::uint8_t look) const;
+    /// Builds a bus or tram stop without asking for its price. False if there is one.
+    bool placeStop(std::uint32_t site, std::uint8_t look, const std::string& name);
+    /// The map's item that is the stop, or kNoItem.
+    static constexpr std::uint32_t kNoItem = 0xFFFFFFFF;
+    std::uint32_t stopItem(std::uint32_t site) const;
+    /// Names of the models of a citizen and of a car, or "".
+    std::string personModel(std::uint32_t citizen) const;
+    std::string carModel(int model) const;
+    /// Middle of a vehicle on the road and where it heads (yaw).
+    std::optional<std::pair<Vec3, float>> vehiclePlace(std::uint32_t car) const;
     const Pedestrians& pedestrians() const { return *pedestrians_; }
     const Transit& transit() const { return *transit_; }
     const Company& company() const { return company_; }
@@ -201,7 +229,9 @@ private:
 
     Company company_;
     std::string refusal_;
-    bool paying_ = true;
+    bool paying_ = true, scripted_ = false;
+    Happened happened_;
+    std::unordered_map<std::uint32_t, std::uint32_t> stopItems_; ///< stops of the map, by site
     std::vector<Agent> agents_;
 
     static constexpr std::uint32_t kBlock = 16; ///< cells

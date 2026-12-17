@@ -45,7 +45,8 @@ public:
     /// Clicks the visible control showing `text` (case ignored), as a player
     /// would; false if none shows it. For tests and scripted screenshots.
     bool clickText(const std::string& text);
-    /// One scripted action: "click:TEXT", "key:NAME". False if it failed.
+    /// One scripted action: "click:TEXT", "key:NAME", "move:X,Y",
+    /// "run:STATEMENTS" in the game's language. False if it failed.
     bool act(const std::string& action);
 
     /// The screen modes display_modes() lists (the embedding gives the real

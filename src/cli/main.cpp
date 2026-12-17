@@ -167,7 +167,8 @@ int uiRun(const Vfs& vfs, double seconds, const std::string& userDir, const std:
         engine.update(1.0 / 30);
         // One action a second: "click:TEXT" clicks the control showing TEXT
         // ("click:#PART" the one whose picture has PART, "click:@X,Y" there),
-        // "key:NAME" presses a key, "wait:SEC" waits longer.
+        // "key:NAME" presses a key, "move:X,Y" moves the pointer, "run:CODE"
+        // runs statements, "eval:VALUE" shows a value, "wait:SEC" waits longer.
         if (next < actions.size() && t >= due) {
             const std::string& a = actions[next++];
             due = t + 1;

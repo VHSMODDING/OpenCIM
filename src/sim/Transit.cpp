@@ -11,6 +11,7 @@ namespace {
 
 constexpr float kCruise = 10;         // m/s between two stops, for estimates only
 constexpr float kPerStop = 8;         // seconds lost at a stop, idem
+constexpr float kGone = 20;           // seconds an angry face stays at the stop (assumed)
 
 float flat(Vec3 a, Vec3 b) { return std::sqrt((a.x - b.x) * (a.x - b.x) + (a.z - b.z) * (a.z - b.z)); }
 
@@ -69,9 +70,10 @@ bool Transit::removeStop(std::uint32_t stop) {
     return true;
 }
 
-std::uint32_t Transit::createLine(int transport) {
+std::uint32_t Transit::createLine(int transport, bool closed) {
     Line line;
     line.id = nextLine_++;
+    line.closed = closed;
     line.transport = transport;
     lines_.push_back(std::move(line));
     return lines_.back().id;
@@ -108,9 +110,104 @@ bool Transit::addStop(std::uint32_t id, std::uint32_t stop) {
     return true;
 }
 
+bool Transit::extend(std::uint32_t id, std::uint32_t stop) {
+    Line* l = find(id);
+    if (!l || stop >= stops_.size() || !stops_[stop].built || sites()[stop].removed || sites()[stop].way != l->transport) return false;
+    if (!l->closed) {
+        if (l->stops.size() > 1 && l->stops.front() == stop) {
+            l->closed = true;
+            updateHops(*l);
+            return true;
+        }
+        return addStop(id, stop);
+    }
+    if (l->stops.empty()) return addStop(id, stop);
+    if (serves(*l, stop)) return false;
+    // On a closed line: between the two stops where it costs the least.
+    Line best;
+    float least = 0;
+    for (std::size_t i = 1; i <= l->stops.size(); ++i) {
+        Line trial;
+        trial.stops = l->stops;
+        trial.stops.insert(trial.stops.begin() + static_cast<std::ptrdiff_t>(i), stop);
+        updateHops(trial);
+        if (trial.hops[i - 1].route.empty() || trial.hops[i].route.empty()) continue;
+        const float detour = trial.hops[i - 1].length + trial.hops[i].length - (i - 1 < l->hops.size() ? l->hops[i - 1].length : 0.0f);
+        if (best.stops.empty() || detour < least) {
+            least = detour;
+            best = std::move(trial);
+        }
+    }
+    if (best.stops.empty()) return false;
+    l->stops = std::move(best.stops);
+    l->hops = std::move(best.hops);
+    return true;
+}
+
+void Transit::shorten(std::uint32_t id, std::size_t index) {
+    Line* l = find(id);
+    if (!l || index >= l->stops.size()) return;
+    if (index == 0 && l->closed) {
+        l->closed = false;
+        disappoint(*l);
+        return;
+    }
+    takeStopOff(id, index);
+}
+
+void Transit::swapStops(std::uint32_t id, std::size_t a, std::size_t b) {
+    Line* l = find(id);
+    if (!l || a >= l->stops.size() || b >= l->stops.size() || a == b) return;
+    std::swap(l->stops[a], l->stops[b]);
+    updateHops(*l);
+    disappoint(*l);
+}
+
+void Transit::setTicket(std::uint32_t id, float cents) {
+    if (Line* l = find(id)) l->ticket = cents;
+}
+
+void Transit::setStopAttractiveness(std::uint32_t stop, float value) {
+    if (stop < stops_.size()) stops_[stop].todaysAttractiveness = value;
+}
+
+void Transit::setStopName(std::uint32_t stop, std::string name) {
+    if (stop < stops_.size()) stops_[stop].name = std::move(name);
+}
+
+void Transit::setCondition(std::uint32_t id, std::size_t vehicle, float condition, std::optional<double> metres, std::optional<std::size_t> carried) {
+    Line* l = find(id);
+    if (!l || vehicle >= l->vehicles.size()) return;
+    l->vehicles[vehicle].condition = condition;
+    if (metres) l->vehicles[vehicle].metres = *metres;
+    if (carried) l->vehicles[vehicle].carried = *carried;
+}
+
+float Transit::ticket(const Line& line) const { return line.ticket ? *line.ticket : tickets_[static_cast<std::size_t>(std::clamp(line.transport, 0, 4))]; }
+
+int Transit::mood(std::uint32_t stop) const {
+    const Stop& s = stops_[stop];
+    if (s.gone.size() > 1) return 3;
+    int worst = 0;
+    for (const Stop::Waiting& w : s.queue) worst = std::max(worst, w.mood());
+    return worst;
+}
+
+std::size_t Transit::connectedStops(const Line& line, unsigned kinds) const {
+    return static_cast<std::size_t>(std::count_if(line.stops.begin(), line.stops.end(), [&](std::uint32_t s) {
+        return std::any_of(lines_.begin(), lines_.end(), [&](const Line& other) {
+            if (!other.active || !(kinds >> other.transport & 1u)) return false;
+            return std::any_of(other.stops.begin(), other.stops.end(), [&](std::uint32_t o) {
+                return distance(sites()[s].position, sites()[o].position) <= std::max(catchment(sites()[s].way), catchment(sites()[o].way));
+            });
+        });
+    }));
+}
+
 void Transit::takeStopOff(std::uint32_t id, std::size_t index) {
     Line* l = find(id);
     if (!l || index >= l->stops.size()) return;
+    l->use.erase(l->stops[index]);
     l->stops.erase(l->stops.begin() + static_cast<std::ptrdiff_t>(index));
     updateHops(*l);
     disappoint(*l);
@@ -118,12 +215,13 @@ void Transit::takeStopOff(std::uint32_t id, std::size_t index) {
 
 bool Transit::addVehicle(std::uint32_t id, std::uint16_t type, std::size_t at, float condition, double metres) {
     Line* l = find(id);
-    if (!l || l->stops.size() < 2 || type >= types_.size() || types_[type].transport != l->transport) return false;
+    if (!l || type >= types_.size() || types_[type].transport != l->transport) return false;
     Vehicle v;
+    v.id = nextVehicle_++;
     v.type = type;
     v.condition = condition;
     v.metres = metres;
-    v.stop = l->stops[at % l->stops.size()];
+    if (!l->stops.empty()) v.stop = l->stops[at % l->stops.size()];
     l->vehicles.push_back(std::move(v));
     return true;
 }
@@ -136,6 +234,25 @@ void Transit::removeVehicle(std::uint32_t id, std::size_t index, Traffic& traffi
     disappoint(*l);
 }
 
+std::pair<const Transit::Line*, std::size_t> Transit::locate(std::uint32_t vehicle) const {
+    for (const Line& l : lines_)
+        for (std::size_t i = 0; i < l.vehicles.size(); ++i)
+            if (l.vehicles[i].id == vehicle) return {&l, i};
+    return {nullptr, 0};
+}
+
+void Transit::setTransport(std::uint32_t id, int transport) {
+    if (Line* l = find(id); l && l->stops.empty() && l->vehicles.empty()) l->transport = transport;
+}
+
+void Transit::restore(std::uint32_t id, std::vector<std::uint32_t> stops, bool closed) {
+    Line* l = find(id);
+    if (!l) return;
+    l->stops = std::move(stops);
+    l->closed = closed;
+    updateHops(*l);
+}
+
 std::size_t Transit::inDepot(int transport) const {
     return static_cast<std::size_t>(std::count_if(depot_.begin(), depot_.end(), [&](const Vehicle& v) { return types_[v.type].transport == transport; }));
 }
@@ -143,6 +260,7 @@ std::size_t Transit::inDepot(int transport) const {
 bool Transit::store(std::uint16_t type) {
     if (type >= types_.size() || inDepot(types_[type].transport) >= kDepotPlaces) return false;
     Vehicle v;
+    v.id = nextVehicle_++;
     v.type = type;
     depot_.push_back(std::move(v));
     return true;
@@ -187,7 +305,7 @@ void Transit::setActive(std::uint32_t id, bool active, Traffic& traffic) {
 
 void Transit::withdraw(Vehicle& v, Traffic& traffic) {
     // Passengers get off where the vehicle was heading: nobody is lost.
-    for (const Passenger& p : v.aboard) arrivals_.push_back({p.citizen, v.stop});
+    for (const Passenger& p : v.aboard) arrivals_.push_back({p.citizen, v.stop, {}, p.paid});
     v.aboard.clear();
     if (v.car != kNone) traffic.remove(v.car);
     v.car = kNone;
@@ -227,11 +345,12 @@ void Transit::updateHops(Line& line) {
                 }
             }
         hop.seconds = length / kCruise + kPerStop;
+        hop.length = length;
     }
 }
 
 bool Transit::usable(const Line& line) const {
-    return line.active && line.stops.size() > 1 && !line.vehicles.empty() &&
+    return line.active && line.closed && line.stops.size() > 1 && !line.vehicles.empty() &&
            std::none_of(line.hops.begin(), line.hops.end(), [](const Hop& h) { return h.route.empty(); });
 }
 
@@ -242,12 +361,13 @@ float Transit::loop(const Line& line) const {
 }
 
 float Transit::attractiveness(std::uint32_t stop) const {
+    if (stops_[stop].todaysAttractiveness) return *stops_[stop].todaysAttractiveness;
     const int way = sites()[stop].way;
     const float care = static_cast<float>(stopCare_[static_cast<std::size_t>(std::clamp(way, 0, 4))]);
     return stops_[stop].attractiveness * (1.167f - 0.2f / (care * 0.01f + 0.2f));
 }
 
-std::optional<Transit::Choice> Transit::plan(Vec3 from, Vec3 to, const Rider& rider, float limit) const {
+std::optional<Transit::Choice> Transit::plan(Vec3 from, Vec3 to, const Rider& rider, float limit, unsigned allowed) const {
     // FUN_1011a200: the cheapest path over the stops, in seconds. Random
     // factors are drawn as the path is searched; without a generator, the
     // middle of each range.
@@ -261,12 +381,12 @@ std::optional<Transit::Choice> Transit::plan(Vec3 from, Vec3 to, const Rider& ri
     std::vector<const Line*> open;
     std::vector<float> quality, ticket;
     for (const Line& l : lines_)
-        if (usable(l)) {
+        if (usable(l) && allowed >> l.transport & 1u) {
             open.push_back(&l);
             float q = 0;
             for (const Vehicle& v : l.vehicles) q += types_[v.type].attractiveness * v.condition;
             quality.push_back(q / static_cast<float>(l.vehicles.size()));
-            ticket.push_back(std::max(1.0f, tickets_[static_cast<std::size_t>(std::clamp(l.transport, 0, 4))] - 200) * rider.significance);
+            ticket.push_back(std::max(1.0f, this->ticket(l) - 200) * rider.significance);
         }
     if (open.empty()) return best;
     // The stops that lines serve, numbered here.
@@ -280,7 +400,12 @@ std::optional<Transit::Choice> Transit::plan(Vec3 from, Vec3 to, const Rider& ri
     for (std::size_t i = 0; i < n; ++i) appeal[i] = attractiveness(served[i]);
 
     // By number of lines taken: the cost on reaching a stop to board, on getting off at a stop, and how.
-    struct Ride { std::size_t line = 0; std::uint32_t from = kNone; };
+    struct Ride {
+        std::size_t line = 0;
+        std::uint32_t from = kNone;
+        std::size_t place = 0;  ///< where on the line one got off
+        unsigned kinds = 0;     ///< kinds of transport paid for so far
+    };
     std::array<std::vector<float>, kMaxLegs> ready, off;
     std::array<std::vector<Ride>, kMaxLegs> rides;
     std::array<std::vector<std::size_t>, kMaxLegs> walkedFrom; // stop got off at, before boarding here
@@ -290,6 +415,11 @@ std::optional<Transit::Choice> Transit::plan(Vec3 from, Vec3 to, const Rider& ri
         rides[k].assign(n, {});
         walkedFrom[k].assign(n, n);
     }
+    // A stretch's random share over its time is drawn once for those who stay aboard.
+    const auto stretch = [&](std::size_t line) { return draw(1, 2 - 0.8f * quality[line]); };
+    std::vector<std::vector<float>> staying(open.size());
+    for (std::size_t i = 0; i < open.size(); ++i)
+        for (const Hop& hop : open[i]->hops) staying[i].push_back(stretch(i) * hop.seconds + 5);
     for (std::size_t s = 0; s < n; ++s)
         if (const float d = distance(sites()[served[s]].position, from); d <= catchment(sites()[served[s]].way))
             ready[0][s] = d * pace + draw(0, 1 - 0.8f * appeal[s]) * 6;
@@ -301,17 +431,28 @@ std::optional<Transit::Choice> Transit::plan(Vec3 from, Vec3 to, const Rider& ri
             for (std::size_t a = 0; a < count; ++a) {
                 const float start = ready[k][index(l.stops[a])];
                 if (start >= least) continue;
-                float ride = start + ticket[i];
+                unsigned kinds = 0;
+                if (k > 0) {
+                    // Changes lead to every stretch leaving from close by, save the one
+                    // that goes on from here (FUN_10119290): that is staying aboard.
+                    const Ride& last = rides[k - 1][walkedFrom[k][index(l.stops[a])]];
+                    if (last.line == i && last.place == a) continue;
+                    kinds = last.kinds;
+                }
+                // The ticket counts once for each kind of transport.
+                const unsigned kind = 1u << std::clamp(l.transport, 0, 4);
+                float ride = start + (kinds & kind ? 0 : ticket[i]);
                 for (std::size_t q = 1; q < count; ++q) {
                     // Each stretch at a random share over its time, 5 s more at each stop passed.
-                    ride += draw(1, 2 - 0.8f * quality[i]) * l.hops[(a + q - 1) % count].seconds + (q > 1 ? 5.0f : 0.0f);
+                    const std::size_t hop = (a + q - 1) % count;
+                    ride += q > 1 ? staying[i][hop] : stretch(i) * l.hops[hop].seconds;
                     if (ride >= least) break; // it only gets dearer
                     const std::uint32_t stop = l.stops[(a + q) % count];
                     if (stop == l.stops[a]) continue;
                     const std::size_t t = index(stop);
                     if (ride < off[k][t]) {
                         off[k][t] = ride;
-                        rides[k][t] = {i, l.stops[a]};
+                        rides[k][t] = {i, l.stops[a], (a + q) % count, kinds | kind};
                     }
                 }
             }
@@ -384,34 +525,43 @@ void Transit::stand(Line& line, Vehicle& v, float seconds, Traffic& traffic) {
     // One person leaves and one enters at a time, through different doors.
     v.exchange -= seconds;
     const auto leaves = std::find_if(v.aboard.begin(), v.aboard.end(), [&](const Passenger& p) { return p.to == v.stop || !serves(line, p.to); });
-    const auto enters = std::find_if(stop.queue.begin(), stop.queue.end(), [&](const Stop::Waiting& w) { return w.line == line.id; });
+    // Those who have waited the longest of their patience go first.
+    auto enters = stop.queue.end();
+    for (auto w = stop.queue.begin(); w != stop.queue.end(); ++w)
+        if (w->line == line.id && (enters == stop.queue.end() || w->mood() > enters->mood())) enters = w;
     const bool room = static_cast<int>(v.aboard.size()) < types_[v.type].capacity;
     const bool someone = leaves != v.aboard.end() || (enters != stop.queue.end() && room);
+    if (v.broken > 0) return; // nobody gets on or off
     if (someone) {
-        v.timer = kStopTime;
+        v.timer = std::max(v.timer - seconds, kLastBoarding);
         if (v.exchange > 0) return;
         v.exchange = kBoarding;
         std::optional<Stop::Waiting> changing;
         if (leaves != v.aboard.end()) {
             // Someone who changes lines here waits for the next one, the ticket already paid;
             // at another stop, they walk there first.
-            const Journey& rest = leaves->rest;
+            Journey rest = leaves->rest;
+            rest.paid = leaves->paid;
             if (leaves->to == v.stop && valid(rest)) {
                 if (rest.from() == v.stop)
-                    changing = Stop::Waiting{leaves->citizen, leaves->kind, rest.legs[0].line, rest.legs[0].to, 0, rest.rest(), true};
+                    changing = Stop::Waiting{leaves->citizen, leaves->kind, rest.legs[0].line, rest.legs[0].to, 0, rest.rest(), rest.paid};
                 else
-                    arrivals_.push_back({leaves->citizen, v.stop, rest});
+                    arrivals_.push_back({leaves->citizen, v.stop, rest, leaves->paid});
             } else {
-                arrivals_.push_back({leaves->citizen, v.stop});
+                arrivals_.push_back({leaves->citizen, v.stop, {}, leaves->paid});
             }
             v.aboard.erase(leaves);
         }
         if (enters != stop.queue.end() && room) {
-            v.aboard.push_back({enters->citizen, enters->to, enters->kind, enters->rest});
+            // One ticket pays for all the lines of a kind: the original tells the vehicle "already paid".
+            const auto kind = static_cast<std::uint8_t>(1u << std::clamp(line.transport, 0, 4));
+            v.aboard.push_back({enters->citizen, enters->to, enters->kind, enters->rest, static_cast<std::uint8_t>(enters->paid | kind)});
             line.waited += static_cast<double>(enters->since);
-            // A ticket is paid once for the whole trip: the original tells the vehicle "already paid".
-            if (!enters->paid) boardings_.push_back({line.id, static_cast<std::size_t>(&v - line.vehicles.data()), enters->kind});
-            else ++line.changed;
+            Line::Use& use = line.use[v.stop];
+            ++use.carried;
+            use.waited += static_cast<double>(enters->since);
+            boardings_.push_back({line.id, static_cast<std::size_t>(&v - line.vehicles.data()), enters->kind, enters->citizen, v.id, enters->since, (enters->paid & kind) != 0});
+            line.changed += enters->paid != 0;
             ++line.carried;
             ++v.carried;
             stop.queue.erase(enters);
@@ -443,21 +593,21 @@ void Transit::step(float seconds, Traffic& traffic) {
                     v.standing = true;
                     v.timer = kStopTime;
                     v.exchange = kBoarding; // the doors open
+                    if (v.failing) {
+                        v.failing = false;
+                        v.broken = kRepair;
+                        ++v.breakdowns;
+                        breakdowns_.push_back({l.id, static_cast<std::size_t>(&v - l.vehicles.data())});
+                    }
                 }
     for (Line& l : lines_) {
-        if (!l.active) continue;
+        if (!l.active || !l.closed) continue;
         for (Vehicle& v : l.vehicles) {
             if (v.broken > 0) v.broken = std::max(0.0f, v.broken - seconds);
             if (const Traffic::Car* car = traffic.find(v.car)) {
                 v.metres += static_cast<double>(car->speed * seconds);
                 // Only a moving vehicle breaks down.
-                const VehicleType& t = types_[v.type];
-                const float chance = (1 - v.condition) * (1.2f - t.reliability) * kBreakdowns * seconds / Company::kDay;
-                if (!v.standing && v.broken <= 0 && car->speed > 1 && random_.unit() < chance) {
-                    v.broken = 1; // until repair() says how long
-                    ++v.breakdowns;
-                    breakdowns_.push_back({l.id, static_cast<std::size_t>(&v - l.vehicles.data())});
-                }
+                if (!v.standing && !v.failing && random_.unit() < breakdownChance(v.condition) * seconds) v.failing = true;
             }
             if (v.car == kNone) {
                 if (l.stops.empty()) continue;
@@ -471,22 +621,23 @@ void Transit::step(float seconds, Traffic& traffic) {
         }
     }
     for (Stop& stop : stops_) {
+        std::erase_if(stop.gone, [&](Stop::Gone& g) { return (g.seconds -= seconds) <= 0; });
         if (stop.queue.empty()) continue;
         for (Stop::Waiting& w : stop.queue) w.since += seconds;
         std::erase_if(stop.queue, [&](const Stop::Waiting& w) {
-            if (w.since < kPatience) return false;
+            if (w.since <= static_cast<float>(patience(w.citizen))) return false;
+            stop.gone.push_back({w.line, kGone});
             deserters_.push_back(w.citizen);
             return true;
         });
     }
 }
 
-void Transit::repair(const Breakdown& b, float seconds, Traffic& traffic) {
+void Transit::repair(const Breakdown& b, float seconds) {
     Line* l = find(b.line);
     if (!l || b.vehicle >= l->vehicles.size()) return;
     Vehicle& v = l->vehicles[b.vehicle];
     v.broken = std::max(0.0f, seconds);
-    if (v.car != kNone) traffic.stall(v.car, v.broken);
 }
 
 void Transit::credit(const Boarding& b, std::int64_t cents) {

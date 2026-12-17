@@ -120,7 +120,7 @@ Trams can use the map's rails, and rails can be laid along roads. Metro tracks c
 | Trams and trolleys | Existing and new lines on map rails, plus laying rails along roads; trams and cars still ignore each other |
 | Metro | Saved map lines and new lines, track laying and station construction at the three levels; no demolition |
 | Boats and helicopters | Docks, heliports, waterways, flights and lines |
-| Original interface | `--original-ui`: all menus, loading screen, and the first in-game panels over the live city; work in progress |
+| Original interface | `--original-ui`: all menus, loading screen, and a sandbox game where one builds stops, makes lines and buys vehicles through the game's own panels; other building tools are work in progress |
 | Company finances | Calendar, ticket income, purchases, operating costs, loans, repairs and vehicle wear; partial implementation, with interface checks still needed |
 | Audio | Music and background ambience; no vehicle or building sounds yet |
 | Not yet implemented | Scenarios and campaigns, loading original saved games, traffic lights, map editor and full mod support |

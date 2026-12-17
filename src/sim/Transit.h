@@ -3,9 +3,11 @@
 #include "sim/RoadNetwork.h"
 #include "sim/Traffic.h"
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <map>
 #include <optional>
 #include <string>
 #include <utility>
@@ -15,10 +17,10 @@ namespace ocim {
 
 /// Stops, bus lines, their vehicles and the people who use them.
 ///
-/// The distances walked come from the engine (GSystem.dll), the stopping time
-/// and the place where a vehicle stops were measured on the original's saved
-/// games, see docs/formats/grid.md. How long people take to board or lose
-/// patience is this project's own choice.
+/// Distances walked, patience, stopping time, breakdowns and how a line is put
+/// together come from the engine (GSystem.dll); the place where a vehicle stops
+/// was measured on the original's saved games, see docs/formats/grid.md. How
+/// long people take to board is this project's own choice.
 class Transit {
 public:
     static constexpr std::uint32_t kNone = 0xFFFFFFFF;
@@ -29,13 +31,20 @@ public:
     /// From the last stop to the target: within this many metres along each
     /// axis (50 cells, FUN_1011a200).
     static constexpr float kWalkFromStop = 150;
-    static constexpr float kStopTime = 3;       ///< seconds after the last passenger
+    /// A vehicle leaves after 4 s at least, and 1 s after the last passenger
+    /// (FUN_101152a0: the clock waits 1 s before the end while people get on).
+    static constexpr float kStopTime = 4, kLastBoarding = 1;
     static constexpr float kBoarding = 1;       ///< seconds per passenger
-    static constexpr float kPatience = 480;     ///< seconds at a stop
-    /// Chance of a breakdown per day of driving for a vehicle in that
-    /// condition: (1 - condition) * (1.2 - reliability) * kBreakdowns. The
-    /// engine decides it in the original, with an unknown rule.
-    static constexpr float kBreakdowns = 0.05f;
+    /// Seconds someone waits: between these two, always the same for a citizen.
+    static constexpr int kMinPatience = 256, kMaxPatience = 511;
+    static int patience(std::uint32_t citizen) { return kMinPatience + static_cast<int>(citizen * 2654435761u >> 24); }
+    /// Chance of a breakdown per second of driving for a vehicle in that condition
+    /// (FUN_101152a0). It happens at the next stop, and lasts kRepair unless
+    /// repair() says otherwise.
+    static float breakdownChance(float condition) {
+        return condition >= 0.99999f ? 0.0f : std::min(1.0f, 0.001f * (1 - condition) / std::max(condition, 1e-3f));
+    }
+    static constexpr float kRepair = 60;
     /// Places in the depot for each kind of transport (vehiclepanel.script).
     static constexpr std::size_t kDepotPlaces = 6;
 
@@ -58,7 +67,7 @@ public:
     struct Journey {
         std::array<Leg, kMaxLegs> legs{};
         std::uint8_t count = 0;
-        bool paid = false; ///< after a change: the ticket was paid on the first line
+        std::uint8_t paid = 0; ///< kinds of line already taken, a bit each: one ticket pays for a kind
         bool empty() const { return count == 0; }
         bool changes() const { return count > 1; }
         std::uint32_t from() const { return legs[0].from; }
@@ -67,7 +76,7 @@ public:
         Journey rest() const {
             Journey r;
             for (std::size_t i = 1; i < count; ++i) r.add(legs[i]);
-            r.paid = true;
+            r.paid = paid;
             return r;
         }
     };
@@ -83,16 +92,27 @@ public:
             std::uint32_t line = 0, to = 0;
             float since = 0;
             Journey rest{}; ///< lines to take after this one
-            bool paid = false; ///< changing lines: the ticket is paid
+            std::uint8_t paid = 0; ///< kinds of line already taken on this trip
+            /// 0 calm, 1 from half the patience, 2 from three quarters.
+            int mood() const {
+                const float limit = static_cast<float>(patience(citizen));
+                return since >= limit * 0.75f ? 2 : since >= limit * 0.5f ? 1 : 0;
+            }
         };
         std::vector<Waiting> queue;
+        struct Gone { std::uint32_t line = 0; float seconds = 0; };
+        std::vector<Gone> gone; ///< who left angry, for a while
+        std::optional<float> todaysAttractiveness; ///< set by the game's scripts
+        std::string name;
     };
     struct Passenger {
         std::uint32_t citizen = 0, to = 0;
         std::uint8_t kind = 0;
         Journey rest{}; ///< lines to take after this one
+        std::uint8_t paid = 0; ///< kinds of line taken so far, this one included
     };
     struct Vehicle {
+        std::uint32_t id = 0;        ///< never given twice
         std::uint16_t type = 0;
         std::uint32_t car = kNone;   ///< in Traffic, none while it waits for room on the road
         std::uint32_t stop = kNone;  ///< where it stands, or goes
@@ -103,6 +123,7 @@ public:
         float condition = 1;         ///< 1 when new
         double metres = 0;           ///< driven since it was bought
         std::int64_t earned = 0, earnedLastMonth = 0; ///< cents
+        bool failing = false;        ///< breaks down at the next stop
         float broken = 0;            ///< seconds until it is repaired
         int breakdowns = 0;
     };
@@ -110,12 +131,18 @@ public:
     struct Hop {
         std::vector<std::uint32_t> route; ///< empty if there is no way
         float seconds = 0;                ///< estimate, including the stop
+        float length = 0;                 ///< metres
     };
     struct Line {
         std::uint32_t id = 0;
         int transport = 0; ///< 0 bus, 1 tram, 2 metro: what runs on it and where its stops stand
         bool active = true;
+        bool closed = true; ///< the last stop leads back to the first; nothing runs on an open line
+        std::optional<float> ticket; ///< cents, set by the game's scripts
         std::vector<std::uint32_t> stops;
+        /// Who got on at each stop, and the seconds they had waited, all together.
+        struct Use { std::size_t carried = 0; double waited = 0; };
+        std::map<std::uint32_t, Use> use;
         std::vector<Hop> hops;
         std::vector<Vehicle> vehicles;
         std::size_t carried = 0;
@@ -123,8 +150,15 @@ public:
         std::size_t changed = 0; ///< passengers who came from another line
     };
     /// Someone got off. With more of the journey left, they walk to its next stop.
-    struct Arrival { std::uint32_t citizen = 0, stop = 0; Journey next{}; };
-    struct Boarding { std::uint32_t line = 0; std::size_t vehicle = 0; std::uint8_t kind = 0; };
+    struct Arrival { std::uint32_t citizen = 0, stop = 0; Journey next{}; std::uint8_t used = 0; };
+    struct Boarding {
+        std::uint32_t line = 0;
+        std::size_t vehicle = 0;
+        std::uint8_t kind = 0;
+        std::uint32_t citizen = 0, vehicleId = 0;
+        float waited = 0;
+        bool alreadyPaid = false; ///< took a line of that kind before on this trip
+    };
     struct Breakdown { std::uint32_t line = 0; std::size_t vehicle = 0; };
     struct Stats { std::size_t lines = 0, vehicles = 0, aboard = 0, waiting = 0, carried = 0; float meanWait = 0; };
 
@@ -154,7 +188,18 @@ public:
     /// The network changed: new places for stops, other ways between them.
     void rerouted();
 
-    std::uint32_t createLine(int transport = 0);
+    /// A line made by the game's scripts starts open (closed = false).
+    std::uint32_t createLine(int transport = 0, bool closed = true);
+    /// Adds a stop as the game's "add stop" tool does (FUN_10119660): at the
+    /// end of an open line, the first stop again closes it; on a closed line
+    /// where the detour is the shortest. False if it cannot.
+    bool extend(std::uint32_t line, std::uint32_t stop);
+    /// FUN_10119980: the first stop of a closed line only opens it.
+    void shorten(std::uint32_t line, std::size_t index);
+    /// Puts a line back as it was before a stop was tried on it.
+    void restore(std::uint32_t line, std::vector<std::uint32_t> stops, bool closed);
+    /// FUN_10119b90: two stops change places.
+    void swapStops(std::uint32_t line, std::size_t a, std::size_t b);
     /// Its vehicles go to the depot.
     void removeLine(std::uint32_t id, Traffic& traffic);
     /// Adds a built stop at the end. False if the line has it already, or if
@@ -162,9 +207,13 @@ public:
     /// buses, metro tracks for trains.
     bool addStop(std::uint32_t line, std::uint32_t stop);
     void takeStopOff(std::uint32_t line, std::size_t index);
-    /// The vehicle starts at the stop with that index. Only vehicles of the line's kind.
+    /// The vehicle starts at the stop with that index, when there is one. Only vehicles of the line's kind.
     bool addVehicle(std::uint32_t line, std::uint16_t type, std::size_t at = 0, float condition = 1, double metres = 0);
     void removeVehicle(std::uint32_t line, std::size_t index, Traffic& traffic);
+    /// The vehicle and its line, by Vehicle::id.
+    std::pair<const Line*, std::size_t> locate(std::uint32_t vehicle) const;
+    /// What runs on a line without stops and vehicles.
+    void setTransport(std::uint32_t line, int transport);
     /// Vehicles bought and kept off the lines: they cost nothing and do not wear.
     const std::vector<Vehicle>& depot() const { return depot_; }
     std::size_t inDepot(int transport) const;
@@ -191,7 +240,7 @@ public:
         float cost = 0;
         float fare = 0; ///< part of the cost due to tickets, one per kind of line (FUN_100d18f0)
     };
-    std::optional<Choice> plan(Vec3 from, Vec3 to, const Rider& rider, float limit) const;
+    std::optional<Choice> plan(Vec3 from, Vec3 to, const Rider& rider, float limit, unsigned kinds = ~0u) const;
     /// The cheapest journey if it costs less than walking.
     std::optional<Journey> plan(Vec3 from, Vec3 to) const {
         const Rider rider;
@@ -205,11 +254,21 @@ public:
     /// Who got off, and who does not want to wait any longer, since the last call.
     std::vector<Arrival> takeArrivals() { return std::exchange(arrivals_, {}); }
     std::vector<std::uint32_t> takeDeserters() { return std::exchange(deserters_, {}); }
-    /// Who got on since the last call, to make them pay.
+    /// Who got on since the last call, to make them pay (unless alreadyPaid).
     std::vector<Boarding> takeBoardings() { return std::exchange(boardings_, {}); }
-    /// Vehicles that broke down since the last call. Each stays still until repair() says how long.
+    /// Vehicles that broke down since the last call. repair() says how long each stays still.
     std::vector<Breakdown> takeBreakdowns() { return std::exchange(breakdowns_, {}); }
-    void repair(const Breakdown& breakdown, float seconds, Traffic& traffic);
+    void repair(const Breakdown& breakdown, float seconds);
+    // What the game's scripts set.
+    void setTicket(std::uint32_t line, float cents);
+    void setStopAttractiveness(std::uint32_t stop, float value);
+    void setStopName(std::uint32_t stop, std::string name);
+    void setCondition(std::uint32_t line, std::size_t vehicle, float condition, std::optional<double> metres = std::nullopt, std::optional<std::size_t> carried = std::nullopt);
+    float ticket(const Line& line) const;
+    /// 0 to 3, as the game's faces: someone waits long, very long, two left (FUN_101110c0).
+    int mood(std::uint32_t stop) const;
+    /// Stops of the line from which one walks to a line in service of those kinds.
+    std::size_t connectedStops(const Line& line, unsigned kinds) const;
     /// Money a passenger paid, kept by the vehicle.
     void credit(const Boarding& boarding, std::int64_t cents);
     /// Vehicles at the end of a month: wear, and their takings start again.
@@ -240,7 +299,7 @@ private:
     Random random_;
     std::array<float, 5> tickets_{380, 420, 520, 650, 1250};
     std::array<int, 5> stopCare_{50, 50, 50, 50, 50};
-    std::uint32_t nextLine_ = 1;
+    std::uint32_t nextLine_ = 1, nextVehicle_ = 1;
 };
 
 } // namespace ocim

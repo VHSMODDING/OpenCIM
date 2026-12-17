@@ -302,8 +302,10 @@ void UiEngine::install() {
         return e;
     });
     for (const char* kind : {"new_textControl", "new_gaugeControl", "new_pointerControl", "new_tracerControl", "new_pinControl",
-                             "new_graphControl", "new_mapControl", "new_mapViewport", "new_mapItem", "new_mapRoute", "new_tracerOrganizer"})
+                             "new_mapControl", "new_mapViewport", "new_mapItem", "new_mapRoute", "new_tracerOrganizer"})
         control(kind, [this, kind] { return std::make_shared<Control>(*this, std::string(kind).substr(4)); });
+
+    control("new_graphControl", [this] { return std::make_shared<GraphControl>(*this); });
 
     // Sounds and clocks.
     installSounds(*this);

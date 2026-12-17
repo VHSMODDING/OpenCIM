@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <numeric>
 
 namespace ocim::ui {
 
@@ -37,11 +38,22 @@ Value Grid::get(Interpreter& in, const std::string& name) {
     if (name == "length") return Value(static_cast<std::int64_t>(length_));
     if (name == "citizens") return object(citizens_);
     if (name == "lines") return object(lines_);
+    if (name == "timeSpeed") return Value(timeSpeed_);
+    if (name == "disableEvents") return Value(disableEvents_);
     return Stub::get(in, name);
 }
 
 void Grid::set(Interpreter& in, const std::string& name, const Value& value) {
     if (name == "width" || name == "length" || name == "citizens" || name == "lines") return; // read only
+    if (name == "timeSpeed") {
+        timeSpeed_ = std::max(0.0, value.toFloat());
+        return;
+    }
+    if (name == "disableEvents") {
+        disableEvents_ = value.truthy();
+        if (sim_) sim_->setPaying(!disableEvents_);
+        return;
+    }
     Stub::set(in, name, value);
 }
 
@@ -152,7 +164,7 @@ bool Grid::load(Interpreter& in, const std::string& path) {
     try {
         city_ = std::make_unique<City>(City::load(engine.vfs(), file));
         in.fire(shared_from_this(), "onLoadProgress", Value(), {Value(0.5)});
-        sim_ = std::make_unique<Simulation>(engine.vfs(), *city_);
+        sim_ = std::make_unique<Simulation>(engine.vfs(), *city_, Simulation::Options{1, modelMask_, false}); // presimulate.script fills the streets
     } catch (const std::exception& e) {
         log::error("grid: " + path + ": " + e.what());
         sim_.reset();
@@ -215,7 +227,12 @@ std::optional<Grid::View> Grid::view() const {
 }
 
 void Grid::advance(double seconds) {
-    if (sim_ && seconds > 0) sim_->update(static_cast<float>(seconds));
+    if (sim_ && seconds * timeSpeed_ > 0) sim_->update(static_cast<float>(seconds * timeSpeed_));
+}
+
+void Grid::setModelMask(unsigned mask) {
+    modelMask_ = mask;
+    if (sim_) sim_->setModelMask(mask);
 }
 
 GridLine::GridLine(UiEngine& engine, Grid& grid, std::uint32_t id) : Stub(engine, "transportLine"), id(id), grid_(grid) {}
@@ -262,7 +279,13 @@ GridCitizens::GridCitizens(UiEngine& engine, Grid& grid) : Stub(engine, "citizen
 
 Value GridCitizens::get(Interpreter& in, const std::string& name) {
     if (name == "count") return count(grid_.simulation() ? grid_.simulation()->citizens().count() : 0);
+    if (name == "modelMask") return Value(static_cast<std::int64_t>(grid_.modelMask()));
     return Stub::get(in, name);
+}
+
+void GridCitizens::set(Interpreter& in, const std::string& name, const Value& value) {
+    if (name == "modelMask") grid_.setModelMask(static_cast<unsigned>(value.toInt()));
+    else Stub::set(in, name, value);
 }
 
 bool GridCitizens::call(Interpreter& in, const std::string& name, const Args& a, Value& result) {
@@ -273,9 +296,37 @@ bool GridCitizens::call(Interpreter& in, const std::string& name, const Args& a,
     };
     if (name == "count") return counted(s ? s->citizens().count() : 0);
     if (name == "getHomeCount") return counted(s ? s->citizens().count() : 0);
-    if (name == "getDriveCount") return counted(s ? s->citizens().tripsByCar() : 0);
-    if (name == "getWalkCount") return counted(s ? s->citizens().tripsOnFoot() : 0);
-    if (name == "getTravelCount") return counted(s ? s->citizens().tripsByLine() : 0);
+    // The trips of a class of citizens, or of all with -1.
+    using Trips = Citizens::Trips;
+    static constexpr std::pair<const char*, std::array<std::size_t, kCitizenKinds> Trips::*> kTrips[] = {
+        {"getWalkCount", &Trips::walk},           {"getDriveCount", &Trips::drive},
+        {"getTravelCount", &Trips::travel},       {"getCanTravelCount", &Trips::canTravel},
+        {"getPriceTooHighCount", &Trips::priceTooHigh},
+    };
+    for (const auto& [method, member] : kTrips) {
+        if (name != method) continue;
+        if (!s) return counted(0);
+        const auto& trips = s->citizens().trips().*member;
+        const std::int64_t kind = a.empty() ? -1 : a[0].toInt();
+        if (kind < 0) return counted(std::accumulate(trips.begin(), trips.end(), std::size_t{0}));
+        return counted(static_cast<std::size_t>(kind) < trips.size() ? trips[static_cast<std::size_t>(kind)] : 0);
+    }
+    if (name == "resetTripCounts") {
+        if (grid_.simulation()) grid_.simulation()->resetTrips();
+        result = Value();
+        return true;
+    }
+    if (name == "getUnemployment") {
+        // Share without a job among the classes given.
+        std::size_t jobless = 0, all = 0;
+        for (const Value& v : a) {
+            if (!s) break;
+            jobless += s->citizens().joblessOf(static_cast<std::size_t>(v.toInt()));
+            all += s->citizens().countOf(static_cast<std::size_t>(v.toInt()));
+        }
+        result = Value(all ? static_cast<double>(jobless) / static_cast<double>(all) : 0.0);
+        return true;
+    }
     return Stub::call(in, name, a, result);
 }
 
@@ -369,6 +420,14 @@ void installGrid(UiEngine& engine) {
         g->visible = true;
         g->attach(std::dynamic_pointer_cast<Module>(arg(a, 0).object()));
         engine.setGrid(g);
+        // The scene runs what it holds, unless the scripts stopped it (menus, pause).
+        engine.every(g, [grid = std::weak_ptr<Grid>(g)](double seconds) {
+            const auto self = grid.lock();
+            if (!self) return;
+            for (std::shared_ptr<Module> m = self; m; m = m->parent())
+                if (!m->enabled) return;
+            self->advance(seconds);
+        });
         return Value(std::static_pointer_cast<script::Object>(g));
     });
 }

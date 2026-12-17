@@ -474,6 +474,36 @@ Réalisé :
 - `getEffectTimer` : l'horloge des effets, dont se servent les succès. C'était la seule erreur au lancement d'une partie.
 - README et COMPATIBILITY remis à jour : métro, bateaux, hélicoptères et interpréteur y étaient encore donnés comme absents.
 
+### 2026-12-17 - Version 0.6 : le temps de la partie, les compteurs et les graphiques
+
+En jouant une partie dans l'interface d'origine, la date avançait mais la ville restait figée dans les essais, les voitures de 1980 étaient des modèles des années 30 et trois scripts s'arrêtaient sur une erreur.
+
+Lu dans le moteur et les scripts :
+
+- Vitesse de la partie : `minimap.script` donne 0, 1, 4 ou 10 à `$grid.timeSpeed` ; la ville vit quand la scène est active (`$scene.enabled`). `presimulate.script` la fait vivre 125 s au chargement (`$scene.tick(1.0)`), sans événements (`$grid.disableEvents`).
+- Années des modèles : `$grid.citizens.modelMask`, donné par `game.script` selon la date de la partie. Le modèle est tiré selon son poids (`FUN_100ce250`), et retiré au sort une fois sur 32 au départ d'un trajet (`FUN_100d18f0`).
+- Compteurs de trajets (`FUN_100d18f0`) : par classe, au moment du choix. Un citadin "pouvait prendre une ligne" dès qu'un trajet existe, quel que soit son coût ; le prix est "trop élevé" si le trajet aurait été choisi sans les billets (un billet par sorte de ligne).
+- Chômage : part des citadins sans emploi parmi les classes demandées.
+- Graphiques (`FUN_100ab730`, `FUN_100ac4d0`, `FUN_100adb50`) : tampon circulaire, valeurs sur 80 % de la hauteur, échelle qui suit les valeurs, quadrillage à pas en puissance du nombre de lignes, zéro et limites à gauche.
+- Constantes qui manquaient, lues là où chaque nom est enregistré : `GRID_VISIT_HOME` 1, `GRID_ITEM_SLOPE_1p2` 128, `1p4` 64, `1p8` 32, `1p16` 16, `TRANSPORTLINE_MASK_BUS` 1, `TRAM` 2, `BOAT` 8, `HELICOPTER` 16.
+
+Réalisé :
+
+- La ville suit la vitesse choisie, la pause et les menus. Voitures et passants de l'année de la partie.
+- Panneau des graphiques complet, compteurs et chômage donnés aux scripts.
+
+Contrôles :
+
+- Tous les tests réussis, dont un nouveau sur les graphiques ; le billet d'un trajet est vérifié (18 s).
+- Partie à Amsterdam en 1980 : panneaux de la compagnie, des véhicules, des lignes, des graphiques, de la liste et des paramètres ouverts sans erreur de script ; courbe de l'économie et voitures de 1980 vues à l'écran.
+
+Ce qui manque ou reste supposé :
+
+- Chômage calculé 37 % en début de partie : cela semble trop, et `joblessRate` n'est pas encore pris en compte. À comparer avec les sauvegardes.
+- Les passants gardent les modèles du début de la partie quand les années passent.
+- Place de la dernière valeur d'un graphique (à droite) : supposée. `automaticUpdate` n'est pas fait, aucun script du jeu ne s'en sert.
+- L'argent des scripts (`player.script`) n'est pas encore relié aux passagers et aux véhicules d'OpenCiM.
+
 ### Où en est le projet
 
 | Version | État |
@@ -483,9 +513,9 @@ Réalisé :
 | 0.2 | Terminée |
 | 0.3 | Terminée sur macOS |
 | 0.5 | Terminée : argent, prêts, pannes, dépôt, correspondances, choix du mode, trams, rails, métro, bateaux, hélicoptères |
-| 0.6 | Commencée : interpréteur, menus, chargement, une partie s'ouvre sur la ville ; restent les panneaux et les outils |
+| 0.6 | Commencée : interpréteur, menus, chargement, une partie tourne sur la ville, graphiques ; restent véhicules, lignes et outils |
 | 0.8, 1.0 | Pas commencées |
 
 ### Prochaine étape
 
-Version 0.6 : faire marcher chaque panneau de la partie (graphiques, compagnie, véhicules, requête), puis les outils de construction et les arrêts.
+Version 0.6 : relier les véhicules et les lignes aux scripts (achat, création de lignes, arrêts, argent), puis les outils de construction.

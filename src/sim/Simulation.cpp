@@ -49,7 +49,8 @@ constexpr float kPresimulated = 125; // seconds, as the game does on loading
 
 } // namespace
 
-Simulation::Simulation(const Vfs& vfs, const City& city, std::uint64_t seed) : city_(city), palettes_(vfs), vfs_(vfs), texts_(Texts::load(vfs)) {
+Simulation::Simulation(const Vfs& vfs, const City& city, const Options& options) : city_(city), palettes_(vfs), vfs_(vfs), texts_(Texts::load(vfs)) {
+    const std::uint64_t seed = options.seed;
     const GridMap& map = city.map;
     blocksX_ = (map.width + kBlock - 1) / kBlock;
     blocksZ_ = (map.depth + kBlock - 1) / kBlock;
@@ -93,7 +94,7 @@ Simulation::Simulation(const Vfs& vfs, const City& city, std::uint64_t seed) : c
         addMetroKind(city.catalog.find(name));
     rules_ = CitizenRules::load(vfs);
     const int era = std::clamp(eraOfYear(city.location.year), 1, 4);
-    const unsigned eraBit = 1u << (era - 1);
+    const unsigned mask = options.modelMask ? options.modelMask : 1u << (era - 1);
 
     // Models are shared between the kinds of citizens that use them.
     std::vector<Traffic::Model> cars;
@@ -101,10 +102,10 @@ Simulation::Simulation(const Vfs& vfs, const City& city, std::uint64_t seed) : c
     std::map<std::vector<std::string>, int> known; // -1: cannot be loaded
     std::map<std::string, std::uint16_t> kindOf;
     for (const CitizenRules::Car& c : rules_.cars) {
-        if (!(c.eras & eraBit) || c.weight <= 0) continue;
+        if (c.weight <= 0) continue; // all the years: the mask may change
         const Visit duty = visitKind(c.visit); // None: GRID_VISIT_GENERIC, their own car
         if (c.models.empty()) {
-            choices.push_back({-1, c.weight, duty, c.citizen});
+            choices.push_back({-1, c.weight, duty, c.citizen, c.eras});
             continue;
         }
         const auto [it, added] = known.try_emplace(c.models, -1);
@@ -128,7 +129,7 @@ Simulation::Simulation(const Vfs& vfs, const City& city, std::uint64_t seed) : c
             }
         }
         if (it->second < 0) continue;
-        choices.push_back({it->second, c.weight, duty, c.citizen});
+        choices.push_back({it->second, c.weight, duty, c.citizen, c.eras});
     }
     traffic_ = std::make_unique<Traffic>(*network_, std::move(cars), seed);
 
@@ -148,13 +149,13 @@ Simulation::Simulation(const Vfs& vfs, const City& city, std::uint64_t seed) : c
         const ObjectDef* def = kinds_[traffic_->models()[model].units[0].kind].def;
         return def->colorMap.empty() ? Vec3{1, 1, 1} : palettes_.pick(def->colorMap, id, 77);
     };
-    citizens_ = std::make_unique<Citizens>(city, rules_, *network_, parkingSpots(vfs, city), std::move(choices), population, tint, seed + 2);
+    citizens_ = std::make_unique<Citizens>(city, rules_, *network_, parkingSpots(vfs, city), std::move(choices), population, tint, seed + 2, mask);
     suggestedDrivers_ = static_cast<std::size_t>(static_cast<float>(citizens_->owners()) * CitizenRules::carMultiplier(population));
 
     std::vector<Pedestrians::Model> people;
     std::map<std::string, unsigned> names; // model, kinds of citizens
     for (const CitizenRules::Character& c : rules_.characters)
-        if (c.eras & eraBit && city.catalog.find(c.model)) names[c.model] |= 1u << c.citizen;
+        if (c.eras & mask && city.catalog.find(c.model)) names[c.model] |= 1u << c.citizen;
     for (const auto& [name, users] : names) {
         const ObjectDef* def = city.catalog.find(name);
         try {
@@ -188,9 +189,11 @@ Simulation::Simulation(const Vfs& vfs, const City& city, std::uint64_t seed) : c
     if (walkable > 0) pedestrians_->setStrollers(citizens_->count() / 50);
     setDrivers(suggestedDrivers_);
     // The game's presimulate.script turns events off meanwhile: nobody pays.
-    paying_ = false;
-    for (float t = 0; t < kPresimulated; t += kCoarseStep) step(kCoarseStep);
-    paying_ = true;
+    if (options.presimulate) {
+        paying_ = false;
+        for (float t = 0; t < kPresimulated; t += kCoarseStep) step(kCoarseStep);
+        paying_ = true;
+    }
     collectAgents();
     log::info("simulation: " + std::to_string(network_->lanes().size()) + " lanes, " + std::to_string(static_cast<int>(network_->connectedShare() * 1000) / 10.0).substr(0, 4) +
               "% connected, " + std::to_string(citizens_->count()) + " citizens, " + std::to_string(citizens_->drivers()) + " drivers, " +

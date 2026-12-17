@@ -106,6 +106,32 @@ void UiRenderer::quad(GLuint texture, bool repeat, float x0, float y0, float x1,
     batch_.push_back({x0, y1, u0, v1, c});
 }
 
+void UiRenderer::line(float x0, float y0, float x1, float y1, std::uint32_t argb, float opacity) {
+    // One point wide: the middle of the pixels it crosses.
+    const std::uint32_t c = rgba(argb, opacity);
+    const float length = std::hypot(x1 - x0, y1 - y0);
+    if ((c >> 24) == 0 || length < 0.001f) return;
+    const GLuint white = textures_.white().id;
+    if (white != batchTexture_ || batchRepeat_) {
+        flush();
+        batchTexture_ = white;
+        batchRepeat_ = false;
+    }
+    const float nx = -(y1 - y0) / length * 0.5f, ny = (x1 - x0) / length * 0.5f;
+    const Vertex a{x0 + nx, y0 + ny, 0, 0, c}, b{x1 + nx, y1 + ny, 0, 0, c}, d{x1 - nx, y1 - ny, 0, 0, c}, e{x0 - nx, y0 - ny, 0, 0, c};
+    for (const Vertex& v : {a, b, d, a, d, e}) batch_.push_back(v);
+}
+
+void UiRenderer::text(const ui::TextStyle& style, const std::string& text, float x, float y, float opacity) {
+    if (!style.font) return;
+    for (const ui::PlacedGlyph& g : ui::layoutText(style, text, 0, 0, ui::AlignLeft).glyphs) {
+        const auto page = static_cast<std::size_t>(g.page);
+        if (page >= style.font->pages.size()) continue;
+        const float gx = std::round(x + g.x), gy = std::round(y + g.y);
+        quad(textures_.get(style.font->pages[page]).id, false, gx, gy, gx + g.w, gy + g.h, g.u0, g.v0, g.u1, g.v1, style.color, opacity);
+    }
+}
+
 void UiRenderer::draw(ui::UiEngine& engine, int width, int height, int pixelsW, int pixelsH, bool clear) {
     width_ = std::max(width, 1);
     height_ = std::max(height, 1);
@@ -166,6 +192,14 @@ void UiRenderer::control(ui::UiEngine& engine, const std::shared_ptr<ui::Control
         if (c->borderSides & 2) quad(white, false, x0, y1 - b, x1, y1, 0, 0, 1, 1, c->borderColor, opacity);
         if (c->borderSides & 4) quad(white, false, x0, y0, x0 + b, y1, 0, 0, 1, 1, c->borderColor, opacity);
         if (c->borderSides & 8) quad(white, false, x1 - b, y0, x1, y1, 0, 0, 1, 1, c->borderColor, opacity);
+    }
+    if (const auto g = std::dynamic_pointer_cast<ui::GraphControl>(c)) {
+        const auto drawing = g->drawing();
+        for (const auto& l : drawing.lines) line(x0 + l.x0, y0 + l.y0, x0 + l.x1, y0 + l.y1, l.color, opacity);
+        for (const auto& l : drawing.labels) {
+            const float w = c->style.font && l.right ? ui::layoutText(c->style, l.text, 0, 0, ui::AlignLeft).width : 0;
+            text(c->style, l.text, x0 + l.x - w, y0 + l.y - c->style.height * 0.5f, opacity);
+        }
     }
     if (c->style.font && !c->text.empty()) {
         const ui::TextLayout l = c->layout(engine.interpreter());

@@ -71,7 +71,8 @@ add_library(opencim_engine STATIC
   src/ui/Constants.cpp
   src/ui/Controls.cpp
   src/ui/Font.cpp
-  src/ui/Grid.cpp
+  src/ui/Graph.cpp
+    src/ui/Grid.cpp
   src/ui/Scene.cpp
   src/ui/Sound.cpp
   src/ui/Text.cpp

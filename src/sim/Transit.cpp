@@ -335,6 +335,13 @@ std::optional<Transit::Choice> Transit::plan(Vec3 from, Vec3 to, const Rider& ri
             Choice choice;
             for (std::size_t j = 0; j <= k; ++j) choice.journey.add(legs[j]);
             choice.cost = cost;
+            for (std::size_t j = 0, kinds = 0, x = t; j <= k; ++j) {
+                const Ride& r = rides[k - j][x];
+                const std::size_t kind = std::size_t{1} << std::clamp(open[r.line]->transport, 0, 4);
+                if (!(kinds & kind)) choice.fare += ticket[r.line];
+                kinds |= kind;
+                if (j < k) x = walkedFrom[k - j][index(r.from)];
+            }
             best = choice;
         }
         if (k + 1 == kMaxLegs) break;

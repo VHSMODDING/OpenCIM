@@ -737,7 +737,6 @@ int App::run() {
             int w = 0, h = 0, pw = 0, ph = 0;
             SDL_GetWindowSize(window_, &w, &h);
             SDL_GetWindowSizeInPixels(window_, &pw, &ph);
-            if (const auto grid = ui_->grid()) grid->advance(elapsed); // assumed: the city runs at its own pace
             const bool scene = drawUiScene(pw, ph, static_cast<float>(now % 1'000'000'000'000ull) * 1e-9f);
             uiRenderer_->draw(*ui_, w, h, pw, ph, !scene);
             SDL_GL_SwapWindow(window_);

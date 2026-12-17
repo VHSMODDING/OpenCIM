@@ -45,6 +45,13 @@ public:
     }
 };
 
+/// `new_scene()`: holds the grid and the parts of the 3D view.
+class Scene : public Stub {
+public:
+    explicit Scene(UiEngine& engine) : Stub(engine, "scene") { visible = true; }
+    bool call(script::Interpreter& in, const std::string& name, const std::vector<Value>& args, Value& result) override;
+};
+
 Vec3 vectorOf(const Value& v);
 Value makeVector(Vec3 v);
 

@@ -1,0 +1,45 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Controls of the game's interface, without the game's files.
+#include "ui/UiEngine.h"
+
+#include <doctest/doctest.h>
+
+using namespace ocim;
+using namespace ocim::ui;
+
+TEST_CASE("a graph keeps its newest values and scales to them") {
+    const Vfs vfs;
+    UiEngine engine(vfs, std::filesystem::temp_directory_path() / "opencim-test-ui");
+    script::Interpreter& in = engine.interpreter();
+    const auto graph = std::make_shared<GraphControl>(engine);
+    GraphControl& g = *graph;
+    g.setRect(0, 0, 100, 100);
+    Value r;
+    const auto add = [&](double v) {
+        g.call(in, "setArg", {Value(std::int64_t{0}), Value(v)}, r);
+        g.call(in, "update", {}, r);
+    };
+    g.set(in, "segmentCount", Value(std::int64_t{5}));
+    g.set(in, "viewOffset", Value(std::int64_t{9})); // two points stay in view
+    CHECK(g.get(in, "viewOffset").toInt() == 3);
+    g.set(in, "viewOffset", Value(std::int64_t{0}));
+    g.set(in, "textFormat", Value("%i0"));
+    for (const double v : {1.0, 2.0, 3.0, 4.0, 5.0, 10.0}) add(v);
+    CHECK(g.get(in, "maxValue").toFloat() == doctest::Approx(10));
+
+    const auto d = g.drawing();
+    REQUIRE(d.lines.size() == 4); // five points, no grid
+    // 80 % of the height above the last tenth: 0 at 90, 10 at 10.
+    CHECK(d.lines.front().x0 == doctest::Approx(0));
+    CHECK(d.lines.front().y0 == doctest::Approx(74)); // the 1 has left
+    CHECK(d.lines.back().x1 == doctest::Approx(100));
+    CHECK(d.lines.back().y1 == doctest::Approx(10));
+    REQUIRE(d.labels.size() == 3); // zero, the maximum, the newest value
+    CHECK(d.labels[0].text == "0");
+    CHECK(d.labels[1].text == "10");
+    CHECK(d.labels[2].right);
+
+    g.call(in, "reset", {}, r);
+    CHECK(g.drawing().lines.empty());
+    CHECK(g.get(in, "maxValue").toFloat() == doctest::Approx(0));
+}

@@ -3,6 +3,7 @@
 #include "script/Value.h"
 #include "ui/Text.h"
 
+#include <array>
 #include <cstdint>
 #include <memory>
 #include <optional>
@@ -168,6 +169,34 @@ public:
     double blinkSpeed = 0.5;
     bool rejectInput = false;
     std::string hideChar;
+};
+
+/// new_graphControl: curves over time. Each update() adds one point to every
+/// curve whose argument is set (setArg(curve, value)), the oldest leaves.
+class GraphControl : public Control {
+public:
+    explicit GraphControl(UiEngine& engine) : Control(engine, "graphControl") {}
+    Value get(script::Interpreter& in, const std::string& name) override;
+    void set(script::Interpreter& in, const std::string& name, const Value& value) override;
+    bool call(script::Interpreter& in, const std::string& name, const std::vector<Value>& args, Value& result) override;
+
+    /// What to draw, from the control's corner.
+    struct Line { float x0, y0, x1, y1; std::uint32_t color; };
+    struct Label { float x, y; bool right; std::string text; }; ///< y: its middle; right: x is its right end
+    struct Drawing { std::vector<Line> lines; std::vector<Label> labels; };
+    Drawing drawing() const;
+
+private:
+    static constexpr std::size_t kCurves = 10;
+    struct Curve {
+        std::vector<float> values; ///< a ring of segments_ values, empty: not used
+        std::uint32_t color = 0xFFFFFFFF;
+    };
+    std::array<Curve, kCurves> curves_;
+    std::int64_t segments_ = 256, offset_ = 0, vertical_ = 0, horizontal_ = 0;
+    std::size_t head_ = 0; ///< the newest value
+    float min_ = 0, max_ = 0;
+    std::string format_;
 };
 
 /// Video settings and the factory of textures and viewports.

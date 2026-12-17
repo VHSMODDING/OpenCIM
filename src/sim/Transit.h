@@ -189,6 +189,7 @@ public:
     struct Choice {
         Journey journey;
         float cost = 0;
+        float fare = 0; ///< part of the cost due to tickets, one per kind of line (FUN_100d18f0)
     };
     std::optional<Choice> plan(Vec3 from, Vec3 to, const Rider& rider, float limit) const;
     /// The cheapest journey if it costs less than walking.

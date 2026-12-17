@@ -25,8 +25,12 @@ public:
     /// The loaded city, or null before loadFromFile.
     City* city() const { return city_.get(); }
     Simulation* simulation() const { return sim_.get(); }
-    /// The game's own time: simulates while the scene runs.
+    /// Simulates `seconds` of the scene, times the speed of the game
+    /// (`timeSpeed`: 0, 1, 4 or 10).
     void advance(double seconds);
+    /// The eras of cars and people, kept until the map is loaded.
+    void setModelMask(unsigned mask);
+    unsigned modelMask() const { return modelMask_; }
 
     /// Where the main view of the game looks from, in OpenCiM's coordinates
     /// (metres from the map's corner): what MAIN.$camera says, the view
@@ -54,6 +58,9 @@ private:
     std::shared_ptr<Stub> citizens_, lines_;
     std::map<std::string, ObjectType> types_;
     int width_ = 0, length_ = 0;
+    double timeSpeed_ = 1;
+    bool disableEvents_ = false;
+    unsigned modelMask_ = 0;
 };
 
 /// One line of the grid (`$grid.lines.children()`).
@@ -74,6 +81,7 @@ class GridCitizens : public Stub {
 public:
     GridCitizens(UiEngine& engine, Grid& grid);
     Value get(script::Interpreter& in, const std::string& name) override;
+    void set(script::Interpreter& in, const std::string& name, const Value& value) override;
     bool call(script::Interpreter& in, const std::string& name, const std::vector<Value>& args, Value& result) override;
 
 private:

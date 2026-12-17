@@ -11,6 +11,7 @@ constexpr float kReach = 75;      // metres from a building to its street
 constexpr float kParkReach = 45;  // metres from the destination to a parking spot
 constexpr float kSlowRoad = 25;   // m/s; nobody stops on faster roads
 constexpr float kRetry = 5;       // seconds before another attempt to leave
+constexpr float kAnyCost = 1e9f;
 constexpr int kMaxTries = 4;
 
 // Measured on the saved scenarios: a place is chosen in proportion to its
@@ -49,8 +50,8 @@ std::uint32_t Citizens::Pool::pick(Random& random) const {
 }
 
 Citizens::Citizens(const City& city, const CitizenRules& rules, const RoadNetwork& network, std::vector<ParkingSpot> parking, std::vector<Choice> choices,
-                   std::size_t count, Tint tint, std::uint64_t seed)
-    : rules_(rules), tint_(std::move(tint)), parking_(std::move(parking)), choices_(std::move(choices)), random_(seed) {
+                   std::size_t count, Tint tint, std::uint64_t seed, unsigned modelMask)
+    : rules_(rules), tint_(std::move(tint)), parking_(std::move(parking)), choices_(std::move(choices)), modelMask_(modelMask), random_(seed) {
     std::vector<std::pair<std::uint32_t, std::uint8_t>> homes; // building, kind
     std::array<Pool, kCitizenKinds> works;
     // Lanes where a car can stop: ordinary road, which leads on.
@@ -110,14 +111,7 @@ Citizens::Citizens(const City& city, const CitizenRules& rules, const RoadNetwor
             const Building& b = buildings_[c.work];
             if (random_.unit() * b.works[c.kind] < b.duties[c.kind].jobs) c.duty = b.duties[c.kind].visit;
         }
-        float weights = 0;
-        for (const Choice& o : choices_) weights += o.duty == Visit::None && o.citizen == c.kind ? o.weight : 0;
-        float pick = random_.unit() * weights;
-        for (const Choice& o : choices_) {
-            if (o.duty != Visit::None || o.citizen != c.kind || (pick -= o.weight) >= 0) continue;
-            c.car = c.vehicle = static_cast<std::int16_t>(o.model);
-            break;
-        }
+        c.car = c.vehicle = drawVehicle(c, Visit::None);
         c.eagerness = random_.unit();
         owners_ += c.car >= 0;
 
@@ -132,6 +126,21 @@ Citizens::Citizens(const City& city, const CitizenRules& rules, const RoadNetwor
         c.timer = random_.unit() * std::sqrt(lo + random_.unit() * (hi - lo));
     }
     drivers_ = owners_;
+}
+
+std::int16_t Citizens::drawVehicle(const Citizen& c, Visit duty) {
+    // FUN_100ce250: by weight, among the models of the years in use.
+    const auto fits = [&](const Choice& o) { return o.duty == duty && o.citizen == c.kind && (o.eras & modelMask_); };
+    float weights = 0;
+    for (const Choice& o : choices_) weights += fits(o) ? o.weight : 0;
+    float pick = random_.unit() * weights;
+    int model = -1;
+    for (const Choice& o : choices_)
+        if (fits(o)) {
+            model = o.model;
+            if ((pick -= o.weight) < 0) break;
+        }
+    return static_cast<std::int16_t>(model);
 }
 
 void Citizens::setDrivers(std::size_t count) {
@@ -241,6 +250,14 @@ bool Citizens::ride(std::uint32_t id, const Transit::Journey& chosen, Pedestrian
     return true;
 }
 
+std::size_t Citizens::countOf(std::size_t kind) const {
+    return static_cast<std::size_t>(std::count_if(citizens_.begin(), citizens_.end(), [&](const Citizen& c) { return c.kind == kind; }));
+}
+
+std::size_t Citizens::joblessOf(std::size_t kind) const {
+    return static_cast<std::size_t>(std::count_if(citizens_.begin(), citizens_.end(), [&](const Citizen& c) { return c.kind == kind && c.work == kNone; }));
+}
+
 void Citizens::leave(std::uint32_t id, Traffic& traffic, Pedestrians& pedestrians, Transit& transit) {
     Citizen& c = citizens_[id];
     if (c.planned == 0) makePlan(c);
@@ -263,18 +280,19 @@ void Citizens::leave(std::uint32_t id, Traffic& traffic, Pedestrians& pedestrian
     if (stop == Stop::Duty || (c.planned > 1 && c.plan[c.planned - 1u] == Stop::Work && c.vehicle != c.car)) {
         // Out with a vehicle of the employer, and back with the same.
         if (stop == Stop::Duty) {
-            float weights = 0;
-            for (const Choice& o : choices_) weights += o.duty == c.duty && o.citizen == c.kind ? o.weight : 0;
-            float pick = random_.unit() * weights;
             unpark(c);
-            for (const Choice& o : choices_)
-                if (o.duty == c.duty && o.citizen == c.kind) {
-                    c.vehicle = static_cast<std::int16_t>(o.model);
-                    if ((pick -= o.weight) < 0) break;
-                }
+            c.vehicle = drawVehicle(c, c.duty);
         }
         able = c.vehicle >= 0;
     } else {
+        // FUN_100d18f0: once in 32 trips the car is drawn again, so the models
+        // follow the years.
+        if (random_.below(32) == 0) {
+            unpark(c);
+            owners_ -= c.car >= 0;
+            c.car = c.vehicle = drawVehicle(c, Visit::None);
+            owners_ += c.car >= 0;
+        }
         if (c.vehicle != c.car) {
             unpark(c);
             c.vehicle = c.car;
@@ -288,17 +306,35 @@ void Citizens::leave(std::uint32_t id, Traffic& traffic, Pedestrians& pedestrian
         // a tenth of it again times the weight of prices, and the walks to
         // and from the road.
         std::optional<float> car;
+        float carFare = 0;
         std::vector<std::uint32_t> route;
         if (c.car >= 0 && c.eagerness < share_ && walk >= kCarFrom && from.segment != kNone && to.segment != kNone && from.segment != to.segment) {
             route = traffic.way(from.segment, to.segment);
-            if (!route.empty())
-                car = traffic.seconds(static_cast<std::uint16_t>(c.vehicle), route) * (1 + 0.1f * rider.significance) + (from.kerb + to.kerb) / speed;
+            if (!route.empty()) {
+                const float drive = traffic.seconds(static_cast<std::uint16_t>(c.vehicle), route);
+                carFare = drive * 0.1f * rider.significance;
+                car = drive + carFare + (from.kerb + to.kerb) / speed;
+            }
         }
-        if (const auto line = transit.plan(from.position, to.position, rider, car ? std::min(walk, *car) : walk)) {
+        // The best journey whatever it costs: the engine counts those who could
+        // have taken a line, and those only its price kept away.
+        const auto line = transit.plan(from.position, to.position, rider, kAnyCost);
+        const auto keptAway = [&](float other) {
+            if (!line) return;
+            ++trips_.canTravel[c.kind];
+            if (line->cost - line->fare < other) ++trips_.priceTooHigh[c.kind];
+        };
+        if (line && line->cost < (car ? std::min(walk, *car) : walk)) {
+            ++trips_.travel[c.kind];
+            ++trips_.canTravel[c.kind];
             left = ride(id, line->journey, pedestrians, transit);
         } else if (car && *car < walk) {
             const auto model = static_cast<std::uint16_t>(c.vehicle);
             left = traffic.depart(id, model, std::move(route), tint_(model, id));
+            if (left || c.tries + 1 >= kMaxTries) { // once per trip, not per try
+                ++trips_.drive[c.kind];
+                keptAway(*car - carFare);
+            }
             if (!left && ++c.tries < kMaxTries) {
                 c.timer = kRetry;
                 return;
@@ -310,6 +346,8 @@ void Citizens::leave(std::uint32_t id, Traffic& traffic, Pedestrians& pedestrian
         } else {
             // On foot. Further than 250 m the engine does not show the walk:
             // the citizen is there at once.
+            ++trips_.walk[c.kind];
+            keptAway(walk);
             if (close) left = pedestrians.depart(id, c.kind, from.position, to.position);
             if (left) {
                 c.state = State::Walking;

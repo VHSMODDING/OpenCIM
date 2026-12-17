@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "ui/Scene.h"
 
+#include "ui/Grid.h"
+
 #include "script/Interpreter.h"
 #include "ui/UiEngine.h"
 
@@ -117,6 +119,15 @@ bool Stub::call(Interpreter& in, const std::string& name, const Args& a, Value& 
     return true;
 }
 
+bool Scene::call(Interpreter& in, const std::string& name, const Args& a, Value& result) {
+    if (name != "tick") return Stub::call(in, name, a, result);
+    // Lets what it holds live that many seconds at once (presimulate.script).
+    for (const auto& child : children)
+        if (const auto grid = std::dynamic_pointer_cast<Grid>(child)) grid->advance(arg(a, 0).toFloat());
+    result = Value();
+    return true;
+}
+
 void installScene(UiEngine& engine) {
     Interpreter& in = engine.interpreter();
     in.define("vector", [](Interpreter&, const Args& a) {
@@ -153,7 +164,12 @@ void installScene(UiEngine& engine) {
     in.constant("QUAT_IDENT", Value(std::static_pointer_cast<script::Object>(std::make_shared<Quat>())));
 
     // Scene parts: kept as stubs until the 3D side reads them.
-    for (const char* kind : {"new_scene", "new_sky", "new_sun", "new_light", "new_object", "new_moveableObject", "new_fixedCamera",
+    in.define("new_scene", [&engine](Interpreter&, const Args& a) {
+        auto s = std::make_shared<Scene>(engine);
+        s->attach(std::dynamic_pointer_cast<Module>(arg(a, 0).object()));
+        return Value(std::static_pointer_cast<script::Object>(s));
+    });
+    for (const char* kind : {"new_sky", "new_sun", "new_light", "new_object", "new_moveableObject", "new_fixedCamera",
                              "new_floatingCamera", "new_flyingCamera", "new_particleEngine", "new_particleEmitter",
                              "new_emittingParticleEmitter", "new_mover", "new_module", "new_boatContrain",
                              "new_achievements"}) {

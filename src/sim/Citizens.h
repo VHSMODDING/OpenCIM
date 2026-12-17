@@ -35,6 +35,7 @@ public:
         float weight = 1;
         Visit duty = Visit::None; ///< set for lorries, deliveries and emergencies
         int citizen = 0;
+        unsigned eras = ~0u; ///< bits of the model mask it is for
     };
     /// Riding: waiting at a stop, or aboard.
     enum class State : std::uint8_t { Idle, Walking, Driving, ToStop, Riding, FromStop };
@@ -47,7 +48,11 @@ public:
     static constexpr float kCarFrom = 100;
 
     Citizens(const City& city, const CitizenRules& rules, const RoadNetwork& network, std::vector<ParkingSpot> parking, std::vector<Choice> choices,
-             std::size_t count, Tint tint, std::uint64_t seed);
+             std::size_t count, Tint tint, std::uint64_t seed, unsigned modelMask = ~0u);
+
+    /// The eras whose cars are in use (`modelMask` of the scripts). Who owns
+    /// another car changes it little by little.
+    void setModelMask(unsigned mask) { modelMask_ = mask; }
 
     /// Number of car owners that use their car.
     void setDrivers(std::size_t count);
@@ -63,6 +68,17 @@ public:
     std::size_t tripsOnFoot() const { return walked_; }
     std::size_t tripsByCar() const { return driven_; }
     std::size_t tripsByLine() const { return ridden_; }
+    /// What the citizens of each kind chose since resetTrips(), counted when
+    /// they set out, as FUN_100d18f0 does: on foot, by car, by line; those a
+    /// line could have taken, and those only its tickets kept away.
+    struct Trips {
+        std::array<std::size_t, kCitizenKinds> walk{}, drive{}, travel{}, canTravel{}, priceTooHigh{};
+    };
+    const Trips& trips() const { return trips_; }
+    void resetTrips() { trips_ = {}; }
+    /// Citizens of a kind, and those of them without a job.
+    std::size_t countOf(std::size_t kind) const;
+    std::size_t joblessOf(std::size_t kind) const;
     /// Times that someone did not want to wait for a vehicle any longer.
     std::size_t deserted() const { return deserted_; }
     void appendParked(const Traffic& traffic, std::vector<Agent>& out) const;
@@ -100,6 +116,8 @@ private:
         std::array<Stop, kMaxPlan> plan{}; ///< next stop last
     };
 
+    /// Draws a vehicle for a duty, or an own car (None): a model, -1 for no car.
+    std::int16_t drawVehicle(const Citizen& c, Visit duty);
     /// Draws a building by its places, favouring close ones.
     std::uint32_t near(const Pool& pool, std::uint32_t from, float range);
     void makePlan(Citizen& c);
@@ -120,6 +138,8 @@ private:
     std::vector<Citizen> citizens_;
     std::size_t owners_ = 0, drivers_ = 0, parked_ = 0, walked_ = 0, driven_ = 0, ridden_ = 0, deserted_ = 0;
     std::unordered_map<std::uint32_t, Transit::Journey> journeys_; ///< of those in state ToStop
+    Trips trips_;
+    unsigned modelMask_ = ~0u;
     float share_ = 1;
     float priceMultiplier_ = 1;
     Random random_;

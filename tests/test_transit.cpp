@@ -358,6 +358,7 @@ TEST_CASE("the ticket weighs on a journey as the engine counts it") {
     REQUIRE(paid);
     // FUN_1011a200: max(1, ticketPrice - 200) times the weight of prices; a bus ticket is 380.
     CHECK(paid->cost - free->cost == doctest::Approx(18));
+    CHECK(paid->fare == doctest::Approx(18));
     // A journey is proposed only below the limit, the cost of walking or driving.
     CHECK_FALSE(w.transit.plan(from, to, Transit::Rider{1.4f, 0.1f, nullptr}, free->cost));
 }

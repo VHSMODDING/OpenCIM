@@ -36,7 +36,16 @@ public:
     };
 
     /// The city must outlive the simulation.
-    Simulation(const Vfs& vfs, const City& city, std::uint64_t seed = 1);
+    /// How the game's scripts start a city. `modelMask`: the eras of the cars
+    /// and people (bit 0 era 1 ... bit 3 era 4), 0: those of the map's year.
+    /// `presimulate`: let the city live as the game does while loading.
+    struct Options {
+        std::uint64_t seed = 1;
+        unsigned modelMask = 0;
+        bool presimulate = true;
+    };
+    Simulation(const Vfs& vfs, const City& city) : Simulation(vfs, city, Options{1, 0, true}) {}
+    Simulation(const Vfs& vfs, const City& city, const Options& options);
 
     /// Advances the world. Long intervals are cut into short steps.
     void update(float seconds);
@@ -49,6 +58,10 @@ public:
     const RoadNetwork& network() const { return *network_; }
     const Traffic& traffic() const { return *traffic_; }
     const Citizens& citizens() const { return *citizens_; }
+    void setModelMask(unsigned mask) { citizens_->setModelMask(mask); }
+    /// Off while the game fills the streets: tickets and repairs cost nothing.
+    void setPaying(bool on) { paying_ = on; }
+    void resetTrips() { citizens_->resetTrips(); }
     const Pedestrians& pedestrians() const { return *pedestrians_; }
     const Transit& transit() const { return *transit_; }
     const Company& company() const { return company_; }

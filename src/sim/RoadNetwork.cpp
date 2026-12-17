@@ -1,0 +1,593 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "sim/RoadNetwork.h"
+
+#include "core/Log.h"
+#include "core/Text.h"
+
+#include <algorithm>
+#include <cstdlib>
+#include <map>
+#include <queue>
+#include <set>
+#include <unordered_map>
+#include <utility>
+
+namespace ocim {
+namespace {
+
+Vec3 hermite(const RoadNetwork::Segment& s, float t) {
+    const float t2 = t * t, t3 = t2 * t;
+    const Vec3 chord = s.to - s.from;
+    const float l = ocim::length(chord);
+    return s.from * (2 * t3 - 3 * t2 + 1) + s.fromTangent * (l * (t3 - 2 * t2 + t)) + s.to * (3 * t2 - 2 * t3) + s.toTangent * (l * (t3 - t2));
+}
+
+Vec3 hermiteSlope(const RoadNetwork::Segment& s, float t) {
+    const float t2 = t * t;
+    const Vec3 chord = s.to - s.from;
+    const float l = ocim::length(chord);
+    return s.from * (6 * t2 - 6 * t) + s.fromTangent * (l * (3 * t2 - 4 * t + 1)) + s.to * (6 * t - 6 * t2) + s.toTangent * (l * (3 * t2 - 2 * t));
+}
+
+// All buses standing at a stop in the saved games, short or long, have their
+// front bumper here.
+constexpr float kHalt = 5; // metres past the middle of the tile
+// Standing metro trains of the saved games (Munich 4, scenarios 5 and 7) have
+// their leading unit about 40.5 m past the middle of the station, which also
+// puts a train of about 80 m in the middle of the 96 m platform.
+constexpr float kMetroHalt = 40.5f;
+
+float flatDistance(Vec3 a, Vec3 b) { return std::sqrt((a.x - b.x) * (a.x - b.x) + (a.z - b.z) * (a.z - b.z)); }
+
+RoadNetwork::Segment makeSegment(const PathNode& a, const PathNode& b) {
+    RoadNetwork::Segment s;
+    s.from = a.position;
+    s.to = b.position;
+    const Vec3 chord = normalize(b.position - a.position);
+    // Trust the node's own direction only when it agrees with the lane.
+    s.fromTangent = dot(a.forward, chord) > 0.2f ? normalize(a.forward) : chord;
+    s.toTangent = dot(b.forward, chord) > 0.2f ? normalize(b.forward) : chord;
+    Vec3 p = s.from;
+    for (int i = 1; i <= 8; ++i) {
+        const Vec3 q = hermite(s, static_cast<float>(i) / 8);
+        s.length += length(q - p);
+        p = q;
+    }
+    return s;
+}
+
+/// Do two lanes of a tile cross? Lanes with a common end do not count, nor the
+/// first metres after a common start: cars follow each other there.
+bool lanesConflict(const std::vector<PathNode>& a, const std::vector<PathNode>& b) {
+    if (flatDistance(a.back().position, b.back().position) < 0.6f) return false;
+    const auto sample = [](const std::vector<PathNode>& lane) {
+        std::vector<Vec3> out;
+        for (std::size_t i = 0; i + 1 < lane.size(); ++i) {
+            const auto s = makeSegment(lane[i], lane[i + 1]);
+            const int steps = std::max(1, static_cast<int>(s.length));
+            for (int k = 0; k < steps; ++k) out.push_back(hermite(s, static_cast<float>(k) / static_cast<float>(steps)));
+        }
+        out.push_back(lane.back().position);
+        return out;
+    };
+    const std::vector<Vec3> pa = sample(a), pb = sample(b);
+    std::vector<Vec3> splits;
+    for (const Vec3& start : {a.front().position, b.front().position}) {
+        const auto touches = [&](const std::vector<PathNode>& l) {
+            return std::any_of(l.begin(), l.end() - 1, [&](const PathNode& n) { return flatDistance(n.position, start) < 0.3f; });
+        };
+        if (touches(a) && touches(b)) splits.push_back(start);
+    }
+    for (const Vec3& p : pa)
+        for (const Vec3& q : pb)
+            if (flatDistance(p, q) < 2.0f && std::abs(p.y - q.y) < 2.5f &&
+                std::none_of(splits.begin(), splits.end(), [&](const Vec3& s) { return flatDistance(p, s) < 7 && flatDistance(q, s) < 7; }))
+                return true;
+    return false;
+}
+
+} // namespace
+
+bool isCarRoad(const ObjectDef& def) {
+    return def.type == "GRID_ITEM_SMALL_ROAD" || def.type == "GRID_ITEM_LARGE_ROAD" || def.type == "GRID_ITEM_AVENUE_ROAD" ||
+           def.type == "GRID_ITEM_EXPRESS_ROAD" || def.type == "GRID_ITEM_GROUND_RAMP" || def.type == "GRID_ITEM_ELEVATED_RAMP";
+}
+
+bool isTramTrack(const ObjectDef& def) {
+    return def.type == "GRID_ITEM_SMALL_TRAM" || def.type == "GRID_ITEM_LARGE_TRAM" || def.type == "GRID_ITEM_AVENUE_TRAM";
+}
+
+bool isMetroTrack(const ObjectDef& def) {
+    return def.type == "GRID_ITEM_SUBWAY_METRO" || def.type == "GRID_ITEM_GROUND_METRO" || def.type == "GRID_ITEM_ELEVATED_METRO" ||
+           def.type == "GRID_ITEM_METRO_STATION";
+}
+
+bool isDockPlatform(const ObjectDef& def) { return def.type == "GRID_ITEM_DOCK" && def.stop; }
+
+bool isHeliport(const ObjectDef& def) { return def.type == "GRID_ITEM_HELIPORT"; }
+
+std::vector<RoadNetwork::TileLane> RoadNetwork::tileLanes(const std::vector<PathNode>& nodes, std::string_view script) {
+    std::map<std::string, std::map<int, PathNode>> groups; // "a" -> { 0: t-a0, 1: t-a1 ... }
+    for (const PathNode& n : nodes) {
+        if (!n.name.starts_with("t-")) continue;
+        std::size_t digits = 2;
+        while (digits < n.name.size() && (n.name[digits] < '0' || n.name[digits] > '9')) ++digits;
+        if (digits == 2 || digits == n.name.size()) continue;
+        groups[n.name.substr(2, digits - 2)][std::atoi(n.name.c_str() + digits)] = n;
+    }
+    std::vector<TileLane> lanes;
+    for (const auto& [name, points] : groups) {
+        if (points.size() < 2) continue;
+        // this.setPathFlags("t-e1", GRID_PATH_LANE_CHANGE | ...);
+        const auto flags = [&script, &letter = name](int index) -> std::string_view {
+            const std::size_t at = script.find("setPathFlags(\"t-" + letter + std::to_string(index) + "\"");
+            return at == std::string_view::npos ? std::string_view() : script.substr(at, script.find(';', at) - at);
+        };
+        TileLane lane;
+        for (const auto& [number, p] : points) {
+            lane.points.push_back(p);
+            if (number == points.rbegin()->first) break;
+            const std::string_view f = flags(number);
+            const bool crossing = f.find("GRID_PATH_INTERSECTION") != std::string_view::npos;
+            if (lane.points.size() > 1 && crossing != lane.intersection) {
+                lanes.push_back(lane);
+                lane = {};
+                lane.points.push_back(p);
+            }
+            lane.intersection = crossing;
+            lane.stops.push_back(f.find("GRID_PATH_STOP") != std::string_view::npos ? 1 : f.find("GRID_PATH_ALTERNATIVE_STOP") != std::string_view::npos ? 2 : 0);
+            lane.laneChange = lane.laneChange || f.find("GRID_PATH_LANE_CHANGE") != std::string_view::npos;
+            lane.turnIn = lane.turnIn || f.find("GRID_PATH_END") != std::string_view::npos;
+            lane.turnOut = lane.turnOut || f.find("GRID_PATH_START") != std::string_view::npos;
+        }
+        lanes.push_back(std::move(lane));
+    }
+    for (std::uint32_t i = 0; i < lanes.size(); ++i)
+        for (std::uint32_t j = i + 1; j < lanes.size(); ++j)
+            if (lanes[i].intersection && lanes[j].intersection && lanesConflict(lanes[i].points, lanes[j].points)) {
+                lanes[i].conflicts.push_back(j);
+                lanes[j].conflicts.push_back(i);
+            }
+    return lanes;
+}
+
+void RoadNetwork::addTile(const std::vector<TileLane>& lanes, Vec3 position, float yaw, float speedLimit, Way way) {
+    const float c = std::cos(yaw), s = std::sin(yaw);
+    const auto turn = [&](Vec3 v) { return Vec3{v.x * c + v.z * s, v.y, v.z * c - v.x * s}; };
+    const auto base = static_cast<std::uint32_t>(lanes_.size());
+    std::uint32_t turnIn = kNone, turnOut = kNone;
+    for (const TileLane& source : lanes) {
+        Lane lane;
+        lane.laneChange = source.laneChange;
+        lane.intersection = source.intersection;
+        lane.way = way;
+        lane.firstSegment = static_cast<std::uint32_t>(segments_.size());
+        lane.firstConflict = static_cast<std::uint32_t>(conflicts_.size());
+        lane.conflictCount = static_cast<std::uint32_t>(source.conflicts.size());
+        for (const std::uint32_t other : source.conflicts) conflicts_.push_back(base + other);
+        const auto place = [&](PathNode n) {
+            n.position = turn(n.position) + position;
+            n.forward = turn(n.forward);
+            return n;
+        };
+        for (std::size_t i = 0; i + 1 < source.points.size(); ++i) {
+            Segment seg = makeSegment(place(source.points[i]), place(source.points[i + 1]));
+            if (seg.length < 0.05f) continue;
+            seg.lane = static_cast<std::uint32_t>(lanes_.size());
+            // Comfortable cornering: v^2 / r below about 2.5 m/s^2.
+            seg.speedLimit = speedLimit;
+            seg.stop = i < source.stops.size() ? source.stops[i] : 0;
+            seg.way = way;
+            fastest_ = std::max(fastest_, speedLimit);
+            segments_.push_back(seg);
+            ++lane.segmentCount;
+        }
+        if (lane.segmentCount && source.turnIn) turnIn = lane.firstSegment + lane.segmentCount - 1;
+        if (lane.segmentCount && source.turnOut) turnOut = lane.firstSegment;
+        lanes_.push_back(lane);
+    }
+    if (turnIn != kNone && turnOut != kNone) turns_[turnIn] = turnOut;
+}
+
+void RoadNetwork::addStopSites(std::size_t firstSegment, Vec3 position, float yaw, StopSite::Road road, bool diagonal) {
+    // Middle of the shelter from the middle of the tile, for a vehicle that
+    // goes towards +x (or between +x and -z on a diagonal).
+    // Trams run in the middle of an avenue: their stops stand 4.5 m from it.
+    const bool tram = firstSegment < segments_.size() && segments_[firstSegment].way == Tram;
+    const float across = road == StopSite::Road::Small ? 3.0f : road == StopSite::Road::Large ? 6.0f : tram ? 4.5f : 10.5f;
+    const Vec3 side = diagonal ? Vec3{3, 0, 3} : Vec3{0, 0, across};
+    for (std::size_t i = firstSegment; i + 1 < segments_.size(); ++i) {
+        const Segment &before = segments_[i], &after = segments_[i + 1];
+        if (before.stop != 1 || after.lane != before.lane) continue;
+        StopSite site;
+        site.segment = static_cast<std::uint32_t>(i + 1);
+        site.halt = std::min(kHalt, after.length - 0.2f);
+        site.road = road;
+        site.diagonal = diagonal;
+        site.way = after.way;
+        // The other direction uses the same model turned round.
+        const Vec3 d = after.to - before.from;
+        const float along = d.x * std::cos(yaw) - d.z * std::sin(yaw);
+        site.yaw = along > 0 ? yaw : yaw + kPi;
+        const float c = std::cos(site.yaw), s = std::sin(site.yaw);
+        site.position = position + Vec3{side.x * c + side.z * s, 0, side.z * c - side.x * s};
+        // On a slope the tile's origin is not at the height of its middle.
+        site.position.y = std::max(position.y, before.to.y + 0.2f);
+        stopSites_.push_back(site);
+    }
+}
+
+void RoadNetwork::addPlatforms(std::size_t firstSegment, Way way, float halt0) {
+    // A station has two tracks. On each, a lane flagged GRID_PATH_STOP ends in
+    // the middle of the station, and one flagged GRID_PATH_ALTERNATIVE_STOP
+    // comes the other way to the same point.
+    const std::size_t firstSite = stopSites_.size();
+    for (std::size_t i = firstSegment; i < segments_.size(); ++i) {
+        const Segment& before = segments_[i];
+        if (!before.stop) continue;
+        // The front of the train goes on, along the same lane or the one of
+        // the station that starts where the flagged segment ends.
+        const auto follows = [&](std::size_t from, std::size_t candidate) {
+            const Segment &a = segments_[from], &b = segments_[candidate];
+            return b.lane == a.lane ? candidate == from + 1 : flatDistance(a.to, b.from) < 0.3f && dot(a.toTangent, b.fromTangent) > 0.5f;
+        };
+        const auto nextOf = [&](std::size_t from) {
+            if (from + 1 < segments_.size() && segments_[from + 1].lane == segments_[from].lane) return from + 1;
+            for (std::size_t k = firstSegment; k < segments_.size(); ++k)
+                if (segments_[k].lane != segments_[from].lane && follows(from, k)) return k;
+            return segments_.size();
+        };
+        std::size_t at = nextOf(i);
+        float halt = way == Metro ? kMetroHalt : halt0;
+        if (at == segments_.size()) {
+            // A heliport has one lane, flagged GRID_PATH_STOP: the helicopter
+            // comes down at its start and stands at its end.
+            if (way != Air) continue;
+            at = i;
+            halt = before.length;
+        }
+        for (std::size_t n = nextOf(at); halt > segments_[at].length && n < segments_.size(); n = nextOf(at)) {
+            halt -= segments_[at].length;
+            at = n;
+        }
+        halt = std::min(halt, segments_[at].length - 0.2f);
+        const auto same = std::find_if(stopSites_.begin() + static_cast<std::ptrdiff_t>(firstSite), stopSites_.end(),
+                                       [&](const StopSite& s) { return flatDistance(s.position, before.to) < 1; });
+        if (same == stopSites_.end()) {
+            StopSite site;
+            site.segment = static_cast<std::uint32_t>(at);
+            site.halt = halt;
+            site.position = before.to;
+            const Vec3 d = before.to - before.from;
+            site.yaw = std::atan2(-d.z, d.x);
+            site.way = way;
+            stopSites_.push_back(site);
+        } else if (same->alternative == kNone) {
+            same->alternative = static_cast<std::uint32_t>(at);
+            same->alternativeHalt = halt;
+            if (before.stop == 1) {
+                std::swap(same->segment, same->alternative);
+                std::swap(same->halt, same->alternativeHalt);
+            }
+        }
+    }
+}
+
+void RoadNetwork::connect() {
+    constexpr float kCell = 1.0f;
+    const auto key = [](int x, int z) { return static_cast<std::uint64_t>(static_cast<std::uint32_t>(x)) << 32 | static_cast<std::uint32_t>(z); };
+    const auto cellOf = [](float v) { return static_cast<int>(std::floor(v / kCell)); };
+    std::unordered_map<std::uint64_t, std::vector<std::uint32_t>> starts;
+    for (std::uint32_t i = 0; i < segments_.size(); ++i)
+        if (!lanes_[segments_[i].lane].removed) starts[key(cellOf(segments_[i].from.x), cellOf(segments_[i].from.z))].push_back(i);
+    next_.clear();
+    for (std::uint32_t i = 0; i < segments_.size(); ++i) {
+        Segment& s = segments_[i];
+        s.firstNext = static_cast<std::uint32_t>(next_.size());
+        for (int dx = -1; dx <= 1; ++dx)
+            for (int dz = -1; dz <= 1; ++dz) {
+                const auto it = starts.find(key(cellOf(s.to.x) + dx, cellOf(s.to.z) + dz));
+                if (it == starts.end()) continue;
+                for (const std::uint32_t j : it->second) {
+                    const Segment& t = segments_[j];
+                    // Helicopters climb and come down steeply; the platform
+                    // of a dock may stand a little above the waterway.
+                    const float rise = s.way == Water ? 2.0f : 1.0f;
+                    if (s.way == t.way && flatDistance(s.to, t.from) < 0.6f && std::abs(s.to.y - t.from.y) < rise &&
+                        (s.way == Air || dot(s.toTangent, t.fromTangent) > 0.5f)) {
+                        next_.push_back(j);
+                    }
+                }
+            }
+        if (const auto turn = turns_.find(i); turn != turns_.end() && !lanes_[segments_[turn->second].lane].removed) next_.push_back(turn->second);
+        s.nextCount = static_cast<std::uint32_t>(next_.size()) - s.firstNext;
+    }
+    for (const std::uint32_t n : next_) ++segments_[n].previousCount;
+    std::uint32_t first = 0;
+    for (Segment& s : segments_) {
+        s.firstPrevious = first;
+        first += std::exchange(s.previousCount, 0u);
+    }
+    previous_.resize(first);
+    for (std::uint32_t i = 0; i < segments_.size(); ++i)
+        for (std::uint32_t k = 0; k < segments_[i].nextCount; ++k) {
+            Segment& t = segments_[next(segments_[i], k)];
+            previous_[t.firstPrevious + t.previousCount++] = i;
+        }
+}
+
+RoadNetwork RoadNetwork::build(const Vfs& vfs, const City& city) {
+    RoadNetwork network;
+    std::unordered_map<const ObjectDef*, std::vector<TileLane>> tiles;
+    for (const Placement& p : city.placements) {
+        if ((!isCarRoad(*p.def) && !isTramTrack(*p.def) && !isMetroTrack(*p.def) && !isDockPlatform(*p.def) && !isHeliport(*p.def)) ||
+            p.def->generatedDiagonal)
+            continue;
+        const auto [it, added] = tiles.try_emplace(p.def);
+        if (added) {
+            try {
+                const std::string script = stripExtension(p.def->meshPath) + ".script";
+                it->second = tileLanes(ObjectMesh::parse(vfs.read(p.def->meshPath)).nodes, vfs.exists(script) ? stripComments(vfs.readText(script)) : "");
+            } catch (const std::exception& e) {
+                log::warning("lanes of " + p.def->name + ": " + e.what());
+            }
+        }
+        const auto lanes = network.addObject(*p.def, it->second, p.position, p.yaw, city.map.cellSize);
+        if (isMetroTrack(*p.def)) network.itemLanes_[p.item] = lanes;
+    }
+    network.addWater(city.map);
+    network.addFlights(city.map.cellSize);
+    network.connect();
+    return network;
+}
+
+std::pair<std::uint32_t, std::uint32_t> RoadNetwork::addObject(const ObjectDef& def, const std::vector<TileLane>& lanes, Vec3 position, float yaw, float cellSize) {
+    // Measured on the vehicles of the original scenario maps, which store
+    // their speed in cells per second: never above these values times the
+    // model's own speed, and just as fast in bends.
+    // Trams: never above 6 cells/s times their speed, on any rails (measured likewise).
+    // Metro trains: always 10 cells/s times their speed when they run (measured likewise).
+    const auto firstLane = static_cast<std::uint32_t>(lanes_.size());
+    const std::size_t first = segments_.size();
+    if (isDockPlatform(def) || isHeliport(def)) {
+        // Boats keep to the speed of the waterways. On the pad of a heliport,
+        // 3 cells/s: the engine's limit on runway lanes (GRID_PATH_RUNWAY,
+        // FUN_100ebb20); that the pad is one is *assumed*.
+        const bool dock = isDockPlatform(def);
+        addTile(lanes, position, yaw, (dock ? kWaterSpeed : 3.0f) * cellSize, dock ? Water : Air);
+        // A boat stands with its front at the end of the platform (*assumed*).
+        addPlatforms(first, dock ? Water : Air, 5.8f);
+        return {firstLane, static_cast<std::uint32_t>(lanes_.size()) - firstLane};
+    }
+    const bool tram = isTramTrack(def), metro = isMetroTrack(def);
+    const bool small = def.type == "GRID_ITEM_SMALL_ROAD" || def.type == "GRID_ITEM_SMALL_TRAM";
+    const bool large = def.type == "GRID_ITEM_LARGE_ROAD" || def.type == "GRID_ITEM_LARGE_TRAM";
+    const bool avenue = def.type == "GRID_ITEM_AVENUE_ROAD" || def.type == "GRID_ITEM_AVENUE_TRAM";
+    const float cells = metro ? 10.0f : tram || small ? 6.0f : large || avenue ? 8.0f : 10.0f;
+    addTile(lanes, position, yaw, cells * cellSize, metro ? Metro : tram ? Tram : Road);
+    if (metro) {
+        addPlatforms(first);
+        return {firstLane, static_cast<std::uint32_t>(lanes_.size()) - firstLane};
+    }
+    const auto road = small ? StopSite::Road::Small : large ? StopSite::Road::Large : StopSite::Road::Avenue;
+    addStopSites(first, position, yaw, road, def.hasDiagonalShape);
+    return {firstLane, static_cast<std::uint32_t>(lanes_.size()) - firstLane};
+}
+
+void RoadNetwork::addLane(Vec3 from, Vec3 fromTangent, Vec3 to, Vec3 toTangent, float speedLimit, Way way, bool laneChange) {
+    Segment seg;
+    seg.from = from;
+    seg.to = to;
+    seg.fromTangent = normalize(fromTangent);
+    seg.toTangent = normalize(toTangent);
+    Vec3 p = from;
+    for (int i = 1; i <= 8; ++i) {
+        const Vec3 q = hermite(seg, static_cast<float>(i) / 8);
+        seg.length += length(q - p);
+        p = q;
+    }
+    if (seg.length < 0.05f) return;
+    Lane lane;
+    lane.laneChange = laneChange;
+    lane.way = way;
+    lane.firstSegment = static_cast<std::uint32_t>(segments_.size());
+    lane.firstConflict = static_cast<std::uint32_t>(conflicts_.size());
+    lane.segmentCount = 1;
+    seg.lane = static_cast<std::uint32_t>(lanes_.size());
+    seg.speedLimit = speedLimit;
+    seg.way = way;
+    fastest_ = std::max(fastest_, speedLimit);
+    segments_.push_back(seg);
+    lanes_.push_back(lane);
+}
+
+void RoadNetwork::addWater(const GridMap& map) {
+    // FUN_100c1840. Points are in cells; the lanes lie 1.25 cells below the
+    // ground's zero, at the level of the dock platforms' lanes.
+    const int bw = static_cast<int>(map.width) >> 2, bd = static_cast<int>(map.depth) >> 2;
+    const float cs = map.cellSize, speed = kWaterSpeed * cs;
+    const auto water = [&](int x, int z) { return map.cell(static_cast<std::uint32_t>(x), static_cast<std::uint32_t>(z)).water(); };
+    const auto open = [&](int bx, int bz) {
+        // The block, and the cells along its sides in the neighbouring blocks.
+        for (int i = 0; i < 4; ++i) {
+            if (bz > 0 && !water(bx * 4 + i, bz * 4 - 1)) return false;
+            if (bx > 0 && !water(bx * 4 - 1, bz * 4 + i)) return false;
+            if (bz < bd - 1 && !water(bx * 4 + i, bz * 4 + 4)) return false;
+            if (bx < bw - 1 && !water(bx * 4 + 4, bz * 4 + i)) return false;
+        }
+        for (int j = 0; j < 4; ++j)
+            for (int i = 0; i < 4; ++i)
+                if (!water(bx * 4 + i, bz * 4 + j)) return false;
+        return true;
+    };
+    struct Line { Vec3 from, to; };
+    const auto point = [&](int x, int z) { return Vec3{static_cast<float>(x) * cs, -1.25f * cs, static_cast<float>(z) * cs}; };
+    waterCell_ = cs;
+    const auto mark = [&](Vec3 v) {
+        waterPoints_.insert(static_cast<std::uint64_t>(static_cast<std::uint32_t>(std::lround(v.x / cs))) << 32 | static_cast<std::uint32_t>(std::lround(v.z / cs)));
+    };
+    const auto lay = [&](const Line& l) {
+        addLane(l.from, l.to - l.from, l.to, l.to - l.from, speed, Water);
+        mark(l.from);
+        mark(l.to);
+    };
+    // A turn from the start of one lane to the end of another.
+    const auto join = [&](const Line& a, const Line& b, bool laneChange) { addLane(a.from, a.to - a.from, b.to, b.to - b.from, speed, Water, laneChange); };
+    for (int bz = 0; bz < bd; ++bz)
+        for (int bx = 0; bx < bw; ++bx) {
+            if (!open(bx, bz)) continue;
+            const int x = bx * 4, z = bz * 4;
+            // Along z through the middle, the way of each pair of columns
+            // alternating; along x likewise by pairs of rows.
+            const int p = bx & 2, q = bz & 2;
+            const Line a{point(x + 2, z + 2 * p), point(x + 2, z + 4 - 2 * p)};
+            const Line b{point(x + 2 * q, z + 2), point(x + 4 - 2 * q, z + 2)};
+            lay(a);
+            lay(b);
+            join(a, b, true);
+            join(b, a, true);
+            if (((bx ^ bz) & 1) != 0) continue;
+            // Diagonals, on every other block.
+            const int r = (bx + bz) & 2;
+            const Line c{point(x + 4 - 2 * r, z + 2 * r), point(x + 2 * r, z + 4 - 2 * r)};
+            lay(c);
+            if (p == r) {
+                join(a, c, false);
+                join(c, a, false);
+            }
+            if (q != r) {
+                join(b, c, false);
+                join(c, b, false);
+            }
+            const int t = (bx - bz) & 2;
+            const Line d{point(x + 4 - 2 * t, z + 4 - 2 * t), point(x + 2 * t, z + 2 * t)};
+            lay(d);
+            if (p != t) {
+                join(a, d, false);
+                join(d, a, false);
+            }
+            if (q != t) {
+                join(b, d, false);
+                join(d, b, false);
+            }
+        }
+}
+
+bool RoadNetwork::onWaterway(Vec3 point) const {
+    const float x = point.x / waterCell_, z = point.z / waterCell_;
+    const long cx = std::lround(x), cz = std::lround(z);
+    if (std::hypot(x - static_cast<float>(cx), z - static_cast<float>(cz)) * waterCell_ > 0.6f) return false;
+    return waterPoints_.contains(static_cast<std::uint64_t>(static_cast<std::uint32_t>(cx)) << 32 | static_cast<std::uint32_t>(cz));
+}
+
+void RoadNetwork::addFlights(float cellSize) {
+    // FUN_10113280: from the end of the lane it stands on, a helicopter climbs
+    // to 100 m with 50 m on along that lane, and comes down from 100 m, 50 m
+    // before the start of the lane where it lands. The curve between is cut in
+    // 5 pieces, and one more for every 20 m between the two ends. The speed
+    // limit of a piece, in cells/s, is 6 - 5 (2t - 1)^4 at its end.
+    std::vector<std::uint32_t> fresh;
+    for (std::uint32_t i = 0; i < stopSites_.size(); ++i)
+        if (stopSites_[i].way == Air && !stopSites_[i].removed && std::find(heliports_.begin(), heliports_.end(), i) == heliports_.end()) fresh.push_back(i);
+    const auto fly = [&](std::uint32_t from, std::uint32_t to) {
+        const Segment &up = segments_[stopSites_[from].segment], &down = segments_[stopSites_[to].segment];
+        const Vec3 p0 = up.to, p3 = down.from;
+        const Vec3 p1 = p0 + normalize(up.to - up.from) * 50 + Vec3{0, 100, 0};
+        const Vec3 p2 = p3 + normalize(down.from - down.to) * 50 + Vec3{0, 100, 0};
+        const auto at = [&](float t) {
+            const float s = 1 - t;
+            return p0 * (s * s * s) + p1 * (3 * s * s * t) + p2 * (3 * s * t * t) + p3 * (t * t * t);
+        };
+        const auto slope = [&](float t) {
+            const float s = 1 - t;
+            return (p1 - p0) * (3 * s * s) + (p2 - p1) * (6 * s * t) + (p3 - p2) * (3 * t * t);
+        };
+        const int pieces = 5 + static_cast<int>(length(p3 - p0) / 20);
+        for (int k = 1; k <= pieces; ++k) {
+            const float t0 = static_cast<float>(k - 1) / static_cast<float>(pieces), t1 = static_cast<float>(k) / static_cast<float>(pieces);
+            const float e = (2 * t1 - 1) * (2 * t1 - 1);
+            addLane(at(t0), slope(t0), at(t1), slope(t1), (6 - 5 * e * e) * cellSize, Air);
+        }
+    };
+    for (const std::uint32_t n : fresh) {
+        for (const std::uint32_t o : heliports_) {
+            fly(n, o);
+            fly(o, n);
+        }
+        heliports_.push_back(n);
+    }
+}
+
+void RoadNetwork::removeLanes(std::uint32_t first, std::uint32_t count) {
+    for (std::uint32_t l = first; l < first + count && l < lanes_.size(); ++l) lanes_[l].removed = true;
+    for (StopSite& site : stopSites_) {
+        const std::uint32_t lane = segments_[site.segment].lane;
+        if (lane >= first && lane < first + count) site.removed = true;
+    }
+}
+
+double RoadNetwork::connectedShare() const {
+    std::size_t connected = 0, total = 0;
+    for (const Lane& l : lanes_) {
+        // Waterways at the edge of the map lead out of it, as in the engine.
+        if (!l.segmentCount || l.way == Water) continue;
+        ++total;
+        connected += segments_[l.firstSegment + l.segmentCount - 1].nextCount > 0;
+    }
+    return total ? static_cast<double>(connected) / static_cast<double>(total) : 0;
+}
+
+std::vector<std::uint32_t> RoadNetwork::route(std::uint32_t from, std::uint32_t to, std::uint32_t variety, const std::vector<std::uint16_t>* queues) const {
+    struct Open {
+        float estimate = 0;
+        std::uint32_t segment = 0;
+        bool operator<(const Open& o) const { return estimate > o.estimate; }
+    };
+    const auto remaining = [&](std::uint32_t i) { return flatDistance(segments_[i].to, segments_[to].from) / fastest_ * 0.8f; };
+    const auto cost = [&](std::uint32_t i) {
+        const Segment& s = segments_[i];
+        std::uint32_t h = (s.lane ^ variety) * 2654435761u;
+        h ^= h >> 15;
+        const float taste = 0.8f + 0.4f * static_cast<float>(h & 255) / 255.0f;
+        return s.length / s.speedLimit * taste + (lanes_[s.lane].laneChange ? 1.5f : 0) +
+               (queues ? 4.0f * static_cast<float>((*queues)[s.lane]) : 0);
+    };
+    std::unordered_map<std::uint32_t, std::pair<float, std::uint32_t>> best; // cost so far, previous
+    std::priority_queue<Open> open;
+    best[from] = {0, from};
+    open.push({remaining(from), from});
+    while (!open.empty()) {
+        const Open o = open.top();
+        open.pop();
+        const float so_far = best[o.segment].first;
+        if (o.estimate > so_far + remaining(o.segment) + 1e-3f) continue; // outdated
+        if (o.segment == to) {
+            std::vector<std::uint32_t> way{to};
+            while (way.back() != from) way.push_back(best[way.back()].second);
+            std::reverse(way.begin(), way.end());
+            return way;
+        }
+        const Segment& s = segments_[o.segment];
+        for (std::uint32_t k = 0; k < s.nextCount; ++k) {
+            const std::uint32_t n = next(s, k);
+            const float c = so_far + cost(n);
+            const auto it = best.find(n);
+            if (it != best.end() && it->second.first <= c) continue;
+            best[n] = {c, o.segment};
+            open.push({c + remaining(n), n});
+        }
+    }
+    return {};
+}
+
+Vec3 RoadNetwork::position(std::uint32_t segment, float distance) const {
+    const Segment& s = segments_[segment];
+    return hermite(s, std::clamp(distance / s.length, 0.0f, 1.0f));
+}
+
+Vec3 RoadNetwork::direction(std::uint32_t segment, float distance) const {
+    const Segment& s = segments_[segment];
+    return normalize(hermiteSlope(s, std::clamp(distance / s.length, 0.0f, 1.0f)));
+}
+
+} // namespace ocim

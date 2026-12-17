@@ -1,0 +1,128 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#pragma once
+#include "game/City.h"
+#include "game/CitizenRules.h"
+#include "sim/Agent.h"
+#include "sim/Pedestrians.h"
+#include "sim/RoadNetwork.h"
+#include "sim/Traffic.h"
+#include "sim/Transit.h"
+
+#include <functional>
+#include <unordered_map>
+#include <vector>
+
+namespace ocim {
+
+/// A place where a car can be left: the p-* lanes of the parking tiles.
+struct ParkingSpot {
+    Vec3 position;
+    float yaw = 0;
+    bool taken = false;
+};
+
+/// Everyone who lives in the city. A citizen has a home, perhaps a job and a
+/// car, and a plan: places to visit one after the other before going home.
+///
+/// Homes, jobs, cars and duties come from the game's scripts. The plans, the
+/// choice of a place and the limit between walking and driving reproduce what
+/// its saved games store; docs/formats/grid.md has the measurements.
+class Citizens {
+public:
+    /// What the traffic model knows as `model`, and who uses it.
+    struct Choice {
+        int model = -1; ///< -1: no car
+        float weight = 1;
+        Visit duty = Visit::None; ///< set for lorries, deliveries and emergencies
+        int citizen = 0;
+    };
+    /// Riding: waiting at a stop, or aboard.
+    enum class State : std::uint8_t { Idle, Walking, Driving, ToStop, Riding, FromStop };
+    using Tint = std::function<Vec3(std::uint16_t model, std::uint32_t id)>;
+
+    /// Longest walk shown, in a straight line (FUN_100d18f0). Further away a
+    /// citizen who goes on foot is there at once.
+    static constexpr float kWalk = 250;
+    /// Seconds on foot below which nobody takes the car.
+    static constexpr float kCarFrom = 100;
+
+    Citizens(const City& city, const CitizenRules& rules, const RoadNetwork& network, std::vector<ParkingSpot> parking, std::vector<Choice> choices,
+             std::size_t count, Tint tint, std::uint64_t seed);
+
+    /// Number of car owners that use their car.
+    void setDrivers(std::size_t count);
+    /// economy.script: the weight of prices follows the economy.
+    void setPriceMultiplier(float m) { priceMultiplier_ = m; }
+    void step(float seconds, Traffic& traffic, Pedestrians& pedestrians, Transit& transit);
+
+    std::size_t count() const { return citizens_.size(); }
+    std::size_t owners() const { return owners_; }
+    std::size_t drivers() const { return drivers_; }
+    std::size_t parked() const { return parked_; }
+    /// Trips ended since the start, by what they were for.
+    std::size_t tripsOnFoot() const { return walked_; }
+    std::size_t tripsByCar() const { return driven_; }
+    std::size_t tripsByLine() const { return ridden_; }
+    /// Times that someone did not want to wait for a vehicle any longer.
+    std::size_t deserted() const { return deserted_; }
+    void appendParked(const Traffic& traffic, std::vector<Agent>& out) const;
+
+private:
+    static constexpr std::uint32_t kNone = 0xFFFFFFFF;
+    /// A step of a plan: home, work, or a visit.
+    enum class Stop : std::uint8_t { Home, Work, Shopping, Leisure, Duty };
+    static constexpr std::size_t kMaxPlan = 8;
+
+    struct Building {
+        std::uint32_t segment = kNone; ///< lane where its visitors stop
+        float kerb = 0;                ///< metres to that lane
+        Vec3 position;
+        std::array<Places::Duty, kCitizenKinds> duties;
+        std::array<std::uint16_t, kCitizenKinds> works;
+    };
+    /// Buildings to draw from, by number of places.
+    struct Pool {
+        std::vector<std::uint32_t> buildings;
+        std::vector<float> cumulative;
+        void add(std::uint32_t building, float places);
+        float total() const { return cumulative.empty() ? 0 : cumulative.back(); }
+        std::uint32_t pick(Random& random) const;
+    };
+    struct Citizen {
+        std::uint32_t home = kNone, work = kNone, place = kNone, target = kNone, spot = kNone;
+        float timer = 0;          ///< seconds until the next departure is allowed
+        float eagerness = 0;      ///< uses the car if below the share of drivers
+        std::int16_t car = -1;    ///< own car
+        std::int16_t vehicle = -1; ///< car in use, or parked at `spot`
+        std::uint8_t kind = 0, planned = 0, tries = 0;
+        Visit duty = Visit::None;
+        State state = State::Idle;
+        std::array<Stop, kMaxPlan> plan{}; ///< next stop last
+    };
+
+    /// Draws a building by its places, favouring close ones.
+    std::uint32_t near(const Pool& pool, std::uint32_t from, float range);
+    void makePlan(Citizen& c);
+    std::uint32_t destination(const Citizen& c, Stop stop);
+    void leave(std::uint32_t id, Traffic& traffic, Pedestrians& pedestrians, Transit& transit);
+    /// Sets out for a stop, if a line goes to the target.
+    bool ride(std::uint32_t id, const Transit::Journey& journey, Pedestrians& pedestrians, Transit& transit);
+    void arrive(Citizen& c);
+    void park(Citizen& c);
+    void unpark(Citizen& c);
+
+    const CitizenRules& rules_;
+    Tint tint_;
+    std::vector<Building> buildings_;
+    std::array<Pool, kVisitKinds> visits_;
+    std::vector<ParkingSpot> parking_;
+    std::vector<Choice> choices_;
+    std::vector<Citizen> citizens_;
+    std::size_t owners_ = 0, drivers_ = 0, parked_ = 0, walked_ = 0, driven_ = 0, ridden_ = 0, deserted_ = 0;
+    std::unordered_map<std::uint32_t, Transit::Journey> journeys_; ///< of those in state ToStop
+    float share_ = 1;
+    float priceMultiplier_ = 1;
+    Random random_;
+};
+
+} // namespace ocim

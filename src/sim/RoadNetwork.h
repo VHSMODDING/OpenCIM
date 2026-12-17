@@ -1,0 +1,153 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#pragma once
+#include "formats/ObjectMesh.h"
+#include "game/City.h"
+
+#include <cstdint>
+#include <string>
+#include <unordered_map>
+#include <unordered_set>
+#include <vector>
+
+namespace ocim {
+
+/// Directed graph of the traffic lanes, built from the t-* nodes of the road
+/// tiles. A lane is a chain of segments inside one tile; lanes of neighbouring
+/// tiles join where their points coincide. Where the tile's script starts or
+/// ends GRID_PATH_INTERSECTION along a chain, the chain is cut in two lanes:
+/// cars give way at the start of the flagged part.
+class RoadNetwork {
+public:
+    /// What runs on a way. The values are those of a line's transport.
+    enum Way : std::uint8_t { Road = 0, Tram = 1, Metro = 2, Water = 3, Air = 4 };
+    static constexpr std::uint32_t kNone = 0xFFFFFFFF;
+
+    struct Segment {
+        Vec3 from, to;
+        Vec3 fromTangent, toTangent; ///< unit vectors
+        float length = 0;
+        std::uint32_t lane = 0;
+        std::uint32_t firstNext = 0, nextCount = 0;
+        std::uint32_t firstPrevious = 0, previousCount = 0;
+        float speedLimit = 0; ///< m/s
+        std::uint8_t stop = 0; ///< leads to the middle of a place for a stop: 1 GRID_PATH_STOP, 2 GRID_PATH_ALTERNATIVE_STOP
+        Way way = Way::Road;
+    };
+    /// A place where a stop can be built, as the saved games have them: on the
+    /// pavement side of half a road tile. For the metro: one track of a station,
+    /// which serves both directions.
+    struct StopSite {
+        std::uint32_t segment = 0; ///< where the vehicle stands
+        float halt = 0;            ///< metres from that segment's start to the front bumper
+        std::uint32_t alternative = kNone; ///< where a vehicle coming the other way stands, or kNone
+        float alternativeHalt = 0;
+        Vec3 position;             ///< of the shelter's mesh
+        float yaw = 0;
+        enum class Road : std::uint8_t { Small, Large, Avenue } road = Road::Small;
+        bool diagonal = false;
+        Way way = Way::Road;
+        bool removed = false; ///< its rails were taken away
+    };
+    struct Lane {
+        std::uint32_t firstSegment = 0, segmentCount = 0;
+        std::uint32_t firstConflict = 0, conflictCount = 0;
+        bool laneChange = false;
+        bool intersection = false;
+        Way way = Way::Road;
+        bool removed = false; ///< nothing leads to it any more
+    };
+
+    /// Lanes of one tile, in the tile's own coordinates.
+    struct TileLane {
+        std::vector<PathNode> points;
+        bool laneChange = false, intersection = false;
+        std::vector<std::uint8_t> stops; ///< per segment: 1 flagged GRID_PATH_STOP, 2 GRID_PATH_ALTERNATIVE_STOP
+        std::vector<std::uint32_t> conflicts; ///< lanes of the same tile that cross this one
+        /// End of a metro line: a train goes in on the lane flagged
+        /// GRID_PATH_END and comes back on the one flagged GRID_PATH_START.
+        bool turnIn = false, turnOut = false;
+    };
+    /// `script` is the tile's own script, which flags segments by their first node.
+    static std::vector<TileLane> tileLanes(const std::vector<PathNode>& nodes, std::string_view script);
+
+    static RoadNetwork build(const Vfs& vfs, const City& city);
+
+    /// For tests: adds one tile, then call connect() once.
+    /// Ways connect only to ways of the same kind: rails to rails, roads to roads.
+    void addTile(const std::vector<TileLane>& lanes, Vec3 position, float yaw, float speedLimit, Way way = Road);
+    /// Adds the places for stops of the tile that was just added.
+    void addStopSites(std::size_t firstSegment, Vec3 position, float yaw, StopSite::Road road, bool diagonal);
+    /// The same for a metro station: one place per track. A vehicle stops with
+    /// its front `halt` metres past the middle.
+    void addPlatforms(std::size_t firstSegment, Way way = Metro, float halt = 0);
+    /// Waterways, as the engine lays them over the water (FUN_100c1840): one
+    /// lane each way through every 4 x 4 block of water cells whose
+    /// neighbouring cells are water too, diagonals on every other block, and
+    /// lanes to turn from one to the other.
+    void addWater(const GridMap& map);
+    /// Flights between the heliports, as the engine plans them (FUN_10113280).
+    /// Adds those not made yet; call connect() after.
+    void addFlights(float cellSize);
+    /// Speed limit on the waterways, in cells per second (FUN_100c1840).
+    static constexpr float kWaterSpeed = 6;
+    /// Does a waterway start or end at this point (within 0.6 m)?
+    bool onWaterway(Vec3 point) const;
+    void connect();
+    /// Adds a road or rail tile placed in the world, with its places for stops;
+    /// call connect() after. Returns the lanes added: first and count.
+    std::pair<std::uint32_t, std::uint32_t> addObject(const ObjectDef& def, const std::vector<TileLane>& lanes, Vec3 position, float yaw, float cellSize);
+    /// Takes lanes away, with their places for stops. They stay in the lists
+    /// so that indices hold, and still lead on, for whoever is on them, but
+    /// nothing leads to them after the next connect().
+    void removeLanes(std::uint32_t first, std::uint32_t count);
+
+    const std::vector<Segment>& segments() const { return segments_; }
+    const std::vector<Lane>& lanes() const { return lanes_; }
+    std::uint32_t next(const Segment& s, std::uint32_t i) const { return next_[s.firstNext + i]; }
+    std::uint32_t previous(const Segment& s, std::uint32_t i) const { return previous_[s.firstPrevious + i]; }
+    std::uint32_t conflict(const Lane& l, std::uint32_t i) const { return conflicts_[l.firstConflict + i]; }
+
+    const std::vector<StopSite>& stopSites() const { return stopSites_; }
+    /// Lanes of a metro track or station of the map, by its index in GridMap::items: first and count.
+    std::pair<std::uint32_t, std::uint32_t> itemLanes(std::uint32_t item) const {
+        const auto it = itemLanes_.find(item);
+        return it == itemLanes_.end() ? std::pair<std::uint32_t, std::uint32_t>{0, 0} : it->second;
+    }
+
+    /// Quickest way between two segments, both included; empty if there is none.
+    /// `variety` makes drivers disagree on equivalent ways and lanes; `queues`
+    /// is the number of standing cars per lane, to be avoided.
+    std::vector<std::uint32_t> route(std::uint32_t from, std::uint32_t to, std::uint32_t variety = 0, const std::vector<std::uint16_t>* queues = nullptr) const;
+
+    Vec3 position(std::uint32_t segment, float distance) const;
+    Vec3 direction(std::uint32_t segment, float distance) const;
+
+    /// Share of the lanes whose end leads somewhere, waterways left out; close to 1 on real maps.
+    double connectedShare() const;
+
+private:
+    std::vector<Segment> segments_;
+    std::vector<Lane> lanes_;
+    std::vector<std::uint32_t> next_, previous_, conflicts_;
+    std::unordered_map<std::uint32_t, std::uint32_t> turns_; ///< last segment in, first segment out, at the end of a metro line
+    std::vector<StopSite> stopSites_;
+    std::unordered_map<std::uint32_t, std::pair<std::uint32_t, std::uint32_t>> itemLanes_;
+    std::unordered_set<std::uint64_t> waterPoints_; ///< ends of the waterways, in whole cells
+    float waterCell_ = 3;
+    std::vector<std::uint32_t> heliports_; ///< places for stops already joined by flights
+    /// Adds a lane of one segment, from a point and direction to another.
+    void addLane(Vec3 from, Vec3 fromTangent, Vec3 to, Vec3 toTangent, float speedLimit, Way way, bool laneChange = false);
+    float fastest_ = 1; ///< highest speed limit
+};
+
+/// True for the road tiles that cars use.
+bool isCarRoad(const ObjectDef& def);
+/// Tram rails: laid on a road, or alone (GRID_ITEM_SMALL_TRAM, _LARGE_TRAM, _AVENUE_TRAM).
+bool isTramTrack(const ObjectDef& def);
+/// Metro tracks, underground, at ground level or elevated, and the stations they run through.
+bool isMetroTrack(const ObjectDef& def);
+/// Where boats and helicopters stop: the platform of a dock, a heliport. Both have lanes.
+bool isDockPlatform(const ObjectDef& def);
+bool isHeliport(const ObjectDef& def);
+
+} // namespace ocim

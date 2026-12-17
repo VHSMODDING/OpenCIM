@@ -1,0 +1,124 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#pragma once
+#include "app/AssetExplorer.h"
+#include "app/CompanyPanel.h"
+#include "app/LinePanel.h"
+#include "app/Soundscape.h"
+#include "game/City.h"
+#include "game/MapList.h"
+#include "render/CityRenderer.h"
+#include "render/UiRenderer.h"
+#include "sim/Simulation.h"
+#include "steam/SteamLocator.h"
+
+#include <SDL3/SDL.h>
+
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <string>
+#include <vector>
+
+namespace ocim {
+
+struct AppOptions {
+    std::string gameDir;
+    std::string map;         ///< map or .object to open at start
+    std::string screenshot;  ///< render one frame off-screen to this BMP file, then exit
+    std::string camera;      ///< "x,z,yaw,pitch,distance" in metres and degrees
+    float hour = -1;         ///< light of that hour instead of the map's own
+    int simulate = 0;        ///< seconds to simulate before a screenshot
+    std::vector<float> rails; ///< x,z pairs: tram rails to lay between them before a screenshot
+    /// Metro to build before a screenshot: "ground|subway|elevated,x,z,x,z" for
+    /// tracks, "station NAME,x,z,quarter turns" for a station; ';' between them.
+    std::vector<std::string> metro;
+    int width = 1440, height = 900;
+    /// Start in the game's own interface (its scripts), not OpenCiM's.
+    bool originalUi = false;
+    /// For a screenshot of the original interface: seconds to run it, and
+    /// what to do meanwhile ("click:TEXT", "key:NAME", "wait:SEC").
+    double uiSeconds = 15;
+    std::vector<std::string> uiActions;
+};
+
+class App {
+public:
+    explicit App(AppOptions options);
+    ~App();
+    App(const App&) = delete;
+    App& operator=(const App&) = delete;
+
+    int run();
+
+private:
+    enum class Mode { Classic, Enhanced };
+
+    void openGame(const std::optional<GameInstall>& install);
+    void openMap(const std::string& path);
+    void openMesh(const std::string& path);
+    void applyCameraOption();
+    void handleEvent(const SDL_Event& event);
+    void moveCamera(float seconds);
+    void drawInterface();
+    void drawInstallScreen();
+    void drawMenu();
+    void drawCityChoice();
+    void requestMap(const std::string& path);
+    void drawViewWindow();
+    void chooseFolder();
+    void useFolder(const std::filesystem::path& folder);
+    int takeScreenshot();
+    void clampCamera();
+    void updateLight();
+    void showAgents();
+    void drawOverlay();
+    void startOriginalUi();
+    void stopOriginalUi();
+    void uiEvent(const SDL_Event& event);
+    bool uiAction(const std::string& action);
+    bool saveScreenshot(int w, int h);
+    /// The game's city under its interface: draws it if a grid is loaded
+    /// and a viewport shows it. False when there is nothing to draw.
+    bool drawUiScene(int pixelsW, int pixelsH, float seconds);
+
+    AppOptions options_;
+    SDL_Window* window_ = nullptr;
+    SDL_GLContext context_ = nullptr;
+    bool running_ = true;
+
+    std::optional<GameInstall> suggestion_; ///< Steam install offered when asking for the folder
+    std::unique_ptr<Vfs> vfs_;
+    std::unique_ptr<TextureCache> textures_;
+    std::unique_ptr<CityRenderer> renderer_;
+    std::unique_ptr<AssetExplorer> explorer_;
+    std::unique_ptr<Soundscape> sound_;
+    std::unique_ptr<ui::UiEngine> ui_;          ///< the game's own interface, when shown
+    std::unique_ptr<UiRenderer> uiRenderer_;
+    std::unique_ptr<ui::SoundOutput> uiSound_;
+    const City* uiCity_ = nullptr; ///< the grid's city the renderer holds
+    std::vector<MapInfo> maps_;
+    std::optional<City> city_;
+    std::unique_ptr<Simulation> simulation_; ///< refers to city_
+    std::size_t hiddenItems_ = 0;
+    void buildMetro(const std::string& order); ///< one of AppOptions::metro            ///< of simulation_->removedItems(), already hidden
+    LinePanel lines_;
+    CompanyPanel company_;
+    float dragged_ = 0;        ///< points moved since the left button went down
+    int speed_ = 1;            ///< 0: paused
+    bool dayAndNight_ = false; ///< the light follows the clock
+    std::string title_;
+
+    Camera camera_;
+    RenderOptions render_;
+    RenderStats stats_;
+    Mode mode_ = Mode::Enhanced;
+    bool showExplorer_ = false, showView_ = true, showLines_ = true, showCompany_ = true, showLog_ = false;
+    std::string pendingMap_;   ///< loaded on the next frame, once "Loading" is visible
+    int pendingFrames_ = 0;
+    std::string problem_;
+
+    std::mutex folderMutex_; ///< the folder dialog may answer from another thread
+    std::optional<std::string> chosenFolder_;
+};
+
+} // namespace ocim

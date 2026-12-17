@@ -1,0 +1,16 @@
+# Third-party software
+
+The repository contains none of this code. CMake downloads it, or uses the system's copy where noted.
+
+| Project | Version | Licence | Used for |
+|---|---|---|---|
+| [SDL](https://github.com/libsdl-org/SDL) | 3.4.22, or system 3.2+ | zlib | Window, input, dialogs |
+| [Dear ImGui](https://github.com/ocornut/imgui) | 1.93.1, docking branch | MIT | Interface |
+| [miniaudio](https://github.com/mackron/miniaudio) | 0.11.26 | Public domain or MIT-0 | Decoding of MP3 and WAV |
+| [zlib](https://github.com/madler/zlib) | system, or 1.3.2 | zlib | Decompression |
+| [doctest](https://github.com/doctest/doctest) | 2.5.3 | MIT | Tests only |
+
+All of these licences are compatible with the GPL version 3. Binary packages must include the licence texts of SDL,
+Dear ImGui and zlib.
+
+The text of [LICENSE](LICENSE) comes from gnu.org. No file, code or artwork of the original game is included.

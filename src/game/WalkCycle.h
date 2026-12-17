@@ -1,0 +1,26 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#pragma once
+#include "formats/ObjectMesh.h"
+#include "vfs/Vfs.h"
+
+#include <string>
+#include <vector>
+
+namespace ocim {
+
+/// Walk of a character, computed once as a series of still meshes.
+struct WalkCycle {
+    static constexpr std::size_t kFrames = 12;
+    ObjectMesh mesh;
+    std::vector<std::vector<Vertex>> frames; ///< kFrames sets of vertices for mesh
+    float seconds = 1;                       ///< length of one cycle
+
+    /// Reads the skeleton and the "walk" animation named by the character's
+    /// script. Throws FormatError when one is missing.
+    static WalkCycle load(const Vfs& vfs, const std::string& meshPath);
+};
+
+/// Moves vertices from the skeleton's rest pose to another pose.
+std::vector<Vertex> skinVertices(const Mesh& mesh, const std::vector<Mat4>& rest, const std::vector<Mat4>& posed);
+
+} // namespace ocim

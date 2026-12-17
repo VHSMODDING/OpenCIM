@@ -1,0 +1,403 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "sim/Citizens.h"
+
+#include <algorithm>
+#include <unordered_map>
+
+namespace ocim {
+namespace {
+
+constexpr float kReach = 75;      // metres from a building to its street
+constexpr float kParkReach = 45;  // metres from the destination to a parking spot
+constexpr float kSlowRoad = 25;   // m/s; nobody stops on faster roads
+constexpr float kRetry = 5;       // seconds before another attempt to leave
+constexpr int kMaxTries = 4;
+
+// Measured on the saved scenarios: a place is chosen in proportion to its
+// number of places times exp(-distance / range). These ranges fit best.
+constexpr float kShoppingRange = 1500, kLeisureRange = 1000, kWorkRange = 1500;
+// Share of the blue and white collars, business people and students with a job.
+constexpr float kEmployed = 0.95f;
+// Share of the citizens who are at home when a scenario starts.
+constexpr float kAtHome = 0.39f;
+
+// Which places a plan holds, measured on 18,900 plans of scenario 4. The order
+// of the stops is random. Nobody in the twelve saved scenarios is on the way to
+// GRID_VISIT_GOVERNMENT, although the scripts give it a probability.
+struct PlanShare {
+    float share;
+    bool work, shopping, leisure;
+};
+constexpr PlanShare kWorkerPlans[] = {{0.29f, true, false, false}, {0.16f, false, true, false}, {0.15f, true, true, false}, {0.15f, false, false, true},
+                                      {0.14f, true, false, true},  {0.06f, false, true, true},  {0.05f, true, true, true}};
+constexpr PlanShare kOtherPlans[] = {{0.39f, false, true, false}, {0.31f, false, true, true}, {0.30f, false, false, true}};
+
+float flat2(Vec3 a, Vec3 b) { return (a.x - b.x) * (a.x - b.x) + (a.z - b.z) * (a.z - b.z); }
+
+} // namespace
+
+void Citizens::Pool::add(std::uint32_t building, float places) {
+    if (places <= 0) return;
+    buildings.push_back(building);
+    cumulative.push_back(total() + places);
+}
+
+std::uint32_t Citizens::Pool::pick(Random& random) const {
+    if (buildings.empty()) return kNone;
+    const auto it = std::upper_bound(cumulative.begin(), cumulative.end(), random.unit() * cumulative.back());
+    return buildings[std::min<std::size_t>(static_cast<std::size_t>(it - cumulative.begin()), buildings.size() - 1)];
+}
+
+Citizens::Citizens(const City& city, const CitizenRules& rules, const RoadNetwork& network, std::vector<ParkingSpot> parking, std::vector<Choice> choices,
+                   std::size_t count, Tint tint, std::uint64_t seed)
+    : rules_(rules), tint_(std::move(tint)), parking_(std::move(parking)), choices_(std::move(choices)), random_(seed) {
+    std::vector<std::pair<std::uint32_t, std::uint8_t>> homes; // building, kind
+    std::array<Pool, kCitizenKinds> works;
+    // Lanes where a car can stop: ordinary road, which leads on.
+    constexpr float kTile = 40;
+    const auto key = [](Vec3 p, int dx, int dz) {
+        return (static_cast<std::int64_t>(std::floor(p.x / kTile)) + dx) * 100003 + static_cast<std::int64_t>(std::floor(p.z / kTile)) + dz;
+    };
+    std::unordered_map<std::int64_t, std::vector<std::uint32_t>> stops;
+    for (std::uint32_t i = 0; i < network.segments().size(); ++i) {
+        const auto& s = network.segments()[i];
+        if (s.way != RoadNetwork::Road) continue;
+        const auto& lane = network.lanes()[s.lane];
+        if (lane.intersection || lane.laneChange || !s.nextCount || !s.previousCount || s.speedLimit > kSlowRoad) continue;
+        stops[key(s.to, 0, 0)].push_back(i);
+    }
+    for (const Placement& p : city.placements) {
+        if (!p.def->places.any()) continue;
+        Building b;
+        b.position = p.position;
+        const float reach = kReach + static_cast<float>(std::max(p.def->width, p.def->length)) * city.map.cellSize / 2;
+        float best = reach * reach;
+        for (int dx = -2; dx <= 2; ++dx)
+            for (int dz = -2; dz <= 2; ++dz)
+                if (const auto it = stops.find(key(p.position, dx, dz)); it != stops.end())
+                    for (const std::uint32_t i : it->second)
+                        if (const float d = flat2(network.segments()[i].to, p.position); d < best) {
+                            best = d;
+                            b.segment = i;
+                        }
+        if (b.segment != kNone) b.kerb = std::sqrt(best);
+        const auto index = static_cast<std::uint32_t>(buildings_.size());
+        b.duties = p.def->places.duties;
+        b.works = p.def->places.works;
+        for (std::uint8_t k = 0; k < kCitizenKinds; ++k) {
+            homes.insert(homes.end(), p.def->places.homes[k], {index, k});
+            works[k].add(index, p.def->places.works[k]);
+        }
+        for (std::size_t v = 0; v < kVisitKinds; ++v) visits_[v].add(index, p.def->places.visits[v]);
+        buildings_.push_back(b);
+    }
+    if (homes.empty()) return;
+
+    // One citizen per home place, unless the map says otherwise.
+    const std::size_t places = homes.size();
+    for (std::size_t i = 0; i < places; ++i) std::swap(homes[i], homes[i + random_.below(static_cast<std::uint32_t>(places - i))]);
+    std::array<std::size_t, kCitizenKinds> population{};
+    citizens_.resize(count);
+    for (std::size_t i = 0; i < count; ++i) {
+        citizens_[i].home = citizens_[i].place = homes[i % places].first;
+        citizens_[i].kind = homes[i % places].second;
+        ++population[citizens_[i].kind];
+    }
+    for (Citizen& c : citizens_) {
+        const float jobs = works[c.kind].total() / static_cast<float>(population[c.kind]);
+        if (random_.unit() < std::min(kEmployed, jobs)) c.work = near(works[c.kind], c.home, kWorkRange);
+        if (c.work != kNone) {
+            const Building& b = buildings_[c.work];
+            if (random_.unit() * b.works[c.kind] < b.duties[c.kind].jobs) c.duty = b.duties[c.kind].visit;
+        }
+        float weights = 0;
+        for (const Choice& o : choices_) weights += o.duty == Visit::None && o.citizen == c.kind ? o.weight : 0;
+        float pick = random_.unit() * weights;
+        for (const Choice& o : choices_) {
+            if (o.duty != Visit::None || o.citizen != c.kind || (pick -= o.weight) >= 0) continue;
+            c.car = c.vehicle = static_cast<std::int16_t>(o.model);
+            break;
+        }
+        c.eagerness = random_.unit();
+        owners_ += c.car >= 0;
+
+        // As when the game starts a scenario: some at home, the others at the
+        // first stop of their plan, all somewhere in the middle of a cycle.
+        if (random_.unit() > kAtHome) {
+            makePlan(c);
+            if (const std::uint32_t at = destination(c, c.plan[c.planned - 1u]); at != kNone) c.place = at;
+            --c.planned;
+        }
+        const float lo = rules_.minCycle * rules_.minCycle, hi = rules_.maxCycle * rules_.maxCycle;
+        c.timer = random_.unit() * std::sqrt(lo + random_.unit() * (hi - lo));
+    }
+    drivers_ = owners_;
+}
+
+void Citizens::setDrivers(std::size_t count) {
+    drivers_ = std::min(count, owners_);
+    share_ = owners_ ? static_cast<float>(drivers_) / static_cast<float>(owners_) : 0;
+    for (Citizen& c : citizens_) {
+        if (c.state != State::Idle || c.car < 0) continue;
+        if (c.eagerness >= share_) unpark(c);
+        else if (c.spot == kNone) park(c);
+    }
+}
+
+std::uint32_t Citizens::near(const Pool& pool, std::uint32_t from, float range) {
+    std::uint32_t b = kNone;
+    for (int i = 0; i < 40; ++i) {
+        b = pool.pick(random_);
+        if (b == kNone || random_.unit() < std::exp(-std::sqrt(flat2(buildings_[b].position, buildings_[from].position)) / range)) break;
+    }
+    return b;
+}
+
+void Citizens::makePlan(Citizen& c) {
+    const bool works = c.work != kNone;
+    float pick = random_.unit();
+    const PlanShare* chosen = nullptr;
+    const auto choose = [&](const auto& plans) {
+        chosen = &plans[0];
+        for (const PlanShare& p : plans) {
+            chosen = &p;
+            if ((pick -= p.share) < 0) break;
+        }
+    };
+    if (works) choose(kWorkerPlans);
+    else choose(kOtherPlans);
+    Stop stops[3];
+    std::uint32_t n = 0;
+    if (chosen->work) stops[n++] = Stop::Work;
+    if (chosen->shopping) stops[n++] = Stop::Shopping;
+    if (chosen->leisure) stops[n++] = Stop::Leisure;
+    for (std::uint32_t i = 0; i + 1 < n; ++i) std::swap(stops[i], stops[i + random_.below(n - i)]);
+
+    c.planned = 0;
+    c.plan[c.planned++] = Stop::Home;
+    for (std::uint32_t i = 0; i < n; ++i) {
+        c.plan[c.planned++] = stops[i];
+        // A trip for work leads from the workplace and back to it.
+        if (stops[i] == Stop::Work && c.duty != Visit::None && random_.unit() < rules_.dutyProbability[static_cast<std::size_t>(c.duty)]) {
+            c.plan[c.planned++] = Stop::Duty;
+            c.plan[c.planned++] = Stop::Work;
+        }
+    }
+}
+
+std::uint32_t Citizens::destination(const Citizen& c, Stop stop) {
+    const auto visit = [&](Visit v, float range) { return near(visits_[static_cast<std::size_t>(v)], c.place, range); };
+    switch (stop) {
+    case Stop::Home: return c.home;
+    case Stop::Work: return c.work;
+    case Stop::Shopping: return visit(Visit::Shopping, kShoppingRange);
+    case Stop::Leisure: return visit(Visit::Leisure, kLeisureRange);
+    case Stop::Duty: break;
+    }
+    const bool emergency = c.duty == Visit::Injury || c.duty == Visit::Fire || c.duty == Visit::Police;
+    return visits_[static_cast<std::size_t>(emergency ? Visit::Emergency : c.duty)].pick(random_);
+}
+
+void Citizens::park(Citizen& c) {
+    const Vec3 p = buildings_[c.place].position;
+    float best = kParkReach * kParkReach;
+    for (std::uint32_t i = 0; i < parking_.size(); ++i) {
+        if (parking_[i].taken) continue;
+        if (const float distance = flat2(parking_[i].position, p); distance < best) {
+            best = distance;
+            c.spot = i;
+        }
+    }
+    if (c.spot == kNone) return;
+    parking_[c.spot].taken = true;
+    ++parked_;
+}
+
+void Citizens::unpark(Citizen& c) {
+    if (c.spot == kNone) return;
+    parking_[c.spot].taken = false;
+    c.spot = kNone;
+    --parked_;
+}
+
+void Citizens::arrive(Citizen& c) {
+    c.place = c.target;
+    c.state = State::Idle;
+}
+
+bool Citizens::ride(std::uint32_t id, const Transit::Journey& chosen, Pedestrians& pedestrians, Transit& transit) {
+    Citizen& c = citizens_[id];
+    const Vec3 from = buildings_[c.place].position;
+    const std::optional<Transit::Journey> journey = chosen;
+    const Vec3 stop = transit.sites()[journey->from()].position;
+    if (pedestrians.depart(id, c.kind, from, stop)) {
+        journeys_[id] = *journey;
+        c.state = State::ToStop;
+        return true;
+    }
+    if (flat2(from, stop) > 20 * 20) return false; // no way there on foot
+    transit.wait(id, c.kind, *journey);
+    c.state = State::Riding;
+    return true;
+}
+
+void Citizens::leave(std::uint32_t id, Traffic& traffic, Pedestrians& pedestrians, Transit& transit) {
+    Citizen& c = citizens_[id];
+    if (c.planned == 0) makePlan(c);
+    const Stop stop = c.plan[c.planned - 1u];
+    const float cycle = random_.range(rules_.minCycle, rules_.maxCycle);
+    if (c.tries == 0) c.target = destination(c, stop);
+    const auto skip = [&] {
+        c.tries = 0;
+        c.timer = cycle;
+        // At home the citizen thinks of something else. Elsewhere the way home
+        // is what remains.
+        if (c.place == c.home) c.planned = 0;
+        else if (stop != Stop::Home && c.planned > 1) --c.planned;
+    };
+    if (c.target == kNone || c.target == c.place) return skip();
+
+    const Building &from = buildings_[c.place], &to = buildings_[c.target];
+    const bool close = flat2(from.position, to.position) <= kWalk * kWalk;
+    bool left = false, able = false;
+    if (stop == Stop::Duty || (c.planned > 1 && c.plan[c.planned - 1u] == Stop::Work && c.vehicle != c.car)) {
+        // Out with a vehicle of the employer, and back with the same.
+        if (stop == Stop::Duty) {
+            float weights = 0;
+            for (const Choice& o : choices_) weights += o.duty == c.duty && o.citizen == c.kind ? o.weight : 0;
+            float pick = random_.unit() * weights;
+            unpark(c);
+            for (const Choice& o : choices_)
+                if (o.duty == c.duty && o.citizen == c.kind) {
+                    c.vehicle = static_cast<std::int16_t>(o.model);
+                    if ((pick -= o.weight) < 0) break;
+                }
+        }
+        able = c.vehicle >= 0;
+    } else {
+        if (c.vehicle != c.car) {
+            unpark(c);
+            c.vehicle = c.car;
+        }
+        // FUN_100d18f0: the cheapest of the line, the car and walking. The
+        // walk is the straight distance at the pace of the citizen's model.
+        const float speed = pedestrians.speedOf(id, c.kind);
+        const float walk = std::sqrt(flat2(from.position, to.position)) / speed;
+        const Transit::Rider rider{speed, rules_.priceSignificance[c.kind] * priceMultiplier_, &random_};
+        // The car only for a trip of 100 s or more on foot: the route's time,
+        // a tenth of it again times the weight of prices, and the walks to
+        // and from the road.
+        std::optional<float> car;
+        std::vector<std::uint32_t> route;
+        if (c.car >= 0 && c.eagerness < share_ && walk >= kCarFrom && from.segment != kNone && to.segment != kNone && from.segment != to.segment) {
+            route = traffic.way(from.segment, to.segment);
+            if (!route.empty())
+                car = traffic.seconds(static_cast<std::uint16_t>(c.vehicle), route) * (1 + 0.1f * rider.significance) + (from.kerb + to.kerb) / speed;
+        }
+        if (const auto line = transit.plan(from.position, to.position, rider, car ? std::min(walk, *car) : walk)) {
+            left = ride(id, line->journey, pedestrians, transit);
+        } else if (car && *car < walk) {
+            const auto model = static_cast<std::uint16_t>(c.vehicle);
+            left = traffic.depart(id, model, std::move(route), tint_(model, id));
+            if (!left && ++c.tries < kMaxTries) {
+                c.timer = kRetry;
+                return;
+            }
+            if (left) {
+                c.state = State::Driving;
+                unpark(c);
+            }
+        } else {
+            // On foot. Further than 250 m the engine does not show the walk:
+            // the citizen is there at once.
+            if (close) left = pedestrians.depart(id, c.kind, from.position, to.position);
+            if (left) {
+                c.state = State::Walking;
+            } else {
+                arrive(c);
+                ++walked_;
+                left = true;
+            }
+        }
+    }
+    if (!left && able && from.segment != kNone && to.segment != kNone && from.segment != to.segment) {
+        const auto model = static_cast<std::uint16_t>(c.vehicle);
+        left = traffic.depart(id, model, from.segment, to.segment, tint_(model, id));
+        if (!left && ++c.tries < kMaxTries) {
+            c.timer = kRetry;
+            return;
+        }
+        if (left) {
+            c.state = State::Driving;
+            unpark(c);
+        }
+    }
+    if (!left) return skip();
+    c.tries = 0;
+    c.timer = cycle; // runs during the trip
+    --c.planned;
+}
+
+void Citizens::step(float seconds, Traffic& traffic, Pedestrians& pedestrians, Transit& transit) {
+    for (const std::uint32_t i : traffic.takeArrivals()) {
+        arrive(citizens_[i]);
+        park(citizens_[i]);
+        ++driven_;
+    }
+    for (const std::uint32_t i : pedestrians.takeArrivals()) {
+        Citizen& c = citizens_[i];
+        if (c.state == State::ToStop) {
+            const auto journey = journeys_.find(i);
+            transit.wait(i, c.kind, journey->second);
+            journeys_.erase(journey);
+            c.state = State::Riding;
+            continue;
+        }
+        ++(c.state == State::FromStop ? ridden_ : walked_);
+        arrive(c);
+    }
+    for (const Transit::Arrival& a : transit.takeArrivals()) {
+        Citizen& c = citizens_[a.citizen];
+        if (!a.next.empty()) {
+            // Changing lines: on foot to the other stop.
+            if (pedestrians.depart(a.citizen, c.kind, transit.sites()[a.stop].position, transit.sites()[a.next.from()].position)) {
+                c.state = State::ToStop;
+                journeys_[a.citizen] = a.next;
+            } else {
+                transit.wait(a.citizen, c.kind, a.next);
+            }
+            continue;
+        }
+        if (pedestrians.depart(a.citizen, c.kind, transit.sites()[a.stop].position, buildings_[c.target].position)) {
+            c.state = State::FromStop;
+        } else {
+            arrive(c);
+            ++ridden_;
+        }
+    }
+    for (const std::uint32_t i : transit.takeDeserters()) {
+        // Back to where they came from, until the next cycle.
+        Citizen& c = citizens_[i];
+        c.state = State::Idle;
+        c.timer = std::max(c.timer, rules_.minCycle / 2);
+        ++deserted_;
+    }
+    for (std::uint32_t i = 0; i < citizens_.size(); ++i) {
+        Citizen& c = citizens_[i];
+        c.timer -= seconds;
+        if (c.timer <= 0 && c.state == State::Idle) leave(i, traffic, pedestrians, transit);
+    }
+}
+
+void Citizens::appendParked(const Traffic& traffic, std::vector<Agent>& out) const {
+    for (std::uint32_t i = 0; i < citizens_.size(); ++i) {
+        const Citizen& c = citizens_[i];
+        if (c.spot == kNone || c.vehicle < 0) continue;
+        const auto model = static_cast<std::uint16_t>(c.vehicle);
+        const auto& units = traffic.models()[model].units;
+        if (units.size() > 1 || units[0].front + units[0].rear > 6.5f) continue; // too long for a spot
+        out.push_back({units[0].kind, 0, parking_[c.spot].position, parking_[c.spot].yaw, 0, tint_(model, i)});
+    }
+}
+
+} // namespace ocim

@@ -1,0 +1,703 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "ui/UiEngine.h"
+
+#include "core/ByteReader.h"
+#include "core/Log.h"
+#include "core/Paths.h"
+#include "core/Text.h"
+#include "script/Library.h"
+#include "script/StateMachine.h"
+#include "ui/Clock.h"
+#include "ui/Constants.h"
+#include "ui/Grid.h"
+#include "ui/Scene.h"
+#include "ui/Sound.h"
+
+#include <algorithm>
+#include <cmath>
+#include <ctime>
+#include <fstream>
+#include <sstream>
+
+namespace ocim::ui {
+
+namespace fs = std::filesystem;
+using script::Interpreter;
+using script::ScriptError;
+using Args = std::vector<Value>;
+
+namespace {
+
+const Value& arg(const Args& a, std::size_t i) {
+    static const Value none;
+    return i < a.size() ? a[i] : none;
+}
+
+Value object(const std::shared_ptr<script::Object>& o) { return Value(o); }
+
+std::string clean(std::string path) {
+    std::replace(path.begin(), path.end(), '\\', '/');
+    while (!path.empty() && path.front() == '/') path.erase(0, 1);
+    return path;
+}
+
+bool under(const std::string& path, const char* dir) { return toLower(path).starts_with(dir); }
+
+/// MAIN: the engine itself as scripts see it.
+class Main : public Bag {
+public:
+    explicit Main(UiEngine& engine) : Bag("Main"), engine_(engine) {}
+    bool call(Interpreter&, const std::string& name, const Args&, Value& result) override {
+        result = Value();
+        return name == "update" || name == "forceFramerate" || name == "captureScreen" || name == "test" || name == "move";
+    }
+    Value get(Interpreter& in, const std::string& name) override {
+        if (const auto it = props.find(name); it != props.end()) return it->second;
+        if (name == "waitMessages") return Value(false);
+        if (name == "fpsLimit") return Value(0.0);
+        if (name == "parameter") return Value(std::string());
+        if (name == "allocated_memory" || name == "reserved_memory") return Value(std::int64_t{0});
+        (void)engine_;
+        return Bag::get(in, name);
+    }
+
+private:
+    UiEngine& engine_;
+};
+
+} // namespace
+
+const char* mouseButtonName(int button) {
+    switch (button) {
+    case 0: return "MouseLeft";
+    case 1: return "MouseMiddle";
+    default: return "MouseRight";
+    }
+}
+
+UiEngine::UiEngine(const Vfs& vfs, fs::path userDir) : vfs_(vfs), userDir_(std::move(userDir)) {}
+
+UiEngine::~UiEngine() {
+    // Handlers and threads hold controls that hold the engine: drop them
+    // while it still exists.
+    window_.reset();
+    main_.reset();
+}
+
+fs::path UiEngine::diskPath(const std::string& userPath) const {
+    const std::string p = clean(userPath);
+    return userDir_ / utf8Path(p.substr(std::min<std::size_t>(p.size(), 9))); // after "userdata/"
+}
+
+std::optional<std::string> UiEngine::readFile(const std::string& pathIn) const {
+    const std::string path = clean(pathIn);
+    if (under(path, "userdata/")) {
+        std::ifstream f(diskPath(path), std::ios::binary);
+        if (!f) return std::nullopt;
+        std::stringstream s;
+        s << f.rdbuf();
+        return s.str();
+    }
+    if (under(path, "memory/")) {
+        const auto it = memory_.find(toLower(path));
+        if (it == memory_.end()) return std::nullopt;
+        return it->second;
+    }
+    if (!vfs_.exists(path)) return std::nullopt;
+    return vfs_.readText(path);
+}
+
+bool UiEngine::writeFile(const std::string& pathIn, const std::string& text, bool append) {
+    const std::string path = clean(pathIn);
+    in_.forgetFile(path);
+    if (under(path, "memory/")) {
+        std::string& m = memory_[toLower(path)];
+        m = append ? m + text : text;
+        return true;
+    }
+    if (!under(path, "userdata/")) return false; // the game's files stay as they are
+    const fs::path disk = diskPath(path);
+    std::error_code ec;
+    fs::create_directories(disk.parent_path(), ec);
+    std::ofstream f(disk, std::ios::binary | (append ? std::ios::app : std::ios::trunc));
+    f << text;
+    return static_cast<bool>(f);
+}
+
+bool UiEngine::fileExists(const std::string& pathIn) const {
+    const std::string path = clean(pathIn);
+    if (under(path, "userdata/")) {
+        std::error_code ec;
+        return fs::is_regular_file(diskPath(path), ec);
+    }
+    if (under(path, "memory/")) return memory_.contains(toLower(path));
+    return vfs_.exists(path);
+}
+
+std::vector<std::string> UiEngine::listFiles(const std::string& dirIn, const std::string& ext) const {
+    std::string dir = clean(dirIn);
+    while (!dir.empty() && dir.back() == '/') dir.pop_back();
+    std::vector<std::string> out;
+    const std::string e = toLower(ext);
+    if (under(dir + "/", "userdata/")) {
+        std::error_code ec;
+        for (fs::directory_iterator it(diskPath(dir), ec), end; !ec && it != end; it.increment(ec)) {
+            if (!it->is_regular_file(ec)) continue;
+            const std::string name = it->path().filename().generic_string();
+            if (e.empty() || toLower(name).ends_with(e)) out.push_back(name);
+        }
+    } else {
+        const std::string prefix = Vfs::normalise(dir) + "/";
+        for (auto it = vfs_.files().lower_bound(prefix); it != vfs_.files().end() && it->first.starts_with(prefix); ++it) {
+            const std::string rest = it->first.substr(prefix.size());
+            if (rest.find('/') != std::string::npos) continue;
+            if (e.empty() || rest.ends_with(e)) {
+                const std::string& original = it->second.path;
+                out.push_back(original.substr(original.size() - rest.size()));
+            }
+        }
+    }
+    std::sort(out.begin(), out.end());
+    return out;
+}
+
+std::shared_ptr<const Font> UiEngine::font(const std::string& dir, const std::string& language) {
+    try {
+        return Font::load(vfs_, dir, language);
+    } catch (const std::exception& e) {
+        in_.fail(std::string("font ") + dir + ": " + e.what());
+        return nullptr;
+    }
+}
+
+std::pair<int, int> UiEngine::textureSize(const std::string& pathIn) {
+    const std::string path = Vfs::normalise(clean(pathIn));
+    if (const auto it = textureSizes_.find(path); it != textureSizes_.end()) return it->second;
+    std::pair<int, int> size{0, 0};
+    try {
+        if (vfs_.exists(path)) {
+            const Bytes b = vfs_.read(path);
+            ByteReader r(b);
+            if (extension(path) == ".dds") {
+                r.skip(12);
+                size.second = static_cast<int>(r.u32());
+                size.first = static_cast<int>(r.u32());
+            } else if (extension(path) == ".bmp") {
+                r.skip(18);
+                size.first = static_cast<int>(r.u32());
+                size.second = std::abs(static_cast<int>(r.u32()));
+            }
+        }
+    } catch (const std::exception&) {
+    }
+    return textureSizes_[path] = size;
+}
+
+std::shared_ptr<const Bytes> UiEngine::soundData(const std::string& pathIn) {
+    const std::string path = Vfs::normalise(clean(pathIn));
+    if (const auto it = sounds.find(path); it != sounds.end()) return it->second;
+    std::shared_ptr<const Bytes> data;
+    try {
+        if (vfs_.exists(path)) data = std::make_shared<const Bytes>(vfs_.read(path));
+    } catch (const std::exception& e) {
+        log::warning("sound " + path + ": " + e.what());
+    }
+    return sounds[path] = data;
+}
+
+void UiEngine::enableSounds(bool on) { sounds_ = on; }
+
+void UiEngine::setMasterVolume(float volume) {
+    master_ = std::clamp(volume, 0.0f, 1.0f);
+    if (output_) output_->setMasterVolume(master_ * listener_);
+}
+
+void UiEngine::setListenerVolume(float volume) {
+    listener_ = std::clamp(volume, 0.0f, 1.0f);
+    if (output_) output_->setMasterVolume(master_ * listener_);
+}
+
+bool UiEngine::systemCursor() const {
+    if (!window_) return true;
+    const auto it = window_->props.find("systemCursor");
+    return it != window_->props.end() && it->second.truthy();
+}
+
+std::optional<std::string> UiEngine::takeUrl() { return std::exchange(url_, std::nullopt); }
+
+void UiEngine::forget(const Module* m) {
+    if (hovered_.lock().get() == m) hovered_.reset();
+    if (pressed_.lock().get() == m) pressed_.reset();
+    if (active_.lock().get() == m) active_.reset();
+}
+
+void UiEngine::setActive(const std::shared_ptr<Control>& control) {
+    const auto old = active_.lock();
+    if (old == control) return;
+    active_ = control;
+    if (old && !old->destroyed) in_.fire(old, "onDeactivate");
+    if (control) in_.fire(control, "onActivate");
+}
+
+void UiEngine::resetMouseDown() {
+    pressed_.reset();
+    pressedButton_ = -1;
+}
+
+void UiEngine::install() {
+    script::installLibrary(in_);
+    Interpreter& in = in_;
+    in.reader = [this](const std::string& path) { return readFile(path); };
+    in.writer = [this](const std::string& path, const std::string& text, bool append) { return writeFile(path, text, append); };
+
+    main_ = std::make_shared<Main>(*this);
+    in.constant("MAIN", object(main_));
+    in.constant("PLATFORM", Value("windows")); // the scripts know Windows and the rest; OpenCiM acts as the PC version
+    in.constant("OPENGL", Value(std::int64_t{1}));
+    installConstants(in);
+    in.constant("WHITE", Value(std::int64_t{0xFFFFFFFF}));
+    in.constant("BLACK", Value(std::int64_t{0xFF000000}));
+    in.constant("GRAY", Value(std::int64_t{0xFF808080}));
+    in.constant("RED", Value(std::int64_t{0xFFFF0000}));
+    in.constant("GREEN", Value(std::int64_t{0xFF00FF00}));
+    in.constant("BLUE", Value(std::int64_t{0xFF0000FF}));
+    in.constant("YELLOW", Value(std::int64_t{0xFFFFFF00}));
+    in.constant("PI", Value(3.14159265358979323846));
+    in.constant("GSCRIPT_VERSION", Value("4.0.1"));
+
+    // The window, its viewports and their controls.
+    in.define("new_window", [this](Interpreter&, const Args&) {
+        if (!window_) window_ = std::make_shared<Window>(*this);
+        return object(window_);
+    });
+    // new_viewport(video): a view of the window; new_viewport(control): a
+    // view drawn inside a control (the main menu's animation).
+    in.define("new_viewport", [this](Interpreter&, const Args& a) {
+        auto v = std::make_shared<Viewport>(*this);
+        v->visible = true;
+        v->setRect(0, 0, width_, height_);
+        if (const auto parent = std::dynamic_pointer_cast<Module>(arg(a, 0).object())) v->attach(parent);
+        else if (window_) window_->video->viewports.push_back(v);
+        return object(v);
+    });
+    const auto parentOf = [](const Value& v) { return std::dynamic_pointer_cast<Module>(v.object()); };
+    in.define("new_desktop", [this, parentOf](Interpreter&, const Args& a) {
+        auto d = std::make_shared<Desktop>(*this);
+        d->visible = true;
+        d->setRect(0, 0, width_, height_);
+        d->attach(parentOf(arg(a, 0)));
+        return object(d);
+    });
+    const auto control = [this, parentOf](const char* name, auto make) {
+        in_.define(name, [parentOf, make](Interpreter&, const Args& a) {
+            std::shared_ptr<Control> c = make();
+            c->attach(parentOf(arg(a, 0)));
+            return object(c);
+        });
+    };
+    control("new_control", [this] { return std::make_shared<Control>(*this); });
+    control("new_editControl", [this] {
+        auto e = std::make_shared<EditControl>(*this);
+        e->visible = true;
+        return e;
+    });
+    for (const char* kind : {"new_textControl", "new_gaugeControl", "new_pointerControl", "new_tracerControl", "new_pinControl",
+                             "new_graphControl", "new_mapControl", "new_mapViewport", "new_mapItem", "new_mapRoute", "new_tracerOrganizer"})
+        control(kind, [this, kind] { return std::make_shared<Control>(*this, std::string(kind).substr(4)); });
+
+    // Sounds and clocks.
+    installSounds(*this);
+    installClocks(*this);
+    installScene(*this);
+    installGrid(*this);
+
+    // Screen modes, members as GSystem.dll names them (width, height, bits,
+    // freq). OpenCiM's window stays the size the player gives it.
+    const auto mode = [](const DisplayMode& d) {
+        auto m = std::make_shared<Bag>("DisplayMode");
+        m->props["width"] = Value(static_cast<std::int64_t>(d.width));
+        m->props["height"] = Value(static_cast<std::int64_t>(d.height));
+        m->props["bits"] = Value(std::int64_t{32});
+        m->props["freq"] = Value(static_cast<std::int64_t>(d.freq));
+        return m;
+    };
+    in.define("display_modes", [this, mode](Interpreter&, const Args&) {
+        auto l = std::make_shared<script::List>();
+        if (displayModes.empty()) l->items.emplace_back(std::static_pointer_cast<script::Object>(mode({width_, height_, 60})));
+        for (const DisplayMode& d : displayModes) l->items.emplace_back(std::static_pointer_cast<script::Object>(mode(d)));
+        return Value(l);
+    });
+    in.define("current_display_mode", [this, mode](Interpreter&, const Args&) {
+        return object(mode(desktopMode.width ? desktopMode : DisplayMode{width_, height_, 60}));
+    });
+
+    // Files.
+    in.define("file_exists", [this](Interpreter&, const Args& a) { return Value(fileExists(arg(a, 0).toString())); });
+    in.define("read_file", [this](Interpreter&, const Args& a) { return Value(readFile(arg(a, 0).toString()).value_or("")); });
+    in.define("read_lines", [this](Interpreter&, const Args& a) {
+        auto l = std::make_shared<script::List>();
+        std::istringstream s(readFile(arg(a, 0).toString()).value_or(""));
+        for (std::string line; std::getline(s, line);) {
+            if (!line.empty() && line.back() == '\r') line.pop_back();
+            l->items.emplace_back(line);
+        }
+        return Value(l);
+    });
+    in.define("write_file", [this](Interpreter&, const Args& a) { return Value(writeFile(arg(a, 0).toString(), arg(a, 1).toString(), false)); });
+    in.define("copy_file", [this](Interpreter&, const Args& a) {
+        const auto text = readFile(arg(a, 0).toString());
+        return Value(text && writeFile(arg(a, 1).toString(), *text, false));
+    });
+    in.define("delete_file", [this](Interpreter&, const Args& a) {
+        const std::string p = clean(arg(a, 0).toString());
+        if (under(p, "memory/")) return Value(memory_.erase(toLower(p)) > 0);
+        if (!under(p, "userdata/")) return Value(false);
+        std::error_code ec;
+        return Value(fs::remove(diskPath(p), ec));
+    });
+    in.define("mkdir", [this](Interpreter&, const Args& a) {
+        const std::string p = clean(arg(a, 0).toString());
+        if (!under(p + "/", "userdata/")) return Value(false);
+        std::error_code ec;
+        fs::create_directories(diskPath(p), ec);
+        return Value(!ec);
+    });
+    in.define("rmdir", [this](Interpreter&, const Args& a) {
+        const std::string p = clean(arg(a, 0).toString());
+        if (!under(p + "/", "userdata/") || p.size() <= 9) return Value(false);
+        std::error_code ec;
+        fs::remove_all(diskPath(p), ec);
+        return Value(!ec);
+    });
+    in.define("list_files", [this](Interpreter&, const Args& a) {
+        auto l = std::make_shared<script::List>();
+        for (const auto& f : listFiles(arg(a, 0).toString(), a.size() > 1 ? a[1].toString() : "")) l->items.emplace_back(f);
+        return Value(l);
+    });
+    in.define("list_dirs", [this](Interpreter&, const Args& a) {
+        auto l = std::make_shared<script::List>();
+        std::string dir = clean(arg(a, 0).toString());
+        while (!dir.empty() && dir.back() == '/') dir.pop_back();
+        std::vector<std::string> names;
+        if (under(dir + "/", "userdata/")) {
+            std::error_code ec;
+            for (fs::directory_iterator it(diskPath(dir), ec), end; !ec && it != end; it.increment(ec))
+                if (it->is_directory(ec)) names.push_back(it->path().filename().generic_string());
+        } else {
+            const std::string prefix = Vfs::normalise(dir) + "/";
+            for (auto it = vfs_.files().lower_bound(prefix); it != vfs_.files().end() && it->first.starts_with(prefix); ++it) {
+                const std::string rest = it->first.substr(prefix.size());
+                const auto slash = rest.find('/');
+                if (slash == std::string::npos) continue;
+                const std::string original = it->second.path.substr(it->second.path.size() - rest.size(), slash);
+                if (names.empty() || toLower(names.back()) != toLower(original)) names.push_back(original);
+            }
+        }
+        std::sort(names.begin(), names.end());
+        names.erase(std::unique(names.begin(), names.end()), names.end());
+        for (const auto& n : names) l->items.emplace_back(n);
+        return Value(l);
+    });
+    in.define("init_userdata", [this](Interpreter&, const Args&) {
+        std::error_code ec;
+        fs::create_directories(userDir_, ec);
+        return Value();
+    });
+    in.define("getMyDocumentsFolder", [this](Interpreter&, const Args&) { return Value(userDir_.parent_path().generic_string()); });
+    in.define("updateFileSystem", [](Interpreter&, const Args&) { return Value(); });
+    in.define("changeFileExt", [](Interpreter&, const Args& a) {
+        const std::string f = arg(a, 0).toString();
+        return Value(stripExtension(f) + arg(a, 1).toString());
+    });
+    in.define("extractFileName", [](Interpreter&, const Args& a) {
+        std::string f = arg(a, 0).toString();
+        std::replace(f.begin(), f.end(), '\\', '/');
+        const auto slash = f.rfind('/');
+        return Value(slash == std::string::npos ? f : f.substr(slash + 1));
+    });
+    in.define("extractFileExt", [](Interpreter&, const Args& a) {
+        const std::string f = arg(a, 0).toString();
+        return Value(f.substr(stripExtension(f).size()));
+    });
+
+    // Text.
+    // A macro given as a value is read when the text is made (the
+    // achievements list passes "macro :: MAIN.$score.$totalTransported").
+    const auto patternArgs = [](Interpreter& in, const Args& a) {
+        Args values;
+        for (std::size_t i = 1; i < a.size(); ++i) values.push_back(a[i].callable() ? in.call(a[i]) : a[i]);
+        return values;
+    };
+    in.define("expandPattern", [patternArgs](Interpreter& in, const Args& a) {
+        return Value(expandPattern(arg(a, 0).toString(), patternArgs(in, a)));
+    });
+    in.define("escapePattern", [](Interpreter&, const Args& a) { return Value(escapePattern(arg(a, 0).toString())); });
+    in.define("formatText", [](Interpreter&, const Args& a) {
+        std::vector<std::uint32_t> colours;
+        if (const auto l = arg(a, 1).list())
+            for (const Value& v : l->items) colours.push_back(static_cast<std::uint32_t>(v.toInt()));
+        return Value(colourFormats(arg(a, 0).toString(), colours));
+    });
+
+    // Colours: color(gray), color(rgb, alpha), color(r, g, b[, alpha]).
+    in.define("color", [](Interpreter&, const Args& a) {
+        if (a.size() >= 3) {
+            const auto c = [&](std::size_t i) { return static_cast<std::uint32_t>(std::clamp<std::int64_t>(a[i].toInt(), 0, 255)); };
+            const std::uint32_t alpha = a.size() > 3 ? c(3) : 255;
+            return Value(static_cast<std::int64_t>(alpha << 24 | c(0) << 16 | c(1) << 8 | c(2)));
+        }
+        const std::int64_t v = arg(a, 0).toInt();
+        if (a.size() == 1 && v >= 0 && v <= 255) {
+            const auto g = static_cast<std::uint32_t>(v);
+            return Value(static_cast<std::int64_t>(0xFF000000u | g << 16 | g << 8 | g));
+        }
+        const auto alpha = static_cast<std::uint32_t>(std::clamp<std::int64_t>(a.size() > 1 ? a[1].toInt() : 255, 0, 255));
+        return Value(static_cast<std::int64_t>(alpha << 24 | (static_cast<std::uint32_t>(v) & 0xFFFFFF)));
+    });
+
+    // The rest of the engine.
+    in.define("quit", [this](Interpreter&, const Args&) {
+        quit_ = true;
+        return Value();
+    });
+    in.define("openURL", [this](Interpreter&, const Args& a) {
+        url_ = arg(a, 0).toString();
+        return Value();
+    });
+    in.define("loadStateMachine", [](Interpreter& in, const Args& a) {
+        const auto m = script::loadStateMachine(in, arg(a, 0).toString(), arg(a, 1).object());
+        return m ? object(m) : Value();
+    });
+    in.define("start_precise_timer", [](Interpreter&, const Args&) { return Value(); });
+    in.define("reset_precise_timer", [](Interpreter&, const Args&) { return Value(0.0); });
+
+    if (extend) extend(*this);
+}
+
+void UiEngine::start(int width, int height, const std::string& parameter) {
+    width_ = width;
+    height_ = height;
+    install();
+    std::static_pointer_cast<Bag>(main_)->props["parameter"] = Value(parameter);
+    in_.load("/metro/scripts/init.script", main_);
+}
+
+void UiEngine::resize(int width, int height) {
+    width_ = width;
+    height_ = height;
+}
+
+void UiEngine::every(std::weak_ptr<script::Object> owner, std::function<void(double)> fn) {
+    tickers_.emplace_back(std::move(owner), std::move(fn));
+}
+
+void UiEngine::update(double seconds) {
+    ++frame_;
+    seconds_ += seconds;
+    for (std::size_t i = 0; i < tickers_.size();) {
+        const auto owner = tickers_[i].first.lock();
+        if (!owner || owner->destroyed) {
+            tickers_.erase(tickers_.begin() + static_cast<std::ptrdiff_t>(i));
+            continue;
+        }
+        const auto fn = tickers_[i].second; // may add tickers
+        fn(seconds);
+        ++i;
+    }
+    in_.update(seconds);
+    if (!window_) return;
+    // Blends, and the pointer's control where the pointer is.
+    std::vector<std::shared_ptr<Module>> stack(window_->video->viewports.begin(), window_->video->viewports.end());
+    while (!stack.empty()) {
+        const auto m = stack.back();
+        stack.pop_back();
+        if (const auto c = std::dynamic_pointer_cast<Control>(m)) c->tick(seconds);
+        if (const auto d = std::dynamic_pointer_cast<Desktop>(m); d && d->mouse && !d->mouse->destroyed) {
+            const auto p = std::dynamic_pointer_cast<Control>(d->mouse->parent());
+            const double x = mouseX_ - (p ? p->screenLeft() : 0), y = mouseY_ - (p ? p->screenTop() : 0);
+            if (d->mouse->left != x || d->mouse->top != y) d->mouse->setRect(x, y, d->mouse->width, d->mouse->height);
+        }
+        stack.insert(stack.end(), m->children.begin(), m->children.end());
+    }
+}
+
+std::shared_ptr<Desktop> UiEngine::inputDesktop() const {
+    if (!window_) return nullptr;
+    for (auto it = window_->inputTargets.rbegin(); it != window_->inputTargets.rend(); ++it)
+        if (const auto d = it->lock(); d && !d->destroyed && d->visible) return d;
+    return nullptr;
+}
+
+std::shared_ptr<Control> UiEngine::hit(float x, float y) const {
+    if (!window_) return nullptr;
+    // The topmost visible control under the point, in the desktops that take
+    // input (the last added first).
+    const auto visit = [&](auto&& self, const std::shared_ptr<Control>& c, double ox, double oy) -> std::shared_ptr<Control> {
+        if (!c->visible || c->clickThrough || c->destroyed) return nullptr;
+        const double l = ox + c->left, t = oy + c->top;
+        for (auto it = c->children.rbegin(); it != c->children.rend(); ++it)
+            if (const auto child = std::dynamic_pointer_cast<Control>(*it))
+                if (auto found = self(self, child, l, t)) return found;
+        if (!c->clickThroughSelf && x >= l && y >= t && x < l + c->width && y < t + c->height) return c;
+        return nullptr;
+    };
+    std::vector<std::shared_ptr<Desktop>> seen;
+    for (auto it = window_->inputTargets.rbegin(); it != window_->inputTargets.rend(); ++it) {
+        const auto d = it->lock();
+        if (!d || d->destroyed || !d->visible || std::find(seen.begin(), seen.end(), d) != seen.end()) continue;
+        seen.push_back(d);
+        const auto p = std::dynamic_pointer_cast<Control>(d->parent());
+        const double ox = p ? p->screenLeft() : 0, oy = p ? p->screenTop() : 0;
+        // The desktop itself does not stop the pointer for those below it.
+        const double l = ox + d->left, t = oy + d->top;
+        for (auto c = d->children.rbegin(); c != d->children.rend(); ++c)
+            if (const auto child = std::dynamic_pointer_cast<Control>(*c))
+                if (auto found = visit(visit, child, l, t)) return found;
+    }
+    for (const auto& d : seen)
+        if (x >= d->screenLeft() && y >= d->screenTop() && x < d->screenLeft() + d->width && y < d->screenTop() + d->height) return d;
+    return nullptr;
+}
+
+void UiEngine::mouseMove(float x, float y) {
+    const float dx = x - mouseX_, dy = y - mouseY_;
+    mouseX_ = x;
+    mouseY_ = y;
+    if (const auto p = pressed_.lock(); p && !p->destroyed && pressedButton_ >= 0) {
+        const Args args{Value(static_cast<double>(x) - p->screenLeft()), Value(static_cast<double>(y) - p->screenTop()),
+                        Value(static_cast<double>(dx)), Value(static_cast<double>(dy))};
+        in_.fire(p, "onMouseDrag", Value(), args);
+        if (const auto target = std::dynamic_pointer_cast<Control>(p->dragTarget.object()))
+            target->setRect(target->left + dx, target->top + dy, target->width, target->height);
+    }
+    const auto now = hit(x, y);
+    const auto before = hovered_.lock();
+    if (now != before) {
+        hovered_ = now;
+        if (before && !before->destroyed) in_.fire(before, "onMouseOut");
+        if (now && now->enabled) in_.fire(now, "onMouseOver");
+    }
+    if (now && now->enabled)
+        in_.fire(now, "onMouseMove", Value(), {Value(static_cast<double>(x) - now->screenLeft()), Value(static_cast<double>(y) - now->screenTop())});
+}
+
+void UiEngine::mouseButton(int button, bool down) {
+    const std::string name = mouseButtonName(button);
+    if (down) {
+        const auto c = hit(mouseX_, mouseY_);
+        if (std::getenv("OPENCIM_TRACE_STATES"))
+            std::fprintf(stderr, "press on %s \"%s\" enabled %d handlers %zu\n", c ? c->className().c_str() : "-", c ? c->text.c_str() : "", c ? c->enabled : 0,
+                         c ? c->handlers.size() : 0);
+        if (!c || !c->enabled) {
+            sendKey("keyDown", name);
+            return;
+        }
+        pressed_ = c;
+        pressedButton_ = button;
+        pressX_ = mouseX_;
+        pressY_ = mouseY_;
+        if (c->canActivate) setActive(c);
+        in_.fire(c, "mouseDown", Value(name));
+        sendKey("keyDown", name); // mouse buttons are keys too (controls.keys: "MouseMiddle")
+    } else {
+        sendKey("keyUp", name);
+        const auto p = pressed_.lock();
+        if (button == pressedButton_) {
+            pressed_.reset();
+            pressedButton_ = -1;
+        }
+        if (p && !p->destroyed) in_.fire(p, "mouseUp", Value(name));
+    }
+}
+
+void UiEngine::mouseWheel(float steps) {
+    // The wheel is a key for the game (controls.keys: "MouseWheelUp").
+    const std::string name = steps > 0 ? "MouseWheelUp" : "MouseWheelDown";
+    if (const auto c = hit(mouseX_, mouseY_); c && c->enabled) in_.fire(c, "mouseDown", Value(name));
+    sendKey("keyDown", name);
+    sendKey("keyUp", name);
+}
+
+void UiEngine::sendKey(const std::string& event, const std::string& name) {
+    if (window_) in_.fire(window_, event, Value(name));
+    const auto desktop = inputDesktop();
+    if (!desktop) return;
+    // The active control and the controls holding it, up to its desktop.
+    std::vector<std::shared_ptr<Module>> chain;
+    if (const auto a = active_.lock(); a && !a->destroyed) {
+        for (std::shared_ptr<Module> m = a; m; m = m->parent()) {
+            chain.push_back(m);
+            if (m == desktop) break;
+        }
+        if (chain.back() != desktop) chain.clear(); // active elsewhere: the desktop alone
+    }
+    if (chain.empty()) chain.push_back(desktop);
+    for (const auto& m : chain)
+        if (!m->destroyed) in_.fire(m, event, Value(name));
+}
+
+void UiEngine::key(const std::string& name, bool down, bool repeat) {
+    if (down) {
+        if (const auto e = std::dynamic_pointer_cast<EditControl>(active_.lock()); e && !e->destroyed && inputDesktop())
+            if (e->key(in_, name)) return;
+        sendKey(repeat ? "keyRepeat" : "keyDown", name);
+        if (!repeat)
+            if (const auto a = active_.lock(); a && !a->destroyed) in_.fire(a, "onKeyDown", Value(), {Value(name)});
+    } else {
+        sendKey("keyUp", name);
+        if (const auto a = active_.lock(); a && !a->destroyed) in_.fire(a, "onKeyUp", Value(), {Value(name)});
+    }
+}
+
+void UiEngine::text(const std::string& utf8) {
+    const auto e = std::dynamic_pointer_cast<EditControl>(active_.lock());
+    if (!e || e->destroyed || !inputDesktop()) return;
+    for (std::size_t i = 0; i < utf8.size();) e->type(in_, nextChar(utf8, i));
+}
+
+bool UiEngine::clickText(const std::string& text) {
+    // "@X,Y" clicks there; "#PART" the control whose picture's path has
+    // PART (buttons without text); otherwise the control showing the text.
+    if (text.starts_with("@")) {
+        const auto comma = text.find(',');
+        if (comma == std::string::npos) return false;
+        mouseMove(std::stof(text.substr(1, comma - 1)), std::stof(text.substr(comma + 1)));
+        mouseButton(0, true);
+        mouseButton(0, false);
+        return true;
+    }
+    const bool byImage = text.starts_with("#");
+    const std::string want = toLower(byImage ? text.substr(1) : text);
+    std::shared_ptr<Control> found;
+    const auto look = [&](auto&& self, const std::shared_ptr<Module>& m) -> void {
+        if (!m->visible) return;
+        if (const auto c = std::dynamic_pointer_cast<Control>(m);
+            c && (byImage ? toLower(c->image).find(want) != std::string::npos : toLower(c->text) == want))
+            found = c;
+        for (const auto& child : m->children) self(self, child);
+    };
+    for (const auto& v : window_->video->viewports) look(look, v);
+    if (!found) return false;
+    const float x = static_cast<float>(found->screenLeft() + found->width / 2), y = static_cast<float>(found->screenTop() + found->height / 2);
+    if (const auto h = hit(x, y); h != found)
+        log::info("click on \"" + text + "\" lands on " + (h ? h->className() + " " + std::to_string(static_cast<int>(h->screenLeft())) + "," +
+                                                                 std::to_string(static_cast<int>(h->screenTop())) + " " + std::to_string(static_cast<int>(h->width)) + "x" +
+                                                                 std::to_string(static_cast<int>(h->height)) + " " + h->image
+                                                           : std::string("nothing")));
+    mouseMove(x, y);
+    mouseButton(0, true);
+    mouseButton(0, false);
+    return true;
+}
+
+bool UiEngine::act(const std::string& action) {
+    if (action.starts_with("key:")) {
+        key(action.substr(4), true, false);
+        key(action.substr(4), false, false);
+        return true;
+    }
+    if (action.starts_with("click:")) return clickText(action.substr(6));
+    return false;
+}
+
+} // namespace ocim::ui

@@ -1,0 +1,218 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "Synthetic.h"
+#include "formats/Bmp.h"
+#include "formats/Dds.h"
+#include "formats/GridMap.h"
+#include "formats/Material.h"
+#include "formats/ObjectMesh.h"
+#include "formats/Skeleton.h"
+
+#include <doctest/doctest.h>
+
+#include <cmath>
+
+using namespace ocim;
+using synthetic::Writer;
+
+namespace {
+
+/// Feeds every prefix and every single-byte corruption to a parser.
+template <class Parser>
+void abuse(const Bytes& good, Parser parse) {
+    const auto attempt = [&](const Bytes& b) {
+        try {
+            parse(b);
+        } catch (const FormatError&) {
+        }
+    };
+    for (std::size_t n = 0; n < good.size(); ++n) attempt(Bytes(good.begin(), good.begin() + static_cast<std::ptrdiff_t>(n)));
+    for (std::size_t i = 0; i < good.size(); ++i) {
+        Bytes bad = good;
+        bad[i] ^= 0xFF;
+        attempt(bad);
+    }
+}
+
+} // namespace
+
+TEST_SUITE("formats") {
+
+TEST_CASE("reader is little-endian and bounds-checked") {
+    const Bytes b{1, 2, 3, 4, 0xFF, 0xFF};
+    ByteReader r(b);
+    CHECK(r.u32() == 0x04030201u);
+    CHECK(r.i16() == -1);
+    CHECK(r.atEnd());
+    CHECK_THROWS_AS(r.u8(), FormatError);
+}
+
+TEST_CASE("object") {
+    const ObjectMesh o = ObjectMesh::parse(synthetic::object());
+    CHECK(o.name == "shape");
+    REQUIRE(o.mesh.vertices.size() == 3);
+    CHECK(o.mesh.vertices[2].position.y == 4);
+    CHECK(o.mesh.vertices[1].uv.y == 0.5f);
+    CHECK(o.mesh.hasUv2);
+    CHECK(o.mesh.vertices[2].uv2.x == 1);
+    CHECK(o.mesh.indices == std::vector<std::uint32_t>{0, 1, 2});
+    REQUIRE(o.mesh.subMeshes.size() == 1);
+    CHECK(o.mesh.subMeshes[0].material == "paint");
+    CHECK(o.mesh.subMeshes[0].indexCount == 3);
+    CHECK(o.secondary.vertices.empty());
+    REQUIRE(o.nodes.size() == 1);
+    CHECK(o.nodes[0].name == "s-1");
+    CHECK(o.nodes[0].position.z == 3);
+    CHECK(o.boundsMin.x == -1);
+    CHECK(o.boundsMax.x == 2);
+    CHECK_THROWS_AS(ObjectMesh::parse(synthetic::object(3)), FormatError); // index out of range
+    abuse(synthetic::object(), ObjectMesh::parse);
+}
+
+TEST_CASE("material alpha modes and flags") {
+    CHECK(Material::parse(synthetic::material(0, false)).alpha == Material::Alpha::None);
+    CHECK(Material::parse(synthetic::material(1, false)).alpha == Material::Alpha::Test);
+    CHECK(Material::parse(synthetic::material(8, true)).alpha == Material::Alpha::Test);
+    CHECK(Material::parse(synthetic::material(8, false)).alpha == Material::Alpha::Blend);
+    const Material m = Material::parse(synthetic::material(0, false, 0x600));
+    CHECK(m.name == "paint");
+    CHECK(m.diffuse == "paint.dds");
+    CHECK(m.normal == "paint_n.dds");
+    CHECK(m.specular.empty());
+    CHECK(m.opacity == 1);
+    CHECK(m.swapUv());
+    CHECK(m.decal());
+    abuse(synthetic::material(8, true), Material::parse);
+}
+
+TEST_CASE("grid") {
+    const Bytes data = synthetic::grid(4, 3, {"house", "tree"}, {{0, 3, 1, 2, -300}, {1, 0, 3, 1, 512, 1, 2}}, 768, 0x2F09);
+    const GridMap g = GridMap::parse(data);
+    CHECK(g.width == 4);
+    CHECK(g.depth == 3);
+    CHECK(g.cellSize == 3);
+    CHECK(g.names == std::vector<std::string>{"house", "tree"});
+    CHECK(g.labels == std::vector<std::string>{"Elm", "Oak Road"});
+    CHECK(g.cell(3, 2).height == 768);
+    CHECK(g.cell(0, 0).water());
+    CHECK(g.cell(0, 0).coverMask() == 15);
+    CHECK(g.cell(0, 0).yard());
+    CHECK(g.cell(0, 0).surface() == 1);
+    REQUIRE(g.items.size() == 2);
+    CHECK(g.items[0].rotation == 3);
+    CHECK(g.items[0].height == -300);
+    CHECK(g.items[1].name == 1);
+    CHECK(g.items[1].parent == 1);
+    CHECK(g.items[1].textureVariation() == 2);
+    CHECK_THROWS_AS(GridMap::parse(synthetic::grid(2, 2, {"a"}, {{1, 0, 0, 0}})), FormatError);            // unknown name
+    CHECK_THROWS_AS(GridMap::parse(synthetic::grid(2, 2, {"a"}, {{0, 0, 0, 0, 512, 1}})), FormatError);    // own parent
+    abuse(data, GridMap::parse);
+}
+
+TEST_CASE("the population is read from a saved map") {
+    CHECK(GridMap::parse(synthetic::grid(1, 1, {}, {})).citizens == 0);
+    Bytes data = synthetic::grid(1, 1, {}, {});
+    Writer w;
+    w.chunk(0x07070000, Writer().u32(1234).zeros(28));
+    data.insert(data.end(), w.data.begin(), w.data.end());
+    const std::uint32_t size = static_cast<std::uint32_t>(data.size()) - 8;
+    for (std::size_t i = 0; i < 4; ++i) data[4 + i] = static_cast<std::uint8_t>(size >> (8 * i));
+    CHECK(GridMap::parse(data).citizens == 1234);
+}
+
+TEST_CASE("the lines are read from a saved map") {
+    const auto saved = [](std::uint32_t item, std::uint32_t name) {
+        Writer stops, line, w;
+        for (const std::uint32_t i : {2u, item}) stops.chunk(0x07060220, Writer().u32(i).zeros(16));
+        line.f32(40).u32(0).f32(0.3f).u32(1).u32(2).f32(60).f32(380).u32(7).u32(1).raw(stops.data);
+        line.chunk(0x07060210, Writer().u32(9).u32(2).zeros(40).u32(2).u32(0).u32(3).u32(1).u32(0x10000 | name));
+        w.chunk(0x07060000, Writer().u32(3).u32(1).u32(1).u32(2).chunk(0x07060100, Writer().text(std::string_view("a\0bus\0cart\0", 11)).zeros(1)).chunk(0x07060200, line));
+        Bytes data = synthetic::grid(2, 2, {"stop"}, {{0, 0, 0, 0}, {0, 0, 1, 0}, {0, 0, 1, 1}});
+        data.insert(data.end(), w.data.begin(), w.data.end());
+        const std::uint32_t size = static_cast<std::uint32_t>(data.size()) - 8;
+        for (std::size_t i = 0; i < 4; ++i) data[4 + i] = static_cast<std::uint8_t>(size >> (8 * i));
+        return data;
+    };
+    const GridMap g = GridMap::parse(saved(3, 2));
+    REQUIRE(g.lines.size() == 1);
+    CHECK(g.lines[0].type == 0);
+    CHECK(g.lines[0].active);
+    CHECK(g.lines[0].stops == std::vector<std::uint32_t>{1, 2});
+    REQUIRE(g.lines[0].vehicles.size() == 1);
+    CHECK(g.lines[0].vehicles[0].lastStop == 1);
+    CHECK(g.lines[0].vehicles[0].units == std::vector<std::string>{"bus", "cart"});
+    CHECK_THROWS_AS(GridMap::parse(saved(4, 2)), FormatError); // unknown item
+    CHECK_THROWS_AS(GridMap::parse(saved(3, 3)), FormatError); // unknown vehicle
+    abuse(saved(3, 2), GridMap::parse);
+}
+
+TEST_CASE("skeleton and animation") {
+    // A quarter turn about y. Files hold the conjugate rotation.
+    const float q = std::sqrt(0.5f);
+    const auto bone = [](const char* name, std::uint32_t parent, std::initializer_list<float> pose) {
+        return Writer().fixed(name, 32).u32(parent).floats(pose);
+    };
+    Writer body;
+    body.fixed("figure", 32).u32(2);
+    body.chunk(0x02201000, bone("root", 0xFFFFFFFF, {0, 1, 0, 1, 1, 1, 0, -q, 0, q}));
+    body.chunk(0x02201000, bone("arm", 0, {0, 0, 2, 1, 1, 1, 0, 0, 0, 1}));
+    const Bytes data = Writer().chunk(0x02200000, body).data;
+    const Skeleton s = Skeleton::parse(data);
+    REQUIRE(s.bones.size() == 2);
+    CHECK(s.bones[1].parent == 0);
+    const auto world = s.worldMatrices({s.bones[0].rest, s.bones[1].rest});
+    const Vec3 tip = world[1].point({0, 0, 0}); // 2 m along z, turned to x
+    CHECK(tip.x == doctest::Approx(2));
+    CHECK(tip.y == doctest::Approx(1));
+    CHECK(tip.z == doctest::Approx(0));
+    abuse(data, Skeleton::parse);
+
+    const auto key = [](float x) { return Writer().floats({x, 0, 0, 1, 1, 1, 0, 0, 0, 1}); };
+    Writer track;
+    track.fixed("arm", 32).u32(3).chunk(0x02301010, key(0)).chunk(0x02301010, key(4)).chunk(0x02301010, key(0));
+    const Bytes walk = Writer().chunk(0x02300000, Writer().fixed("walk", 32).u32(1).f32(2).chunk(0x02301000, track)).data;
+    const Animation a = Animation::parse(walk);
+    CHECK(a.duration == 2);
+    const auto poses = a.sample(s, 0.5f);
+    CHECK(poses[1].position.x == doctest::Approx(2));
+    CHECK(poses[0].position.y == doctest::Approx(1)); // no track: rest pose
+    abuse(walk, Animation::parse);
+}
+
+TEST_CASE("DDS") {
+    SUBCASE("DXT1 with mips") {
+        // Red and blue end points; row 0 uses the four palette entries.
+        const Bytes data = synthetic::ddsHeader(4, 4, 3, "DXT1").u16(0xF800).u16(0x001F).u32(0xE4).zeros(16).data;
+        const DdsImage img = DdsImage::parse(data);
+        CHECK(img.levels.size() == 3);
+        const Bytes px = img.toRgba();
+        CHECK(Bytes(px.begin(), px.begin() + 16) == Bytes{255, 0, 0, 255, 0, 0, 255, 255, 170, 0, 85, 255, 85, 0, 170, 255});
+        CHECK(img.toRgba(2).size() == 4);
+        abuse(data, [](ByteView b) { (void)DdsImage::parse(b).toRgba(); });
+    }
+    SUBCASE("DXT1 transparent entry") {
+        const Bytes px = DdsImage::parse(synthetic::ddsHeader(4, 4, 1, "DXT1").u16(0).u16(0xFFFF).u32(3).data).toRgba();
+        CHECK(px[3] == 0);
+        CHECK(px[7] == 255);
+    }
+    SUBCASE("DXT5 alpha") {
+        const Bytes px = DdsImage::parse(synthetic::ddsHeader(4, 4, 1, "DXT5").u8(200).u8(60).u8(1).zeros(5).u16(0xFFFF).zeros(6).data).toRgba();
+        CHECK(px[3] == 60);
+        CHECK(px[7] == 200);
+        CHECK(px[0] == 255);
+    }
+    SUBCASE("uncompressed") {
+        const Bytes px = DdsImage::parse(synthetic::ddsHeader(1, 1, 1, "", 32).u32(0x80FF4020).data).toRgba();
+        CHECK(px == Bytes{0xFF, 0x40, 0x20, 0x80});
+    }
+    CHECK_THROWS_AS(DdsImage::parse(synthetic::ddsHeader(4, 4, 1, "ABCD").zeros(16).data), FormatError);
+}
+
+TEST_CASE("BMP rows are padded and stored bottom up") {
+    const BmpImage img = BmpImage::parse(synthetic::bmp24(1, 2, {0x112233, 0x445566}));
+    CHECK(img.rgba == Bytes{0x44, 0x55, 0x66, 255, 0x11, 0x22, 0x33, 255});
+    const BmpImage flipped = BmpImage::parse(synthetic::bmp24(1, -2, {0x112233, 0x445566}));
+    CHECK(flipped.rgba[0] == 0x11);
+    abuse(synthetic::bmp24(2, 2, {1, 2, 3, 4}), BmpImage::parse);
+}
+
+}

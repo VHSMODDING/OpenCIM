@@ -1,0 +1,289 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "sim/Pedestrians.h"
+
+#include <algorithm>
+#include <cmath>
+#include <queue>
+#include <unordered_map>
+
+namespace ocim {
+
+Pavements Pavements::build(const City& city, const RoadNetwork& network) {
+    Pavements p;
+    p.width = city.map.width;
+    p.depth = city.map.depth;
+    p.cellSize = city.map.cellSize;
+    p.walkable.assign(std::size_t(p.width) * p.depth, 0);
+    p.cost.assign(p.walkable.size(), 0);
+    for (std::size_t i = 0; i < p.cost.size(); ++i)
+        if (const auto& cell = city.map.cells[i]; !cell.water() && cell.coverMask() != 15) p.cost[i] = kOpen;
+    for (const Placement& o : city.placements) {
+        const bool alley = o.def->type == "GRID_ITEM_ALLEY";
+        // Only tiles that lie on the ground: not bridges or ramps.
+        if (!o.def->covers || (!alley && !isCarRoad(*o.def)) || o.def->type.ends_with("RAMP") || o.def->type == "GRID_ITEM_EXPRESS_ROAD") continue;
+        const bool swap = static_cast<int>(std::lround(o.yaw / (kPi / 2))) & 1;
+        const int w = swap ? o.def->length : o.def->width, l = swap ? o.def->width : o.def->length;
+        const int x0 = static_cast<int>(std::lround(o.position.x / p.cellSize - static_cast<float>(w) / 2));
+        const int z0 = static_cast<int>(std::lround(o.position.z / p.cellSize - static_cast<float>(l) / 2));
+        for (int z = std::max(0, z0); z < std::min(z0 + l, static_cast<int>(p.depth)); ++z)
+            for (int x = std::max(0, x0); x < std::min(x0 + w, static_cast<int>(p.width)); ++x) {
+                const auto& cell = city.map.cell(static_cast<std::uint32_t>(x), static_cast<std::uint32_t>(z));
+                if (cell.coverMask() == 15 && !cell.water()) p.walkable[static_cast<std::size_t>(z) * p.width + static_cast<std::size_t>(x)] = 1;
+            }
+    }
+    for (std::size_t i = 0; i < p.cost.size(); ++i)
+        if (p.walkable[i]) p.cost[i] = kPavement;
+    // Keep 2.2 m between a cell's centre and the middle of any lane.
+    const auto& segments = network.segments();
+    for (std::uint32_t i = 0; i < segments.size(); ++i) {
+        const std::uint8_t effort = network.lanes()[segments[i].lane].intersection ? kJunction : kRoadway;
+        const int steps = std::max(1, static_cast<int>(std::ceil(segments[i].length / 0.75f)));
+        for (int k = 0; k <= steps; ++k) {
+            const Vec3 q = network.position(i, segments[i].length * static_cast<float>(k) / static_cast<float>(steps));
+            const int cx = static_cast<int>(q.x / p.cellSize), cz = static_cast<int>(q.z / p.cellSize);
+            for (int z = std::max(0, cz - 1); z <= std::min(cz + 1, static_cast<int>(p.depth) - 1); ++z)
+                for (int x = std::max(0, cx - 1); x <= std::min(cx + 1, static_cast<int>(p.width) - 1); ++x) {
+                    const float dx = (static_cast<float>(x) + 0.5f) * p.cellSize - q.x, dz = (static_cast<float>(z) + 0.5f) * p.cellSize - q.z;
+                    if (dx * dx + dz * dz >= 2.2f * 2.2f) continue;
+                    const std::size_t cell = static_cast<std::size_t>(z) * p.width + static_cast<std::size_t>(x);
+                    p.walkable[cell] = 0;
+                    if (p.cost[cell] && p.cost[cell] != kJunction) p.cost[cell] = effort;
+                }
+        }
+    }
+    return p;
+}
+
+std::int64_t Pavements::closest(Vec3 point, int reach) const {
+    const int x0 = static_cast<int>(point.x / cellSize), z0 = static_cast<int>(point.z / cellSize);
+    std::int64_t best = -1;
+    int least = reach * reach + 1;
+    for (int z = std::max(0, z0 - reach); z <= std::min(z0 + reach, static_cast<int>(depth) - 1); ++z)
+        for (int x = std::max(0, x0 - reach); x <= std::min(x0 + reach, static_cast<int>(width) - 1); ++x) {
+            const std::size_t i = static_cast<std::size_t>(z) * width + static_cast<std::size_t>(x);
+            if (cost[i] != kPavement && cost[i] != kOpen) continue;
+            // Prefer the street side of a building.
+            const int d = (x - x0) * (x - x0) + (z - z0) * (z - z0) + (cost[i] == kOpen ? 20 : 0);
+            if (d < least) {
+                least = d;
+                best = static_cast<std::int64_t>(i);
+            }
+        }
+    return best;
+}
+
+std::vector<std::uint32_t> Pavements::path(std::uint32_t from, std::uint32_t to) const {
+    struct Node { float cost; std::uint32_t before; bool done; };
+    std::unordered_map<std::uint32_t, Node> nodes;
+    using Entry = std::pair<float, std::uint32_t>;
+    std::priority_queue<Entry, std::vector<Entry>, std::greater<>> open;
+    const int tx = static_cast<int>(to % width), tz = static_cast<int>(to / width);
+    const auto left = [&](int x, int z) {
+        const auto dx = static_cast<float>(x - tx), dz = static_cast<float>(z - tz);
+        return std::sqrt(dx * dx + dz * dz) * kPavement;
+    };
+    const float limit = 3 * left(static_cast<int>(from % width), static_cast<int>(from / width)) + 40 * kPavement;
+    nodes[from] = {0, from, false};
+    open.push({0, from});
+    while (!open.empty()) {
+        const std::uint32_t i = open.top().second;
+        open.pop();
+        Node& node = nodes[i];
+        if (node.done) continue;
+        node.done = true;
+        const float spent = node.cost;
+        if (i == to) {
+            std::vector<std::uint32_t> way;
+            for (std::uint32_t k = to; k != from; k = nodes[k].before) way.push_back(k);
+            return way;
+        }
+        const int x = static_cast<int>(i % width), z = static_cast<int>(i / width);
+        const auto effort = [&](int cx, int cz) -> std::uint8_t {
+            return cx < 0 || cz < 0 || cx >= static_cast<int>(width) || cz >= static_cast<int>(depth) ? 0 : cost[static_cast<std::size_t>(cz) * width + static_cast<std::size_t>(cx)];
+        };
+        for (int dz = -1; dz <= 1; ++dz)
+            for (int dx = -1; dx <= 1; ++dx) {
+                const std::uint8_t e = effort(x + dx, z + dz);
+                if ((!dx && !dz) || !e) continue;
+                if (dx && dz && (!effort(x + dx, z) || !effort(x, z + dz))) continue; // no cutting of corners
+                const float total = spent + static_cast<float>(e) * (dx && dz ? 1.414f : 1.0f);
+                const float guess = total + left(x + dx, z + dz);
+                if (guess > limit) continue;
+                const std::uint32_t k = static_cast<std::uint32_t>(z + dz) * width + static_cast<std::uint32_t>(x + dx);
+                const auto [it, added] = nodes.try_emplace(k, Node{total, i, false});
+                if (!added) {
+                    if (it->second.done || it->second.cost <= total) continue;
+                    it->second = {total, i, false};
+                }
+                open.push({guess, k});
+            }
+    }
+    return {};
+}
+
+Pedestrians::Pedestrians(Pavements pavements, std::vector<Model> models, std::vector<float> cellWeights, std::uint64_t seed)
+    : pavements_(std::move(pavements)), models_(std::move(models)), random_(seed) {
+    float total = 0;
+    for (std::uint32_t i = 0; i < pavements_.walkable.size(); ++i) {
+        const float weight = i < cellWeights.size() ? cellWeights[i] : 1;
+        if (!pavements_.walkable[i] || weight <= 0) continue;
+        total += weight;
+        cells_.push_back(i);
+        cumulative_.push_back(total);
+    }
+}
+
+Vec3 Pedestrians::goal(const Person& p) const {
+    // Keep to one's own side so that people do not walk in single file.
+    const float l = std::sqrt(static_cast<float>(p.dx * p.dx + p.dz * p.dz));
+    const float ox = l > 0 ? -static_cast<float>(p.dz) / l * p.side : 0, oz = l > 0 ? static_cast<float>(p.dx) / l * p.side : 0;
+    return {(static_cast<float>(p.x) + 0.5f) * pavements_.cellSize + ox, 0, (static_cast<float>(p.z) + 0.5f) * pavements_.cellSize + oz};
+}
+
+int Pedestrians::modelOf(std::uint32_t citizen, std::uint8_t kind) const {
+    std::uint32_t suited = 0;
+    for (const Model& m : models_) suited += m.citizens >> kind & 1u;
+    if (!suited) return -1;
+    std::uint32_t pick = citizen % suited;
+    for (std::size_t i = 0; i < models_.size(); ++i)
+        if (models_[i].citizens >> kind & 1u && pick-- == 0) return static_cast<int>(i);
+    return -1;
+}
+
+Agent Pedestrians::standing(std::uint32_t citizen, std::uint8_t kind, Vec3 position, float yaw) const {
+    Agent a;
+    a.kind = models_[static_cast<std::size_t>(std::max(0, modelOf(citizen, kind)))].kind;
+    a.position = position;
+    a.yaw = yaw;
+    return a;
+}
+
+bool Pedestrians::depart(std::uint32_t citizen, std::uint8_t kind, Vec3 from, Vec3 to) {
+    constexpr int kDoor = 14; // cells from the middle of a building to the outside
+    const int model = modelOf(citizen, kind);
+    const std::int64_t a = pavements_.closest(from, kDoor), b = pavements_.closest(to, kDoor);
+    if (model < 0 || a < 0 || b < 0 || a == b) return false;
+    Person p;
+    p.path = pavements_.path(static_cast<std::uint32_t>(a), static_cast<std::uint32_t>(b));
+    if (p.path.empty()) return false;
+    p.citizen = citizen;
+    p.model = static_cast<std::uint16_t>(model);
+    p.x = static_cast<int>(a % pavements_.width);
+    p.z = static_cast<int>(a / pavements_.width);
+    p.side = random_.range(-0.6f, 0.9f);
+    p.phase = random_.unit();
+    p.position = goal(p);
+    choose(p);
+    people_.push_back(std::move(p));
+    return true;
+}
+
+void Pedestrians::setStrollers(std::size_t count) {
+    if (models_.empty() || cells_.empty()) return;
+    std::erase_if(people_, [&](const Person& p) { return p.citizen == kStroller && strollers_ > count && strollers_--; });
+    for (; strollers_ < count; ++strollers_) {
+        const float pick = random_.unit() * cumulative_.back();
+        const auto i = std::min<std::size_t>(static_cast<std::size_t>(std::upper_bound(cumulative_.begin(), cumulative_.end(), pick) - cumulative_.begin()), cells_.size() - 1);
+        Person p;
+        p.model = static_cast<std::uint16_t>(random_.below(static_cast<std::uint32_t>(models_.size())));
+        p.x = static_cast<int>(cells_[i] % pavements_.width);
+        p.z = static_cast<int>(cells_[i] / pavements_.width);
+        p.side = random_.range(0.1f, 1.1f);
+        p.phase = random_.unit();
+        p.position = goal(p);
+        choose(p);
+        people_.push_back(p);
+    }
+}
+
+void Pedestrians::choose(Person& p) {
+    if (p.citizen != kStroller) {
+        if (p.path.empty()) return;
+        const std::uint32_t cell = p.path.back();
+        p.path.pop_back();
+        const int x = static_cast<int>(cell % pavements_.width), z = static_cast<int>(cell / pavements_.width);
+        p.dx = x - p.x;
+        p.dz = z - p.z;
+        p.x = x;
+        p.z = z;
+        return;
+    }
+    // Straight on when possible, rarely back.
+    float weights[8], total = 0;
+    constexpr int kSteps[8][2] = {{0, 1}, {1, 1}, {1, 0}, {1, -1}, {0, -1}, {-1, -1}, {-1, 0}, {-1, 1}};
+    for (int i = 0; i < 8; ++i) {
+        const int dx = kSteps[i][0], dz = kSteps[i][1];
+        bool open = pavements_.at(p.x + dx, p.z + dz);
+        // A diagonal step must not cut a corner over the roadway.
+        if (open && dx && dz) open = pavements_.at(p.x + dx, p.z) || pavements_.at(p.x, p.z + dz);
+        const int along = dx * p.dx + dz * p.dz;
+        const bool same = dx == p.dx && dz == p.dz;
+        weights[i] = !open ? 0 : same ? 30.0f : along > 0 ? (dx && dz ? 0.5f : 2.0f) : along == 0 ? 1.0f : 0.005f;
+        total += weights[i];
+    }
+    if (total <= 0) return; // isolated cell: stay
+    float pick = random_.unit() * total;
+    int chosen = 0;
+    for (int i = 0; i < 8; ++i) {
+        if (weights[i] <= 0) continue;
+        chosen = i;
+        pick -= weights[i];
+        if (pick < 0) break;
+    }
+    p.dx = kSteps[chosen][0];
+    p.dz = kSteps[chosen][1];
+    p.x += p.dx;
+    p.z += p.dz;
+}
+
+void Pedestrians::step(float seconds, const std::function<bool(Vec3)>& danger) {
+    constexpr float kPatience = 20; // seconds at the kerb
+    const auto roadway = [&](int x, int z) {
+        const std::uint8_t c = pavements_.cost[static_cast<std::size_t>(z) * pavements_.width + static_cast<std::size_t>(x)];
+        return c == Pavements::kJunction || c == Pavements::kRoadway;
+    };
+    std::erase_if(people_, [&](const Person& p) {
+        if (p.citizen == kStroller || !p.path.empty() || length(goal(p) - p.position) > 0.3f) return false;
+        arrivals_.push_back(p.citizen);
+        return true;
+    });
+    for (Person& p : people_) {
+        const Model& m = models_[p.model];
+        const Vec3 d = goal(p) - p.position;
+        const float distance = length(d), move = m.speed * seconds;
+        if (distance <= std::max(move, 0.05f)) {
+            if (danger && !p.path.empty() && p.waited < kPatience && !roadway(p.x, p.z)) {
+                const std::uint32_t next = p.path.back();
+                const int x = static_cast<int>(next % pavements_.width), z = static_cast<int>(next / pavements_.width);
+                if (roadway(x, z) && danger({(static_cast<float>(x) + 0.5f) * pavements_.cellSize, 0, (static_cast<float>(z) + 0.5f) * pavements_.cellSize})) {
+                    p.waited += seconds;
+                    continue;
+                }
+            }
+            p.waited = 0;
+            choose(p);
+            if (length(goal(p) - p.position) < 0.05f) continue; // nowhere to go
+        }
+        const Vec3 way = goal(p) - p.position;
+        const float remaining = length(way);
+        if (remaining < 1e-4f) continue;
+        p.position = p.position + way * (std::min(move, remaining) / remaining);
+        float turn = std::atan2(-way.x, -way.z) - p.yaw;
+        turn -= 2 * kPi * std::round(turn / (2 * kPi));
+        p.yaw += turn * std::min(1.0f, seconds * 6);
+        p.phase += seconds / m.cycleSeconds;
+        p.phase -= std::floor(p.phase);
+    }
+}
+
+Agent Pedestrians::agent(const Person& p) const {
+    const Model& m = models_[p.model];
+    Agent a;
+    a.kind = m.kind;
+    a.frame = static_cast<std::uint16_t>(std::min<int>(static_cast<int>(p.phase * static_cast<float>(m.frames)), m.frames - 1));
+    a.position = p.position;
+    a.yaw = p.yaw;
+    return a;
+}
+
+} // namespace ocim

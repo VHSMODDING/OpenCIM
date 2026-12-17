@@ -1,0 +1,73 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "game/WalkCycle.h"
+
+#include "core/Text.h"
+#include "formats/Skeleton.h"
+#include "game/ObjectCatalog.h"
+
+namespace ocim {
+
+std::vector<Vertex> skinVertices(const Mesh& mesh, const std::vector<Mat4>& rest, const std::vector<Mat4>& posed) {
+    if (mesh.skin.size() != mesh.vertices.size()) throw FormatError("mesh has no skinning data");
+    std::vector<Mat4> moves;
+    for (std::size_t i = 0; i < rest.size(); ++i) moves.push_back(posed[i] * rest[i].affineInverse());
+    std::vector<Vertex> out = mesh.vertices;
+    for (std::size_t v = 0; v < out.size(); ++v) {
+        Vec3 position, normal;
+        float total = 0;
+        for (std::size_t i = 0; i < 4; ++i) {
+            const float w = mesh.skin[v].weight[i];
+            if (w <= 0) continue;
+            const std::uint32_t bone = mesh.skin[v].bone[i];
+            if (bone >= moves.size()) throw FormatError("mesh refers to a missing bone");
+            position = position + moves[bone].point(mesh.vertices[v].position) * w;
+            normal = normal + moves[bone].direction(mesh.vertices[v].normal) * w;
+            total += w;
+        }
+        if (total <= 0) continue;
+        out[v].position = position * (1 / total);
+        out[v].normal = normalize(normal);
+    }
+    return out;
+}
+
+WalkCycle WalkCycle::load(const Vfs& vfs, const std::string& meshPath) {
+    WalkCycle cycle;
+    cycle.mesh = ObjectMesh::parse(vfs.read(meshPath));
+    const std::string folder = parentPath(meshPath) + "/";
+    std::string skeletonFile, animationFile;
+    double begin = 0, end = 0;
+    const auto text = [](const ScriptCall& c, std::size_t i) {
+        const auto* s = i < c.args.size() ? std::get_if<std::string>(&c.args[i]) : nullptr;
+        return s ? *s : std::string();
+    };
+    const auto number = [](const ScriptCall& c, std::size_t i) {
+        const auto* d = i < c.args.size() ? std::get_if<double>(&c.args[i]) : nullptr;
+        return d ? *d : 0.0;
+    };
+    for (const ScriptCall& call : scanCalls(vfs.readText(stripExtension(meshPath) + ".script"))) {
+        if (call.function == "loadSkeleton") skeletonFile = text(call, 0);
+        if (text(call, 0) != "walk") continue;
+        if (call.function == "loadAnimation") animationFile = text(call, 1);
+        if (call.function == "cropAnimation") {
+            begin = number(call, 1);
+            end = number(call, 2);
+        }
+    }
+    if (skeletonFile.empty() || animationFile.empty()) throw FormatError("no walk animation for " + meshPath);
+    const Skeleton skeleton = Skeleton::parse(vfs.read(folder + skeletonFile));
+    const Animation animation = Animation::parse(vfs.read(folder + animationFile));
+    if (end <= begin) end = static_cast<double>(animation.duration);
+    cycle.seconds = std::max(0.1f, static_cast<float>(end - begin));
+
+    std::vector<Pose> restPoses;
+    for (const auto& bone : skeleton.bones) restPoses.push_back(bone.rest);
+    const std::vector<Mat4> rest = skeleton.worldMatrices(restPoses);
+    for (std::size_t f = 0; f < kFrames; ++f) {
+        const float at = static_cast<float>(begin) + cycle.seconds * static_cast<float>(f) / static_cast<float>(kFrames);
+        cycle.frames.push_back(skinVertices(cycle.mesh.mesh, rest, skeleton.worldMatrices(animation.sample(skeleton, at))));
+    }
+    return cycle;
+}
+
+} // namespace ocim

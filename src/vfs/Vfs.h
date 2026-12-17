@@ -1,0 +1,54 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#pragma once
+#include "vfs/GsArchive.h"
+
+#include <filesystem>
+#include <map>
+#include <memory>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace ocim {
+
+/// Single case-insensitive tree built from archives and loose folders.
+/// Whatever is mounted last wins, which is how mods override original files.
+class Vfs {
+public:
+    struct File {
+        std::string path; ///< original spelling
+        std::uint64_t size = 0;
+        const GsArchive* archive = nullptr; ///< null for a loose file
+        std::size_t entry = 0;
+        std::filesystem::path loose;
+    };
+
+    void mountArchive(const std::filesystem::path& path);
+    void mountDirectory(const std::filesystem::path& dir, std::string_view mountPoint = {});
+
+    /// Mounts every archive of a data folder, then its loose "addons" folder.
+    /// Unreadable archives are logged and skipped. Returns how many were mounted.
+    std::size_t mountGame(const std::filesystem::path& dataDir);
+
+    const File* find(std::string_view path) const;
+    bool exists(std::string_view path) const { return find(path) != nullptr; }
+    /// Throws FormatError when the file is missing or corrupt.
+    Bytes read(std::string_view path) const;
+    Bytes read(const File& file) const;
+    std::string readText(std::string_view path) const;
+
+    /// Keyed by normalised path, therefore sorted.
+    const std::map<std::string, File>& files() const { return files_; }
+    const std::vector<std::unique_ptr<GsArchive>>& archives() const { return archives_; }
+
+    /// Forward slashes, no leading slash, lower case. Empty when the path
+    /// tries to climb out with "..".
+    static std::string normalise(std::string_view path);
+
+private:
+    std::vector<std::unique_ptr<GsArchive>> archives_;
+    std::map<std::string, File> files_;
+};
+
+} // namespace ocim

@@ -1,0 +1,178 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "ui/Scene.h"
+
+#include "script/Interpreter.h"
+#include "ui/UiEngine.h"
+
+#include <cmath>
+
+namespace ocim::ui {
+
+namespace {
+
+using script::Interpreter;
+using Args = std::vector<Value>;
+
+const Value& arg(const Args& a, std::size_t i) {
+    static const Value none;
+    return i < a.size() ? a[i] : none;
+}
+
+} // namespace
+
+Vec3 vectorOf(const Value& v) {
+    if (const auto o = std::dynamic_pointer_cast<Vector>(v.object())) return o->v;
+    return {};
+}
+
+Value makeVector(Vec3 v) { return Value(std::static_pointer_cast<script::Object>(std::make_shared<Vector>(v))); }
+
+Value Vector::get(Interpreter& in, const std::string& name) {
+    if (name == "x") return Value(static_cast<double>(v.x));
+    if (name == "y") return Value(static_cast<double>(v.y));
+    if (name == "z") return Value(static_cast<double>(v.z));
+    if (name == "length") return Value(static_cast<double>(length(v)));
+    return Object::get(in, name);
+}
+
+void Vector::set(Interpreter& in, const std::string& name, const Value& value) {
+    if (name == "x") v.x = static_cast<float>(value.toFloat());
+    else if (name == "y") v.y = static_cast<float>(value.toFloat());
+    else if (name == "z") v.z = static_cast<float>(value.toFloat());
+    else Object::set(in, name, value);
+}
+
+bool Vector::operate(char op, const Value& other, bool left, Value& result) {
+    if (op == 'n') {
+        result = makeVector(v * -1.0f);
+        return true;
+    }
+    if (const auto o = std::dynamic_pointer_cast<Vector>(other.object())) {
+        const Vec3 a = left ? v : o->v, b = left ? o->v : v;
+        if (op == '+') result = makeVector(a + b);
+        else if (op == '-') result = makeVector(a - b);
+        else if (op == '*') result = Value(static_cast<double>(dot(a, b)));
+        else return false;
+        return true;
+    }
+    if (!other.isNumber()) return false;
+    const auto k = static_cast<float>(other.toFloat());
+    if (op == '*') result = makeVector(v * k);
+    else if (op == '/' && left) result = makeVector(v * (1.0f / k));
+    else return false;
+    return true;
+}
+
+Value Quat::get(Interpreter& in, const std::string& name) {
+    if (name == "x") return Value(static_cast<double>(x));
+    if (name == "y") return Value(static_cast<double>(y));
+    if (name == "z") return Value(static_cast<double>(z));
+    if (name == "w") return Value(static_cast<double>(w));
+    return Object::get(in, name);
+}
+
+bool Quat::operate(char op, const Value& other, bool left, Value& result) {
+    if (op != '*') return false;
+    if (const auto o = std::dynamic_pointer_cast<Quat>(other.object())) {
+        const Quat& a = left ? *this : *o;
+        const Quat& b = left ? *o : *this;
+        auto q = std::make_shared<Quat>();
+        q->w = a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z;
+        q->x = a.w * b.x + a.x * b.w + a.y * b.z - a.z * b.y;
+        q->y = a.w * b.y - a.x * b.z + a.y * b.w + a.z * b.x;
+        q->z = a.w * b.z + a.x * b.y - a.y * b.x + a.z * b.w;
+        result = Value(std::static_pointer_cast<script::Object>(q));
+        return true;
+    }
+    if (const auto o = std::dynamic_pointer_cast<Vector>(other.object()); o && left) {
+        // v' = v + 2w (u x v) + 2 u x (u x v), u the vector part.
+        const Vec3 u{x, y, z}, v = o->v;
+        const Vec3 t = cross(u, v) * 2.0f;
+        result = makeVector(v + t * w + cross(u, t));
+        return true;
+    }
+    return false;
+}
+
+Value Stub::get(Interpreter& in, const std::string& name) {
+    if (const auto it = props.find(name); it != props.end()) return it->second;
+    try {
+        return Module::get(in, name);
+    } catch (const script::ScriptError&) {
+    }
+    engine.stub(className() + "." + name);
+    auto child = std::make_shared<Stub>(engine, name);
+    child->visible = true;
+    props[name] = Value(std::static_pointer_cast<script::Object>(child));
+    return props[name];
+}
+
+bool Stub::call(Interpreter& in, const std::string& name, const Args& a, Value& result) {
+    if (Module::call(in, name, a, result)) return true;
+    engine.stub(className() + "." + name + "()");
+    // Another stand-in, so that chains (`.getYardMaterial(0).flags |= ...`) go on.
+    auto child = std::make_shared<Stub>(engine, name);
+    child->visible = true;
+    result = Value(std::static_pointer_cast<script::Object>(child));
+    return true;
+}
+
+void installScene(UiEngine& engine) {
+    Interpreter& in = engine.interpreter();
+    in.define("vector", [](Interpreter&, const Args& a) {
+        return makeVector({static_cast<float>(arg(a, 0).toFloat()), static_cast<float>(arg(a, 1).toFloat()), static_cast<float>(arg(a, 2).toFloat())});
+    });
+    in.define("vector_x", [](Interpreter&, const Args& a) { return Value(static_cast<double>(vectorOf(arg(a, 0)).x)); });
+    in.define("vector_y", [](Interpreter&, const Args& a) { return Value(static_cast<double>(vectorOf(arg(a, 0)).y)); });
+    in.define("vector_z", [](Interpreter&, const Args& a) { return Value(static_cast<double>(vectorOf(arg(a, 0)).z)); });
+    in.define("vector_length", [](Interpreter&, const Args& a) { return Value(static_cast<double>(length(vectorOf(arg(a, 0))))); });
+    in.define("quat", [](Interpreter&, const Args& a) {
+        auto q = std::make_shared<Quat>();
+        if (a.size() == 2) {
+            const Vec3 axis = vectorOf(a[1]);
+            const float half = static_cast<float>(a[0].toFloat()) * 0.5f, s = std::sin(half);
+            q->x = axis.x * s;
+            q->y = axis.y * s;
+            q->z = axis.z * s;
+            q->w = std::cos(half);
+        } else if (a.size() >= 4) {
+            q->x = static_cast<float>(a[0].toFloat());
+            q->y = static_cast<float>(a[1].toFloat());
+            q->z = static_cast<float>(a[2].toFloat());
+            q->w = static_cast<float>(a[3].toFloat());
+        }
+        return Value(std::static_pointer_cast<script::Object>(q));
+    });
+    in.constant("VEC_ZERO", makeVector({0, 0, 0}));
+    in.constant("VEC_POS_X", makeVector({1, 0, 0}));
+    in.constant("VEC_POS_Y", makeVector({0, 1, 0}));
+    in.constant("VEC_POS_Z", makeVector({0, 0, 1}));
+    in.constant("VEC_NEG_X", makeVector({-1, 0, 0}));
+    in.constant("VEC_NEG_Y", makeVector({0, -1, 0}));
+    in.constant("VEC_NEG_Z", makeVector({0, 0, -1}));
+    in.constant("QUAT_IDENT", Value(std::static_pointer_cast<script::Object>(std::make_shared<Quat>())));
+
+    // Scene parts: kept as stubs until the 3D side reads them.
+    for (const char* kind : {"new_scene", "new_sky", "new_sun", "new_light", "new_object", "new_moveableObject", "new_fixedCamera",
+                             "new_floatingCamera", "new_flyingCamera", "new_particleEngine", "new_particleEmitter",
+                             "new_emittingParticleEmitter", "new_mover", "new_module", "new_boatContrain",
+                             "new_achievements"}) {
+        const std::string name = std::string(kind).substr(4);
+        in.define(kind, [&engine, name](Interpreter&, const Args& a) {
+            auto s = std::make_shared<Stub>(engine, name);
+            s->attach(std::dynamic_pointer_cast<Module>(arg(a, 0).object()));
+            engine.stub("new_" + name + "()");
+            return Value(std::static_pointer_cast<script::Object>(s));
+        });
+    }
+    for (const char* fn : {"loadMaterial", "loadObject", "colormap", "findCamera", "writePackage", "validatePackage", "toggle"}) {
+        const std::string name = fn;
+        in.define(fn, [&engine, name](Interpreter&, const Args&) {
+            engine.stub(name + "()");
+            auto s = std::make_shared<Stub>(engine, name);
+            return Value(std::static_pointer_cast<script::Object>(s));
+        });
+    }
+}
+
+} // namespace ocim::ui

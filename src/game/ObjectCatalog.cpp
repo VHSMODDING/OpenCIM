@@ -1,0 +1,442 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "game/ObjectCatalog.h"
+
+#include "core/Log.h"
+#include "core/Text.h"
+
+#include <algorithm>
+#include <cctype>
+#include <cstdio>
+#include <cstdlib>
+
+namespace ocim {
+namespace {
+
+constexpr double kSqrt2 = 1.4142135623730951;
+constexpr const char* kDefaultLocation = "metro/locations/germany";
+
+bool isIdent(char c) { return std::isalnum(static_cast<unsigned char>(c)) || c == '_' || c == '$'; }
+
+std::string trim(std::string_view s) {
+    while (!s.empty() && std::isspace(static_cast<unsigned char>(s.front()))) s.remove_prefix(1);
+    while (!s.empty() && std::isspace(static_cast<unsigned char>(s.back()))) s.remove_suffix(1);
+    return std::string(s);
+}
+
+/// Text of a "..." literal starting at the opening quote; moves i past the end.
+std::string stringLiteral(std::string_view s, std::size_t& i) {
+    std::string out;
+    for (++i; i < s.size() && s[i] != '"'; ++i) {
+        if (s[i] == '\\' && i + 1 < s.size()) ++i;
+        out += s[i];
+    }
+    if (i < s.size()) ++i;
+    return out;
+}
+
+/// The literal groups of five `$c[] = ...;` in an onPlace handler. A group with
+/// a variable in it (the stairs of a station, placed in a loop) is skipped.
+std::vector<ObjectDef::Child> parseChildren(std::string_view src) {
+    std::vector<ObjectDef::Child> out;
+    std::vector<std::string> values;
+    constexpr std::string_view kPush = "$c[] =";
+    for (std::size_t at = src.find(kPush); at != std::string_view::npos; at = src.find(kPush, at + 1)) {
+        const std::size_t end = src.find(';', at);
+        if (end == std::string_view::npos) break;
+        values.push_back(trim(src.substr(at + kPush.size(), end - at - kPush.size())));
+        if (values.size() < 5) continue;
+        ObjectDef::Child c;
+        bool ok = true;
+        if (values[0].starts_with('"')) {
+            std::size_t i = 0;
+            c.name = stringLiteral(values[0], i);
+        } else if (values[0].starts_with("GRID_ITEM_")) {
+            c.name = values[0];
+            c.track = true;
+        } else {
+            ok = false;
+        }
+        float numbers[4] = {};
+        for (int k = 0; k < 4 && ok; ++k) {
+            const std::string& v = values[static_cast<std::size_t>(k) + 1];
+            char* stop = nullptr;
+            const bool hex = v.starts_with("0x");
+            numbers[k] = hex ? static_cast<float>(std::strtoul(v.c_str(), &stop, 16)) : std::strtof(v.c_str(), &stop);
+            ok = stop != v.c_str() && *stop == 0;
+            if (k == 3 && hex) c.value = static_cast<std::uint32_t>(std::strtoul(v.c_str(), nullptr, 16));
+        }
+        if (ok) {
+            c.x = numbers[0];
+            c.y = numbers[1];
+            c.z = numbers[2];
+            if (!values[4].starts_with("0x")) c.value = static_cast<std::uint32_t>(numbers[3]);
+            out.push_back(std::move(c));
+        }
+        values.clear();
+    }
+    return out;
+}
+
+ScriptValue literal(const std::string& text) {
+    if (text.empty()) return {};
+    if (text.front() == '"') {
+        std::size_t i = 0;
+        std::string s = stringLiteral(text, i);
+        return i == text.size() ? ScriptValue(std::move(s)) : ScriptValue();
+    }
+    if (text == "true") return 1.0;
+    if (text == "false") return 0.0;
+    char* end = nullptr;
+    const double v = std::strtod(text.c_str(), &end);
+    if (end == text.c_str()) return {};
+    while (*end == ' ') ++end;
+    if (*end == '/') {
+        const char* divisor = end + 1;
+        const double d = std::strtod(divisor, &end);
+        return end != divisor && *end == 0 && d != 0 ? ScriptValue(v / d) : ScriptValue();
+    }
+    return *end == 0 ? ScriptValue(v) : ScriptValue();
+}
+
+std::string stringArg(const ScriptCall& call, std::size_t i) {
+    const std::string* s = i < call.args.size() ? std::get_if<std::string>(&call.args[i]) : nullptr;
+    return s ? *s : std::string();
+}
+
+int intArg(const ScriptCall& call, std::size_t i) {
+    const double* d = i < call.args.size() ? std::get_if<double>(&call.args[i]) : nullptr;
+    return d && std::abs(*d) < 1e9 ? static_cast<int>(*d) : 0; // colours do not fit
+}
+
+void addOnce(std::vector<std::string>& list, const std::string& name) {
+    if (std::find(list.begin(), list.end(), name) == list.end()) list.push_back(name);
+}
+
+/// A cell count along a diagonal; same rounding as the game's loadBuilding().
+int diagonalSteps(int cells) { return static_cast<int>(cells / kSqrt2 + 0.5); }
+
+void readMetadata(const Vfs& vfs, const std::string& scriptPath, ObjectDef& def) {
+    if (!vfs.exists(scriptPath)) return;
+    const std::string src = stripComments(vfs.readText(scriptPath));
+    const auto number = [&](const char* name, int fallback) {
+        const std::string v = scanAssignment(src, name);
+        char* end = nullptr;
+        const long n = std::strtol(v.c_str(), &end, 0);
+        return end == v.c_str() ? fallback : static_cast<int>(n);
+    };
+    def.width = number("this.width", 1);
+    def.length = number("this.length", 1);
+    const auto real = [&](const char* name) {
+        const std::string v = scanAssignment(src, name);
+        const double d = std::strtod(v.c_str(), nullptr);
+        return d > 0 ? static_cast<float>(d) : 1.0f;
+    };
+    def.speed = real("this.speed");
+    def.acceleration = real("this.acceleration");
+    const auto offset = [&](const char* name) { return static_cast<float>(std::strtod(scanAssignment(src, name).c_str(), nullptr)); };
+    def.frontOffset = offset("this.frontOffset");
+    def.rearOffset = offset("this.rearOffset");
+    if (src.find("Places(") != std::string::npos) def.places = Places::parse(src);
+    def.parking = src.find("GRID_PATH_PARK") != std::string::npos;
+    def.capacity = number("this.capacity", 0);
+    def.price = number("$price", 0);
+    def.priced = !scanAssignment(src, "$price").empty();
+    def.transport = number("$type", -1);
+    const auto value = [&](const char* name) { return static_cast<float>(std::strtod(scanAssignment(src, name).c_str(), nullptr)); };
+    def.fuel = value("$fuelConsumption");
+    def.electricity = value("$electricityConsumption");
+    def.reliability = value("$reliability");
+    def.attractiveness = value("$attractiveness");
+    def.maintenance = number("$maintenanceCost", 0);
+    const std::string display = scanAssignment(src, "this.displayName"); // MAIN.$strings.$vehicle_bus01
+    if (const std::size_t dollar = display.rfind('$'); dollar != std::string::npos) def.displayName = display.substr(dollar);
+    const std::string trailers = scanAssignment(src, "$trailers"); // [["bus13b", false], ["bus13c", false]]
+    for (std::size_t q = trailers.find('"'); q != std::string::npos; q = trailers.find('"', q)) def.trailers.push_back(stringLiteral(trailers, q));
+    def.hasDiagonalShape = number("this.diagonals", 0) != 0;
+    def.type = scanAssignment(src, "this.type");
+    // 8 bits per kind of way (small, large, avenue), one per direction 45 degrees apart.
+    def.connections = static_cast<std::uint32_t>(std::strtoul(scanAssignment(src, "this.connections").c_str(), nullptr, 0));
+    const std::string flags = scanAssignment(src, "this.flags");
+    def.covers = flags.find("GRID_ITEM_COVER") != std::string::npos;
+    def.paved = flags.find("GRID_ITEM_ENABLE_BASE") != std::string::npos;
+    def.stop = flags.find("GRID_ITEM_STOP") != std::string::npos;
+    def.tunnel = flags.find("GRID_ITEM_TUNNEL") != std::string::npos;
+    def.bridge = flags.find("GRID_ITEM_BRIDGE") != std::string::npos;
+    // Values of the engine's constants (GSystem.dll registers them by name).
+    for (const auto& [name, bit] : {std::pair{"GRID_ITEM_SLOPE_1p16", 0x10u}, {"GRID_ITEM_SLOPE_1p8", 0x20u}, {"GRID_ITEM_SLOPE_1p4", 0x40u}, {"GRID_ITEM_SLOPE_1p2", 0x80u}})
+        if (flags.find(name) != std::string::npos) def.slope |= bit;
+    def.optional = flags.find("GRID_ITEM_OPTIONAL") != std::string::npos;
+    def.height = number("this.height", 0);
+    def.negHeight = number("this.negHeight", 0);
+    def.children = parseChildren(src);
+    def.offsetX = number("this.offsetx", 0);
+    def.offsetZ = number("this.offsetz", 0);
+
+    const std::string palette = scanAssignment(src, "this.colorMap"); // colormap("path.bmp")
+    if (std::size_t q = palette.find('"'); q != std::string::npos) def.colorMap = stringLiteral(palette, q);
+
+    // if ($mat = this.getMaterial("glow")) { $mat.flags |= MATERIAL_ADDITIVE_A; }
+    constexpr std::string_view kMaterial = "getMaterial(\"";
+    for (std::size_t at = src.find(kMaterial); at != std::string::npos;) {
+        const std::size_t next = src.find(kMaterial, at + 1);
+        std::size_t quote = at + kMaterial.size() - 1;
+        const std::string material = stringLiteral(src, quote);
+        if (src.find("MATERIAL_ADDITIVE", at) < next) def.additiveMaterials.push_back(material);
+        at = next;
+    }
+
+    // this.setTextureVariation(1, loadMaterial(..., "path.material"));
+    constexpr std::string_view kVariation = "setTextureVariation(";
+    for (std::size_t at = src.find(kVariation); at != std::string::npos; at = src.find(kVariation, at + 1)) {
+        const int index = std::atoi(src.c_str() + at + kVariation.size());
+        const std::size_t end = src.find(';', at);
+        std::size_t quote = src.find('"', at);
+        if (index >= 1 && index <= 3 && quote != std::string::npos && quote < end)
+            def.variationMaterials[static_cast<std::size_t>(index - 1)] = stringLiteral(src, quote);
+    }
+}
+
+} // namespace
+
+int citizenKind(std::string_view constant) {
+    constexpr const char* kNames[kCitizenKinds] = {"BLUE_COLLAR", "WHITE_COLLAR", "BUSINESS", "STUDENT", "TOURIST", "PENSIONER", "UNEMPLOYED"};
+    constexpr std::string_view kPrefix = "GRID_CITIZEN_";
+    if (!constant.starts_with(kPrefix)) return -1;
+    for (std::size_t i = 0; i < kCitizenKinds; ++i)
+        if (constant.substr(kPrefix.size()) == kNames[i]) return static_cast<int>(i);
+    return -1;
+}
+
+bool Places::any() const {
+    const auto filled = [](const auto& a) { return std::any_of(a.begin(), a.end(), [](std::uint16_t n) { return n > 0; }); };
+    return filled(homes) || filled(works) || filled(visits);
+}
+
+Visit visitKind(std::string_view c) {
+    constexpr std::string_view kNames[kVisitKinds] = {"", "SHOPPING", "LEISURE", "GOVERNMENT", "DELIVERY", "EMERGENCY", "HEAVY_INDUSTRIAL",
+                                                      "EMERGENCY_INJURY", "EMERGENCY_FIRE", "EMERGENCY_POLICE", "ARMY"};
+    constexpr std::string_view kPrefix = "GRID_VISIT_";
+    if (!c.starts_with(kPrefix)) return Visit::None;
+    const auto* it = std::find(std::begin(kNames) + 1, std::end(kNames), c.substr(kPrefix.size()));
+    return it == std::end(kNames) ? Visit::None : static_cast<Visit>(it - std::begin(kNames));
+}
+
+Places Places::parse(std::string_view script) {
+    Places p;
+    const auto add = [](std::uint16_t& place, int n) { place = static_cast<std::uint16_t>(std::clamp(place + n, 0, 65535)); };
+    for (const ScriptCall& call : scanCalls(script)) {
+        if (call.raw.size() < 2) continue;
+        const int count = intArg(call, 1), kind = citizenKind(call.raw[0]);
+        const auto k = static_cast<std::size_t>(std::max(kind, 0));
+        if (call.function == "addHomePlaces" && kind >= 0) add(p.homes[k], count);
+        else if (call.function == "addWorkPlaces" && kind >= 0) {
+            add(p.works[k], count);
+            if (const Visit v = call.raw.size() > 2 ? visitKind(call.raw[2]) : Visit::None; v != Visit::None) {
+                p.duties[k].visit = v;
+                add(p.duties[k].jobs, count);
+            }
+        } else if (const Visit v = visitKind(call.raw[0]); call.function == "addVisitPlaces" && v != Visit::None) add(p.visits[static_cast<std::size_t>(v)], count);
+    }
+    return p;
+}
+
+std::string stripComments(std::string_view s) {
+    std::string out;
+    out.reserve(s.size());
+    for (std::size_t i = 0; i < s.size();) {
+        if (s[i] == '"') {
+            const std::size_t start = i;
+            stringLiteral(s, i);
+            out += s.substr(start, i - start);
+        } else if (s.substr(i, 2) == "//") {
+            while (i < s.size() && s[i] != '\n') ++i;
+        } else if (s.substr(i, 2) == "/*") {
+            const std::size_t end = s.find("*/", i + 2);
+            i = end == std::string_view::npos ? s.size() : end + 2;
+            out += ' ';
+        } else {
+            out += s[i++];
+        }
+    }
+    return out;
+}
+
+std::vector<ScriptCall> scanCalls(std::string_view source) {
+    const std::string s = stripComments(source);
+    std::vector<ScriptCall> calls;
+    for (std::size_t i = 0; i < s.size();) {
+        if (s[i] == '"') {
+            stringLiteral(s, i);
+            continue;
+        }
+        if (s[i] != '.') {
+            ++i;
+            continue;
+        }
+        std::size_t j = i + 1;
+        while (j < s.size() && isIdent(s[j])) ++j;
+        if (j == i + 1 || j >= s.size() || s[j] != '(') {
+            i = j;
+            continue;
+        }
+        ScriptCall call{s.substr(i + 1, j - i - 1), {}, {}};
+        std::string arg;
+        int depth = 1;
+        std::size_t k = j + 1;
+        while (k < s.size() && depth > 0) {
+            const char c = s[k];
+            if (c == '"') {
+                const std::size_t start = k;
+                stringLiteral(s, k);
+                arg += s.substr(start, k - start);
+                continue;
+            }
+            if (c == '(' || c == '[') ++depth;
+            else if (c == ')' || c == ']') --depth;
+            if (depth == 0) break;
+            if (c == ',' && depth == 1) {
+                call.raw.push_back(trim(arg));
+                call.args.push_back(literal(call.raw.back()));
+                arg.clear();
+            } else {
+                arg += c;
+            }
+            ++k;
+        }
+        if (const std::string last = trim(arg); !last.empty() || !call.args.empty()) {
+            call.raw.push_back(last);
+            call.args.push_back(literal(last));
+        }
+        calls.push_back(std::move(call));
+        i = j + 1; // arguments may contain further calls
+    }
+    return calls;
+}
+
+std::string scanAssignment(std::string_view s, std::string_view name) {
+    for (std::size_t at = s.find(name); at != std::string_view::npos; at = s.find(name, at + 1)) {
+        if (at > 0 && (isIdent(s[at - 1]) || s[at - 1] == '.')) continue;
+        std::size_t i = at + name.size();
+        while (i < s.size() && std::isspace(static_cast<unsigned char>(s[i]))) ++i;
+        if (i + 1 >= s.size() || s[i] != '=' || s[i + 1] == '=') continue;
+        const std::size_t end = s.find(';', i);
+        return end == std::string_view::npos ? std::string() : trim(s.substr(i + 1, end - i - 1));
+    }
+    return {};
+}
+
+void ObjectCatalog::add(const Vfs& vfs, const std::string& name, const std::string& mesh) {
+    ObjectDef def;
+    def.name = name;
+    def.meshPath = mesh;
+    readMetadata(vfs, stripExtension(mesh) + ".script", def);
+    defs_[name] = std::move(def);
+}
+
+void ObjectCatalog::addDiagonal(const Vfs& vfs, const std::string& name, const std::string& mesh,
+                                const std::string& source, int width, int length, int targetWidth, int targetLength) {
+    if (vfs.exists(mesh)) return add(vfs, name, mesh);
+    ObjectDef def;
+    def.name = name;
+    def.meshPath = source;
+    readMetadata(vfs, stripExtension(source) + ".script", def);
+    def.generatedDiagonal = true;
+    if (width > 0 && length > 0) {
+        def.width = targetWidth ? targetWidth : diagonalSteps(width);
+        def.length = targetLength ? targetLength : diagonalSteps(length);
+        def.scaleX = static_cast<float>(def.width * kSqrt2 / width);
+        def.scaleZ = static_cast<float>(def.length * kSqrt2 / length);
+    } else {
+        def.width = std::max(1, diagonalSteps(def.width));
+        def.length = std::max(1, diagonalSteps(def.length));
+    }
+    defs_[name] = std::move(def);
+}
+
+void ObjectCatalog::loadEnvironment(const Vfs& vfs, const std::string& scriptPath) {
+    for (const ScriptCall& call : scanCalls(vfs.readText(scriptPath))) {
+        if (call.function == "loadGridObject") {
+            const std::string name = stringArg(call, 0), mesh = stringArg(call, 1);
+            if (name.empty() || mesh.empty()) continue;
+            add(vfs, name, mesh);
+            if (toLower(mesh).find("/characters/") != std::string::npos) addOnce(pedestrians_, name);
+            continue;
+        }
+        // loadX(category, name, model, ...) or loadX(name, model, ...); these
+        // helpers are defined in the game's environment script.
+        const bool categorised = call.function == "loadBuilding" || call.function == "loadProp";
+        const bool simple = call.function == "loadTree" || call.function == "loadAIVehicle" || call.function == "loadPlayerVehicle";
+        if (!categorised && !simple) continue;
+        const std::size_t first = categorised ? 1 : 0;
+        const std::string name = stringArg(call, first);
+        std::string model = stringArg(call, first + 1);
+        if (name.empty() || model.empty()) continue;
+        model = model.front() == '/' ? model.substr(1) : "metro/objects/" + model;
+
+        add(vfs, name, model + ".object");
+        if (call.function == "loadAIVehicle") addOnce(trafficVehicles_, name);
+        if (call.function == "loadPlayerVehicle" && call.raw.size() >= 4) {
+            PlayerVehicle v{name};
+            int day = 0, month = 0;
+            std::sscanf(call.raw[2].c_str(), "mkdate( %d , %d , %d", &day, &month, &v.from);
+            std::sscanf(call.raw[3].c_str(), "mkdate( %d , %d , %d", &day, &month, &v.to);
+            std::erase_if(playerVehicles_, [&](const PlayerVehicle& other) { return other.name == name; });
+            playerVehicles_.push_back(std::move(v));
+        }
+        const std::string diagonal = model + "b.object";
+        if (call.function == "loadBuilding" && intArg(call, 3) > 0 && intArg(call, 4) > 0)
+            addDiagonal(vfs, name + "b", diagonal, model + ".object", intArg(call, 3), intArg(call, 4), intArg(call, 5), intArg(call, 6));
+        else if ((call.function == "loadProp" || call.function == "loadTree") && intArg(call, first + 2))
+            addDiagonal(vfs, name + "b", diagonal, model + ".object", 0, 0, 0, 0);
+        else if (!call.function.ends_with("Vehicle") && vfs.exists(diagonal))
+            add(vfs, name + "b", diagonal);
+        if (categorised)
+            for (const std::string& n : {name, name + "b"})
+                if (const auto it = defs_.find(n); it != defs_.end()) it->second.category = stringArg(call, 0);
+    }
+}
+
+ObjectCatalog ObjectCatalog::forMap(const Vfs& vfs, std::string_view mapPath) {
+    ObjectCatalog catalog;
+    catalog.location_ = kDefaultLocation;
+    const std::string scenario = stripExtension(mapPath) + ".scenario";
+    if (vfs.exists(scenario)) {
+        const ScriptValue v = literal(scanAssignment(stripComments(vfs.readText(scenario)), "$locationSetup"));
+        if (const auto* s = std::get_if<std::string>(&v); s && vfs.exists(*s + "/location.script")) catalog.location_ = *s;
+        else log::warning("map has no usable location, using " + catalog.location_);
+    }
+
+    // $envsets = [ "a.script", "b.script" ];
+    const std::string list = scanAssignment(stripComments(vfs.readText(catalog.location_ + "/location.script")), "$envsets");
+    std::vector<std::string> scripts;
+    for (std::size_t i = list.find('"'); i != std::string::npos; i = list.find('"', i)) scripts.push_back(stringLiteral(list, i));
+    scripts.emplace_back("metro/scripts/environment.script"); // markers, crash and fire effects
+    // Add-ons may extend every environment, see addons.script.
+    for (const auto& [key, file] : vfs.files())
+        if (key.starts_with("addons/") && key.ends_with("/scripts/environment.script")) scripts.push_back(file.path);
+
+    for (const std::string& script : scripts) {
+        try {
+            catalog.loadEnvironment(vfs, script);
+        } catch (const std::exception& e) {
+            log::warning("environment " + script + ": " + e.what());
+        }
+    }
+    log::info("catalog: " + std::to_string(catalog.size()) + " objects from " + catalog.location_);
+    return catalog;
+}
+
+std::vector<const ObjectDef*> ObjectCatalog::ofType(std::string_view type) const {
+    std::vector<const ObjectDef*> out;
+    for (const auto& [name, def] : defs_)
+        if (def.type == type) out.push_back(&def);
+    std::sort(out.begin(), out.end(), [](const ObjectDef* a, const ObjectDef* b) { return a->name < b->name; });
+    return out;
+}
+
+const ObjectDef* ObjectCatalog::find(const std::string& name) const {
+    const auto it = defs_.find(name);
+    return it == defs_.end() ? nullptr : &it->second;
+}
+
+} // namespace ocim

@@ -1,0 +1,420 @@
+# Map (`.grid`)
+
+Verified on 29 maps unless noted.
+
+Chunk `0x07000000` fills the file: `u32` width, `u32` depth, `f32` cell size (3 m), `u32` 4, `u32` 512, `u32` 0, then
+chunks:
+
+| Type | Content |
+|---|---|
+| `0x07010000` | Cells, row by row: index = z * width + x |
+| `0x07020000` | Objects |
+| `0x07040000` to `0x07070000` | State of a running game, see below. Empty on the plain city maps |
+
+## Cell
+
+`i16` height, `u16` attributes. 256 height units are 3 m. Flat ground is 512, the water surface is -302.
+
+| Bits | Meaning |
+|---|---|
+| 0-2 | Wear of the grass, or paving type of a yard |
+| 0-1 | Field type, when bit 5 is set |
+| 3 | Yard |
+| 5 | Field |
+| 8-11 | Triangles covered by an object: -z, +x, +z, -x |
+| 12 | Reserved (*assumed*) |
+| 13 | Water |
+| others | Unknown |
+
+## Objects
+
+`u32` number of names, `u32` number of items, then:
+
+| Type | Content |
+|---|---|
+| `0x07020100` | Names, each ended by NUL |
+| `0x07020210` | Items, 16 bytes each |
+| `0x07020310` | Labels such as street names, padded to 4 bytes. One per item, except on 7 scenario maps where there are fewer; how those map to items is unknown |
+
+Item:
+
+| Type | Content |
+|---|---|
+| u16 | Name index (low 14 bits), rotation in quarter turns (high 2 bits) |
+| u16 | x, in cells |
+| i16 | Height |
+| u16 | z, in cells |
+| u32 | 1 + index of the parent item, 0 for none. Always an earlier item |
+| u32 | Flags. Bits 0-1: texture variation. Others unknown |
+
+## Placing objects
+
+The world is right-handed: x east, y up, z south.
+
+- The item's cell is the corner with the lowest x and z of the rotated footprint. For odd rotations, width and length are
+  swapped. The mesh is centred on the footprint.
+- Yaw is 180 degrees plus 90 degrees per rotation step, counter-clockwise seen from above.
+- `offsetx` and `offsetz` in the object scripts must **not** be added. With them, 89 %, 81 % and 93 % of the road cells
+  lie on covered ground in Berlin, Vienna and Amsterdam. Without them it is 95 %, 92 % and 97 %. The rest is unexplained.
+
+**Generated diagonal variants.** A name ending in `b` without its own mesh is the base mesh turned by 45 more degrees.
+Its size becomes `int(n / sqrt(2) + 0.5)` diagonal steps, it is scaled to fit, and its centre is (width + length) / 2
+cells from the item in both directions. Checked for 84 buildings. For trees and props this is *assumed*.
+
+**Colour tint.** The colour comes from the object's palette. Which pixel the game picks is unknown; OpenCiM derives it
+from the position.
+
+## State of a running game
+
+Present in the scenario maps. Partly decoded, on scenarios 1 to 4.
+
+| Type | Content |
+|---|---|
+| `0x07040000` | Vehicles: `u32` model count, `u32` vehicle count, names in `0x07040100`, one `0x07040200` per vehicle |
+| `0x07050000` | People on foot, same structure with `0x07050100` and `0x07050200` |
+| `0x07060000` | Lines, see below |
+| `0x07070000` | Citizens: `u32` number, 35 counters (*assumed*: trips by kind of citizen), one `0x07070100` per citizen |
+
+In scenario 1 the number of citizens equals the sum of the home places of all buildings of the same city: 30,255.
+
+Start of a vehicle record:
+
+| Offset | Type | Content |
+|---|---|---|
+| 0 | u16 | Model index |
+| 12 | u32 | Distance along the current segment, in 1/65536 m |
+| 24 | f32 | Speed, in cells (3 m) per second |
+| 68 | u32 | Current segment |
+| 72 | u32 | Next segment, 0 when parked |
+| 88 | u32[] | Segments passed before, latest first, up to the value `0x07030100` |
+
+A segment is `(1 + item index) << 8 | segment number in the tile`. Segments are numbered lane by lane: lanes with a lane
+change first, then by number of segments, then by name. This order explains 90 % of the links between two segments.
+
+### Line
+
+Read on the 16 scenario maps that have lines. `u32` number of vehicle names, of lines, of vehicles and of stops, then the names
+in `0x07060100` and one `0x07060200` per line. Stops, vehicles and lines are counted from 1 in the fields below.
+
+| Offset | Type | Content |
+|---|---|---|
+| 0 | f32 | Unknown |
+| 4 | u32 | 0 bus, 1 tram or trolleybus, 2 metro, 3 boat (in the engine; no saved game has one), 4 helicopter |
+| 8 | f32 | Unknown |
+| 12, 16 | u32 | Number of vehicles, of stops |
+| 20 | f32 | Close to the average wait in seconds (*assumed*) |
+| 24 | f32 | Ticket price, 380 for a bus as in `gamedata.script` |
+| 28 | u32 | Passengers (*assumed*) |
+| 32 | u32 | 1 while the line runs |
+| 36 | | One `0x07060220` per stop, in order, then one `0x07060210` per vehicle |
+
+Stop, 20 bytes: `u32` item, `u32` 0, `f32` seconds since the last visit, `u32` passengers who got on, `u32` seconds they waited in all.
+
+Vehicle, 60 bytes and 4 per unit:
+
+| Offset | Type | Content |
+|---|---|---|
+| 0 | u32 | Number in the list of vehicles on the road |
+| 4, 8 | u32 | Last and next stop |
+| 12 | u32 | Stop where it stands, 0 on the way |
+| 16 | f32 | Seconds before it leaves |
+| 28 | u32 | Places. Not always the number of today's script |
+| 32 | u32 | Passengers aboard |
+| 36 | u32 | Passengers still getting on (*assumed*) |
+| 40 | f32 | Attractiveness: the model's `$attractiveness` times the vehicle's condition, as `player.script` sets it each month |
+| 44 | f32 | Distance driven since it was bought, in metres |
+| 48 | u32 | Number of units, for articulated buses and trains |
+| 56 | u32 | Passengers carried |
+| 60 | u32[] | Name of each unit. The high half of the last one marks a wagon that is turned round (*assumed*) |
+
+### Citizen
+
+64 bytes, checked on the 12 scenarios of the base game. Items are numbered from 1; 0 means none.
+
+| Offset | Content |
+|---|---|
+| 0 | Bits 0-2: kind of citizen. Bits 12-15: trip for work, as in the plan below. Others: what the citizen is doing |
+| 4 | Identifier |
+| 8 | Plan |
+| 16 | Seconds until the next departure is allowed |
+| 24, 28 | Number of the person on foot, and of the car, in the lists above |
+| 40, 44 | Items: home, workplace |
+| 48, 52 | Items: start of the trip or current place, and target |
+
+State bits: `0x10` walking, `0x20` driving, `0x30` using a line, `0x120` and `0x220` on foot to and from
+the car, `0x100000` car parked.
+
+The **plan** is a list of 6-bit numbers, the next stop in the lowest bits: 1 home, 2 work, 3 shopping, 4 leisure, 6 heavy
+industry, 7 delivery, 9 injury, 10 fire, 11 police, 12 army. Home is always last. In scenario 4 the current place is still
+the first entry.
+
+## How citizens behave
+
+Measured on those records. OpenCiM does the same unless noted.
+
+- **Cycle**: the timer is set to 300 to 600 s at departure and runs during the trip.
+- **Plans**, scenario 4. With a job: work 29 %, shopping 16 %, both 15 %, leisure 15 %, work and leisure 14 %, shopping and
+  leisure 6 %, all three 5 %. Without: shopping 39 %, both 31 %, leisure 30 %. Any order. No plan holds a government visit.
+- **Choice of a place**: in proportion to its places times `exp(-distance / range)`. Best range among those tried: 1,500 m
+  for work and shopping, 1,000 m for leisure. "Best of two or more random places" fits much worse.
+- **Walk or drive**: people walk up to about 250 m in a straight line, and drive further. Further away, without a car or a
+  line, the engine has them arrive at once (see below).
+- **The engine's rule** (`GSystem.dll` of the Windows version, `FUN_100d18f0`, read in December 2026). Three costs, in
+  seconds:
+  - *on foot*: the straight distance between the two buildings divided by the walking speed of the citizen's model;
+  - *by car*, only for a citizen with a car and a trip of at least 100 s on foot: the time of the route on the roads, plus
+    `priceSignificance * 0.1` times that time, plus the walks from the building to the road and from the road to the target;
+  - *by line*: the best journey of `FUN_1011a200`, see "Stops and lines".
+  The citizen takes a line if there is a journey, it costs less than the car (or there is no car) and less than walking.
+  Otherwise the car if it costs less than walking, otherwise on foot. A walk of over 250 m is not shown: the citizen is
+  counted as walking and arrives at once. The counters of the city statistics follow: walk, drive, travel, could travel,
+  price too high (the line would have won without its ticket).
+  `priceSignificance` is set by `economy.script` for each kind of citizen (0.03 to 0.20 times the price multiplier
+  `1.7 - 0.14 * economy of seven months ago`). The walking speed is the `this.speed` of the citizen's model (1.4 to 1.72 m/s).
+  Whether a citizen has a car: drawn again now and then with the chance `carMultiplier` (`FUN_100ce250`); OpenCiM keeps the
+  share of drivers it had. OpenCiM follows this rule. The time of a car route is OpenCiM's: lengths over the speed limits
+  times the model's `speed`.
+- **Trips for work** start at the workplace and lead back to it.
+- About 10 % of the people near a road are on the roadway, mostly at junctions. Others cross open ground.
+
+## Stops and lines
+
+Measured on 279 stops and 2,000 passengers of those maps. OpenCiM does the same unless noted.
+
+- **Place of a stop.** It covers the pavement side of half a road tile whose script has `GRID_PATH_STOP`, and turns with it:
+
+  | Road | Model | Middle of the stop from the middle of the tile |
+  |---|---|---|
+  | Small | `stop_bus0N_small` | 3 m to the side |
+  | Large | `stop_bus0N_large` | 6 m to the side |
+  | Avenue | `stop_bus0N_avenue` | 10.5 m to the side |
+  | Diagonal | `stop_bus0N_smallb`, `_largeb` | 3 m along both axes |
+
+- **Where a bus stops.** With its front 5 m past the middle of the tile, whatever its length. This reading supposes that the
+  distance in a vehicle record is the one of the rear bumper.
+- **Stopping time**: the timer stays at 3 s while people get on, then runs out.
+- **Walk to a stop**: within the stop's catchment area, 100 m in a straight line for bus and tram stops, 150 m for metro
+  platforms, docks and heliports (`FUN_10119070` sets it by the item type of the stop; `FUN_10114560` looks for the stops in
+  reach). **From a stop** to the target: within 50 cells (150 m) along each axis (`FUN_1011a200`). Checked with
+  `opencim-cli walks` on the 18 saved games with lines: of 5,127 citizens riding, 5,101 have a journey of three lines at
+  most under these rules, against 4,990 with the distances measured before (140 m, 200 m in a circle, 140 m at a change).
+  The 140 m seen before were walks to metro platforms. The 26 others are not explained.
+- **Who takes a line**: nearly everyone within reach. In five scenarios 743 such trips of over 500 m are made by line, 64 by car
+  and none on foot. OpenCiM follows the engine's rule above.
+- **Cost of a journey** (`FUN_1011a200`, a search for the cheapest path over the stops). `rand(a, b)` is a random number
+  between `a` and `b`, drawn at each search. Boarding a line at the first stop costs the walk to it, plus
+  `rand(0, 1 - 0.8 * stop attractiveness) * 6`, plus the ticket `max(1, ticketPrice - 200) * priceSignificance`.
+  Each stretch between two stops costs `rand(1, 2 - 0.8 * q) * its time`, where `q` is a value of the line that scripts do
+  not see (probably the attractiveness of its vehicles), and 5 s more at each stop passed. Changing to another line costs
+  the walk, `rand(2, 3 - 0.8 * stop attractiveness) * 6`, and the ticket again unless that line was already taken. The walk
+  from the last stop is added. No time is counted for waiting. The walks are straight distances at the citizen's walking
+  speed. The value `q` is *assumed* to be the mean attractiveness of the line's vehicles. A stop's attractiveness is its
+  model's `$attractiveness` times `1.167 - 0.2 / (upkeep level * 0.01 + 0.2)` (`player.script`).
+- Nobody has waited more than about 490 s. OpenCiM has people give up after 480 s (*assumed*).
+- **Changing lines.** Of 4,542 passengers on their way in 13 saved games, 1,356 make a trip that no single line serves
+  and that one change explains, and 84 need two. In the engine (`FUN_10118830`) a stop is linked to the stops within the
+  larger catchment area of the two, so a change means a walk of at most 100 m between bus or tram stops and 150 m when a
+  metro platform is one of them. OpenCiM does so, and takes three lines at most; three changes never show. 105 trips
+  (2 %) have no way at all, probably because the start is only known as a building. The ticket is paid on the first line
+  only: the engine tells the vehicle that a passenger has "already paid". Measured with a separate study tool on the
+  citizens' start and target and the saved lines.
+- Own choice of OpenCiM: one person gets on and one gets off per second.
+
+Bus lines of the saved games, started again in OpenCiM without passengers and left to run for 15 minutes. "Before" is
+OpenCiM with the measured distances and car owners always driving, "now" with the engine's choice:
+
+| Scenario | Buses | Aboard, saved | Before | Now | Wait, saved | Before | Now |
+|---|---|---|---|---|---|---|---|
+| 1 | 5 | 20 | 32 | 18 | 72 s | 104 s | 60 to 85 s |
+| 3 | 5 | 40 | 31 | 28 | 42 s | 61 s | 45 to 65 s |
+| 8 | 8 | 70 | 79 | 43 | 101 s | 112 s | 42 to 66 s |
+| 9 | 19 | 33 | 61 | 64 | 121 s | 31 s | 16 to 32 s |
+| 10 | 2 | 28 | 17 | 25 | 114 s | 123 s | 170 s |
+| 11 | 28 | 438 | 433 | 280 | 154 s | 87 s | 44 to 85 s |
+
+Scenarios 8, 9 and 11 have the longest history and buses that bunch together. The numbers of OpenCiM are averages over
+the last five minutes, the waits those of each line at the end. Scenarios 8 and 11 now carry fewer people than the
+saved games, and people wait less: the engine's journey cost counts no waiting, so more trips go by car or on foot
+than before. Scenario 9 still has too few people waiting.
+
+The code of the Mac executable is encrypted by its copy protection, and OpenCiM does not break it. The Windows version's
+`GSystem.dll` is not protected: the rules quoted with an engine function come from it.
+
+## Trams
+
+Measured on the 8 saved games with tram lines (scenarios 7 and 12, Munich 3 and 4, USA 1 to 4). OpenCiM does the same
+unless noted.
+
+- **Rails** are tiles of their own, `metro/objects/tracks/` and `addons/usa/tracks/`, with the types
+  `GRID_ITEM_SMALL_TRAM`, `_LARGE_TRAM` and `_AVENUE_TRAM` (`GRID_ITEM_DOUBLE_TRACK` is the railway). Most are laid over a
+  road tile at the same place. Their lanes are the `t-` nodes of the mesh, as for roads, and join only other rails.
+- **Stops**: `stop_tram0N_*` and the American `stop_trolley01_*`, from the nodes flagged `GRID_PATH_STOP`, placed like bus
+  stops: 3 m and 6 m to the side on small and large rails. On an avenue the rails run in the middle and the stop stands 4.5 m
+  from it, not 10.5 m. All 70 saved tram stops fall within 0.5 m of a place computed so.
+- **Speed**: no tram is faster than its model's `speed` times 6 cells/s, on any rails (records on small, large and avenue
+  rails), where cars reach 8 on large roads and avenues.
+- **Vehicles**: trams have `$type = 1`. The American trolleys have `$type = 7` but run on tram lines (line type 1) and
+  rails. Their costs follow the tram's in OpenCiM (*assumed*: the game's arrays of costs have five places).
+- The build menu (`game.script`) sells tram stops from 1920, 1926 and 1965, for 120.00, 200.00 and 450.00.
+- **Laying rails.** The build menu's "track" tool (`GRIDMODE_LAY_TRAM_TRACK`, 20.00 in `game.script`) lays them; the engine
+  picks the pieces. Each road and rail tile script has `this.connections`: 8 bits per kind of way (small, large, avenue from
+  the lowest byte), one per direction 45 degrees apart, turned with the tile. `0x44` is straight, `0x50` a quarter turn,
+  `0x55` a crossing, `0x4010` a large way turning into a small one.
+- Measured on the same saved games: there is one rail piece per road tile, and the ends of its lanes meet the ends of the
+  road's lanes, with the same spread (3 m on small roads, 9 m on large ones). On an avenue the rails run in the middle,
+  with the spread of small rails. Given only which sides of a road tile the rails leave by, the piece and its place follow:
+  752 of the 761 road tiles with rails get back the saved piece at the saved place. OpenCiM lays rails so.
+- `small_deadend` and the other dead ends have no lanes: they are buffers, and their script shows the warning icon
+  `tram-deadend.dds`. Trams do not turn round at the end of the rails: lines need loops. OpenCiM carries the rails straight
+  across the first and last tile of a stretch.
+- **Price of rails.** What the player pays is computed by `onHoverConstruct` in `hoverinfo.script`: each new piece at its
+  price, less the price of each piece it replaces (the engine, `FUN_100f3dc0`, puts the replaced road in the list). A
+  piece's price is its `$price`, or else that of its type, straight or diagonal (a diagonal piece has only odd connection
+  bits): small rails 20.00 / 28.00, large and avenue rails 40.00 / 28.00, small road 20.00 / 28.00, large road 80.00 /
+  57.00, avenue 120.00 / 85.00. Each amount goes through the inflation of the day. Rails on a small road thus cost nothing,
+  and on a large road or an avenue the company gets money back, as in the original. The 20.00 of the build menu is only
+  shown on its button. No upkeep for rails in `player.script`, only for vehicles and stops.
+- Not done yet: trams and cars seeing each other where rails cross or share a road.
+
+## Metro
+
+Measured on the 6 saved games with metro lines (Munich 4, scenarios 4 to 7 and 12; the lines of scenario 4 are paused).
+OpenCiM does the same unless noted.
+
+- **Tracks** are tiles of their own, `metro/objects/tracks/metrou_*` (underground, `GRID_ITEM_SUBWAY_METRO`), `metrog_*`
+  (ground level, `GRID_ITEM_GROUND_METRO`) and `metroe_*` (elevated, `GRID_ITEM_ELEVATED_METRO`). Their lanes are the `t-`
+  nodes of the mesh, as for roads, and join only other metro tracks. The stations (`GRID_ITEM_METRO_STATION`,
+  `metrou_station0`, `metrog_station0`, `metroe_station0`) are 120 m long and have lanes too: two tracks 9 m apart, with
+  crossings at both ends.
+- **Stops**: a line stops at the platforms `station_metrou0a` and `0b` (`GRID_ITEM_STOP`, 96 m long), which the station
+  places beside its two tracks. On each track a lane flagged `GRID_PATH_STOP` ends in the middle of the station, and one
+  flagged `GRID_PATH_ALTERNATIVE_STOP` comes the other way: a platform is served in both directions. The upkeep of a platform
+  is its `$maintenanceCost` (5000 underground, 3750 elevated).
+- **Where a train stops**: the leading unit of the standing trains (one each in Munich 4, scenarios 5 and 7) is 40.5 m past
+  the middle of the station, which puts a train of about 80 m in the middle of the platform. OpenCiM stops the front of
+  every train there (*assumed* for trains of other lengths).
+- **Speed**: every running train goes at exactly its model's `speed` times 10 cells/s (Munich 4, scenarios 5, 6, 7 and 12),
+  as cars do on express roads.
+- **Trains**: `$type = 2`, a leading unit and its `$trailers`, the last one turned round (`true`). Places add up over the
+  units: 60 for metro-03, 76 for metro-04, as stored in the saved lines.
+- **End of a line**: `metrou_deadend` and the other dead ends have one lane in, flagged `GRID_PATH_END`, and one out on the
+  other track, flagged `GRID_PATH_START`. The train turns round there. OpenCiM joins the end of the first to the start of the
+  second; underground this does not show.
+
+Metro lines of the saved games, started again in OpenCiM without passengers, after 15 minutes (average of the last five):
+
+| Map | Trains | Aboard, saved | Aboard, OpenCiM | Wait, saved | Wait, OpenCiM |
+|---|---|---|---|---|---|
+| Munich 4 | 7 | 289 | 246 | 44 to 94 s | 75 to 100 s |
+| Scenario 5 | 2 | 10 | 12 | 23, 29 s | 26, 45 s |
+| Scenario 6 | 2 | 36 | 25 | 62, 40 s | 87, 72 s |
+| Scenario 7 | 2 | 21 | 58 | 32, 50 s | 63, 98 s |
+| Scenario 12 | 2 | 10 | 2 | 19 s | 24 s |
+
+Not done yet: the entrances: people walk to the middle of the platform, not to the stairs.
+
+## Building the metro
+
+From the engine (`GSystem.dll`, the grid player `gsGridPlayer`), checked against every track piece and station of the
+saved games: `opencim-cli metro` places them again from their connections, 801 of 801 track pieces and 399 of 399 station
+parts on scenarios 4 to 7 and 12 and Munich 4.
+
+- **Tools** (`game.script`, `toolbar.script`): ground tracks 40.00, underground 160.00, elevated 80.00 a piece (the
+  button's price), the ramp `metro_subway_ground` 500.00, stations `station_metrog0` 2,000.00, `station_metrou0` 3,000.00
+  and `station_metroe0` 2,500.00 (from 1946). Underground tracks and stations go on level 1, 2 or 3 (heights -2, -3, -4
+  times 512 units, level 2 by default).
+- **Nodes** every 4 cells (12 m). Each node has one piece, chosen by the directions it leaves by (8 bits, bit 0 towards -z,
+  then clockwise seen from above; odd bits are diagonals) and by its slope (`FUN_100f4790`, model lookup `FUN_100ba260`).
+  A turn of the piece turns these bits by two per quarter turn (`FUN_100e7be0`). The piece's corner follows from its
+  `offsetx` and `offsetz`.
+- **Path** (`FUN_100f93d0`): from node to node, diagonally while the two distances left are equal, else along the longer
+  one; a turn is 45 degrees at most. A new track joins the piece already at a node (same height underground or elevated;
+  ground and elevated pieces mix; slopes never join).
+- **Height**: underground, the level. Elevated: the highest ground under the piece plus 0x240, rounded down to 128 units,
+  at least 0x200 over water, and 0x100 above anything it crosses; then smoothed so that it changes by 128 at most from one
+  node to the next. Slopes (`FUN_100f2550`) are put where the height changes, `SLOPE_1p8`.
+- **What is in the way** (`FUN_100ba2e0`): items in 3D overlap refuse the track, except optional items (trees, lamps):
+  those are hidden and are not counted as replaced, so they cost nothing. Ground tracks need half of their cells off water
+  and the ground within 5 steps of 128 units; elevated tracks may stand up to 0xa00 above the ground.
+- **Stations** bring their children from the script's `onPlace`: platforms, stairs, tracks at both ends, pillars. Their
+  tracks always end on nodes.
+- **Price** (`hoverinfo.script`, `getPrice`): each new item at its `$price` or the price of its type (ground 40.00 / 57.00
+  diagonal, underground 160.00 / 226.00, elevated 80.00 / 113.00, stations themselves 0), less each replaced item. The
+  platforms cost 1,500.00 underground, 1,250.00 elevated and 1,000.00 at ground level, and are the stops of the lines.
+  Each amount goes through the inflation of the day.
+- *Assumed*: the height range of an item is its `height` and `negHeight` in cells times 256; ground tracks follow the
+  rounded average ground without levelling it; stairs are placed with the station's corner cell.
+- Not done yet: demolishing, joining a new track to a parallel one beside it, and some special cases of the overlap test
+  (`FUN_100ea530`).
+
+## Boats
+
+No saved game has a boat line. The rules come from the engine (`GSystem.dll`) and the scripts. OpenCiM does the same
+unless noted.
+
+- **Waterways** (`FUN_100c1840`): the engine lays them itself over the water, in blocks of 4 x 4 cells. A block gets lanes
+  when its 16 cells are water (attribute bit 13) and so is the row or column of cells along each side in the neighbouring
+  blocks. Each such block has a lane along z through its middle and one along x, each 4 cells long. The lanes along z go
+  towards +z in columns 0 and 1, towards -z in columns 2 and 3, and so on by pairs; the lanes along x likewise by pairs of
+  rows. On every other block (where the column and row numbers have the same parity) two diagonal lanes join the corners,
+  their way also alternating by pairs. Turning lanes go from the start of one lane of the block to the end of another:
+  always between the two straight lanes (flagged as lane changes), and between a straight lane and a diagonal when their
+  ways agree. Lanes are `GRID_PATH_WATER`, lie 1.25 cells below the zero of heights (-3.75 m), and lanes at the edge of the
+  map lead in or out of it (`GRID_PATH_START`, `_END`).
+- Since the ways go one way by pairs of rows and columns, an island or a narrow canal can leave some docks out of reach
+  of others. Within two blocks of the edge of the map, the lanes only lead out.
+- **Speed**: the waterways allow 6 cells/s (the lane's limit, as 6, 8 or 10 on roads), times the boat's `speed`:
+  `waterbus-01` 0.5, `-02` 0.75, `-03` 1.0.
+- **Docks** (`dock.script`, 2 x 6 cells, `GRID_ITEM_ALIGN_4`): the build menu sells them always, for 0 (the platform has
+  the price, 1,000.00). Its `onPlace` adds stairs and the platform `dock-platform` (3 x 6 cells, `GRID_ITEM_STOP`, upkeep
+  3000, attractiveness 0.98) 6 cells out: 3 cells down if the dock stands higher than 1.5 cells, else 2 cells down with
+  the short stairs. The platform's lanes end on points of the waterways' grid: its lane flagged `GRID_PATH_STOP` is a stretch
+  of a waterway, its other lanes join the nearby lanes. At ground level (512) the platform's lanes are at -3.75 m, exactly
+  the height of the waterways.
+- *Assumed*: a dock stands on land and its platform on water; OpenCiM places it where at least two of the platform's lanes
+  meet a waterway, the nearest such place to the cursor, as the 4-cell alignment and the script's `offsetz = -1` do. A boat
+  stands with its front 5.8 m past the middle of the platform.
+
+## Helicopters
+
+Measured on scenario 6, the only saved game with helicopter lines (two lines of two heliports, one `helicopter-02`
+each). The flight comes from the engine.
+
+- **Heliports** (`heliport.script`, 8 x 8 cells, `GRID_ITEM_STOP`, 1,800.00, upkeep 4500, attractiveness 0.95), sold from
+  1957 (`game.script`). One lane, `t-a0`, flagged `GRID_PATH_STOP`: the helicopter comes down at its start and stands at
+  its end.
+- **Flight** (`FUN_10113280`): from the end of the lane it stands on to the start of the next heliport's lane, along a
+  cubic Bezier curve. The second point is 50 m on along the take-off lane and 100 m up; the third 50 m before the landing
+  lane and 100 m up. The curve is cut in 5 pieces plus one for every 20 m between the two ends; the speed limit of a
+  piece is 6 - 5 (2t - 1)^4 cells/s at its end, from 1 at take-off and landing to 6 half way. The helicopter of scenario 6
+  in flight goes at 10.79 cells/s, 6 times the `speed` of its model (1.8).
+- The engine measures a helicopter line by the straight distances between its stops, other lines by their lanes.
+- *Assumed*: on the heliport's own lane, 3 cells/s, the engine's limit on runway lanes (`GRID_PATH_RUNWAY`,
+  `FUN_100ebb20`); a heliport stands wholly on land. In OpenCiM the flights between every two heliports are laid once,
+  as lanes; the engine makes them for each departure.
+
+## How cars move
+
+- **Unit of speed.** Three observations agree on cells per second: the timers give 6 to 15 m/s in a straight line where the
+  stored mean is about 4; a bus with `speed = 0.9` is shown as 55 km/h, and 0.9 x 6 cells/s is 58 km/h; and walkers, timed
+  the same way, move at 1.3 to 1.4 m/s.
+- No car is faster than its model's `speed` times 6 cells/s on small roads, 8 on large roads and avenues, 10 on express
+  roads. Cars do not slow down in bends.
+- Of 2,359 standing cars in 18 saved games, more than three quarters queue behind another one. Most others have just left.
+- **Intersections**: 44 cars move towards a junction that a crossing car is using, 4 wait for it. Cars from the right and
+  from the left are treated alike. No sign of a priority rule was found. OpenCiM lets the first to arrive go first.
+- Scenarios 5, 8 and 10 are jammed in the original too: 58, 29 and 69 % of the cars stand still.
+
+Cars on the road after 10 minutes in OpenCiM, compared with the saved games:
+
+| Scenario | Saved | Before | Now | | Scenario | Saved | Before | Now |
+|---|---|---|---|---|---|---|---|---|
+| 1 | 1,019 | 747 | 993 | | 7 | 1,058 | 635 | 726 |
+| 2 | 472 | 378 | 477 | | 8 | 801 | 399 | 569 |
+| 3 | 398 | 246 | 272 | | 9 | 196 | 143 | 157 |
+| 4 | 302 | 269 | 316 | | 10 | 1,226 | 487 | 615 |
+| 5 | 1,115 | 707 | 697 | | 11 | 475 | 333 | 431 |
+| 6 | 847 | 603 | 616 | | 12 | 1,003 | 641 | 682 |
+
+"Before": car owners always drove; "now": the engine's choice between line, car and walking. The remaining difference
+is not explained. No factor was added to hide it.

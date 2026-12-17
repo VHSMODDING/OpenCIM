@@ -1,0 +1,79 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "Synthetic.h"
+#include "vfs/Vfs.h"
+
+#include <doctest/doctest.h>
+
+using namespace ocim;
+using synthetic::Mount;
+
+TEST_SUITE("archive") {
+
+TEST_CASE("entries are listed and decompressed") {
+    synthetic::TempDir dir;
+    const std::string large(100000, 'x');
+    const GsArchive a(dir.write("pack.gs", synthetic::archive({{"a/one.txt", "hello"}, {"empty.txt", ""}, {"large.bin", large}})));
+    REQUIRE(a.entries().size() == 3);
+    CHECK(a.mountPoint() == "pack/");
+    CHECK(a.entries()[0].name == "a/one.txt");
+    CHECK(a.read(a.entries()[0]) == Bytes{'h', 'e', 'l', 'l', 'o'});
+    CHECK(a.read(a.entries()[1]).empty());
+    CHECK(a.read(a.entries()[2]) == Bytes(large.begin(), large.end()));
+}
+
+TEST_CASE("mount point comes from the location chunk") {
+    synthetic::TempDir dir;
+    CHECK(GsArchive(dir.write("p.gs", synthetic::archive({{"f", "x"}}, Mount::Parent, "metro/"))).mountPoint() == "metro/p/");
+    CHECK(GsArchive(dir.write("q.gs", synthetic::archive({{"f", "x"}}, Mount::Complete, "addons/q/"))).mountPoint() == "addons/q/");
+    CHECK(GsArchive(dir.write("r.gs", synthetic::archive({{"f", "x"}}, Mount::Complete, ""))).mountPoint().empty());
+}
+
+TEST_CASE("every truncation is rejected") {
+    synthetic::TempDir dir;
+    const Bytes good = synthetic::archive({{"one.txt", "hello"}, {"two.txt", "world"}});
+    for (std::size_t n = 0; n < good.size(); n += 3) {
+        CAPTURE(n);
+        const auto path = dir.write("cut.gs", Bytes(good.begin(), good.begin() + static_cast<std::ptrdiff_t>(n)));
+        CHECK_THROWS_AS(GsArchive{path}, FormatError);
+    }
+}
+
+TEST_CASE("any damaged byte gives an error or data, never a crash") {
+    synthetic::TempDir dir;
+    const Bytes good = synthetic::archive({{"one.txt", "hello hello hello"}});
+    for (std::size_t i = 0; i < good.size(); ++i) {
+        Bytes bad = good;
+        bad[i] ^= 0xFF;
+        try {
+            const GsArchive a(dir.write("bad.gs", bad));
+            for (const auto& e : a.entries()) (void)a.read(e);
+        } catch (const FormatError&) {
+        }
+    }
+}
+
+TEST_CASE("paths are normalised and cannot escape") {
+    CHECK(Vfs::normalise("/Metro\\Maps//Berlin.GRID") == "metro/maps/berlin.grid");
+    CHECK(Vfs::normalise("./a/./b") == "a/b");
+    CHECK(Vfs::normalise("a/../../etc/passwd").empty());
+
+    synthetic::TempDir dir;
+    Vfs vfs;
+    vfs.mountArchive(dir.write("p.gs", synthetic::archive({{"../../evil", "x"}, {"fine", "y"}})));
+    CHECK(vfs.files().size() == 1);
+}
+
+TEST_CASE("the last mount wins and loose add-ons are read") {
+    synthetic::TempDir dir;
+    dir.write("base.gs", synthetic::archive({{"mod/value.txt", "original"}, {"mod/kept.txt", "kept"}}, Mount::Complete, "addons/"));
+    dir.write("broken.gs", "not an archive");
+    dir.write("addons/mod/VALUE.txt", "replaced");
+    Vfs vfs;
+    CHECK(vfs.mountGame(dir.path) == 1);
+    CHECK(vfs.readText("addons/mod/value.txt") == "replaced");
+    CHECK(vfs.readText("/ADDONS/mod/kept.txt") == "kept");
+    CHECK_FALSE(vfs.exists("addons/mod/none.txt"));
+    CHECK_THROWS_AS(vfs.read("addons/mod/none.txt"), FormatError);
+}
+
+}

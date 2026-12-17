@@ -1,0 +1,792 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "app/App.h"
+#include "ui/Grid.h"
+
+#include "core/Log.h"
+#include "core/Paths.h"
+#include "core/Text.h"
+
+#include <backends/imgui_impl_opengl3.h>
+#include <backends/imgui_impl_sdl3.h>
+#include <imgui.h>
+
+#include <cstdio>
+#include <stdexcept>
+
+namespace ocim {
+namespace {
+
+constexpr float kMinPitch = 0.12f, kMaxPitch = 1.55f;
+
+[[noreturn]] void fail(const char* what) { throw std::runtime_error(std::string(what) + ": " + SDL_GetError()); }
+
+/// The interface's sounds through the city's mixer.
+class MixerOutput final : public ui::SoundOutput {
+public:
+    explicit MixerOutput(Mixer& mixer) : mixer_(mixer) {}
+    std::uint32_t start(std::shared_ptr<const Bytes> sound, float volume, bool loop) override { return mixer_.start(std::move(sound), volume, loop); }
+    void stop(std::uint32_t id) override { mixer_.stop(id); }
+    void setVolume(std::uint32_t id, float volume) override { mixer_.setVoiceVolume(id, volume); }
+    bool playing(std::uint32_t id) const override { return mixer_.playing(id); }
+    void setMasterVolume(float volume) override { mixer_.voicesVolume = volume; }
+
+private:
+    Mixer& mixer_;
+};
+
+/// The engine's name of a key (GSystem.dll's key table: "Esc", "Enter",
+/// "PageUp", "Numpad0", "A", "0"...), empty for keys it has no name for.
+std::string keyName(SDL_Keycode key) {
+    if (key >= SDLK_A && key <= SDLK_Z) return std::string(1, static_cast<char>('A' + (key - SDLK_A)));
+    if (key >= SDLK_0 && key <= SDLK_9) return std::string(1, static_cast<char>('0' + (key - SDLK_0)));
+    if (key >= SDLK_F1 && key <= SDLK_F12) return "F" + std::to_string(1 + key - SDLK_F1);
+    if (key >= SDLK_F13 && key <= SDLK_F24) return "F" + std::to_string(13 + key - SDLK_F13);
+    if (key >= SDLK_KP_1 && key <= SDLK_KP_9) return "Numpad" + std::to_string(1 + key - SDLK_KP_1);
+    switch (key) {
+    case SDLK_ESCAPE: return "Esc";
+    case SDLK_RETURN: case SDLK_KP_ENTER: return "Enter";
+    case SDLK_TAB: return "Tab";
+    case SDLK_BACKSPACE: return "Backspace";
+    case SDLK_DELETE: return "Delete";
+    case SDLK_INSERT: return "Insert";
+    case SDLK_SPACE: return "Space";
+    case SDLK_LEFT: return "Left";
+    case SDLK_RIGHT: return "Right";
+    case SDLK_UP: return "Up";
+    case SDLK_DOWN: return "Down";
+    case SDLK_HOME: return "Home";
+    case SDLK_END: return "End";
+    case SDLK_PAGEUP: return "PageUp";
+    case SDLK_PAGEDOWN: return "PageDown";
+    case SDLK_PAUSE: return "Pause";
+    case SDLK_LSHIFT: case SDLK_RSHIFT: return "Shift";
+    case SDLK_LCTRL: case SDLK_RCTRL: return "Control";
+    case SDLK_LALT: case SDLK_RALT: return "Alt";
+    case SDLK_KP_0: return "Numpad0";
+    case SDLK_KP_PLUS: return "Add";
+    case SDLK_KP_MINUS: return "Subtract";
+    case SDLK_KP_MULTIPLY: return "Multiply";
+    case SDLK_KP_DIVIDE: return "Divide";
+    case SDLK_KP_PERIOD: return "Decimal";
+    case SDLK_PERIOD: return "Period";
+    case SDLK_COMMA: return "Comma";
+    case SDLK_MINUS: return "Minus";
+    case SDLK_PLUS: case SDLK_EQUALS: return "Plus";
+    case SDLK_CAPSLOCK: return "CapsLock";
+    case SDLK_PRINTSCREEN: return "PrintScreen";
+    default: return {};
+    }
+}
+
+std::string displayPath(const std::filesystem::path& p) {
+    const auto text = p.u8string();
+    return {text.begin(), text.end()};
+}
+
+} // namespace
+
+App::App(AppOptions options) : options_(std::move(options)) {
+    if (!SDL_Init(SDL_INIT_VIDEO)) fail("cannot initialise SDL");
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 4);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 1);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_CORE);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_FLAGS, SDL_GL_CONTEXT_FORWARD_COMPATIBLE_FLAG);
+    SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, 24);
+    SDL_GL_SetAttribute(SDL_GL_MULTISAMPLEBUFFERS, 1);
+    SDL_GL_SetAttribute(SDL_GL_MULTISAMPLESAMPLES, 4);
+
+    const bool hidden = !options_.screenshot.empty();
+    SDL_WindowFlags flags = SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE;
+    flags |= hidden ? SDL_WINDOW_HIDDEN : SDL_WINDOW_HIGH_PIXEL_DENSITY;
+    window_ = SDL_CreateWindow("OpenCiM", options_.width, options_.height, flags);
+    if (!window_) fail("cannot create a window");
+    context_ = SDL_GL_CreateContext(window_);
+    if (!context_) fail("OpenGL 4.1 is required");
+    SDL_GL_SetSwapInterval(hidden ? 0 : 1);
+    gl::load();
+    log::info(std::string("OpenGL ") + reinterpret_cast<const char*>(glGetString(GL_VERSION)) + " on " + reinterpret_cast<const char*>(glGetString(GL_RENDERER)));
+    glEnable(GL_MULTISAMPLE);
+
+    ImGui::CreateContext();
+    ImGuiIO& io = ImGui::GetIO();
+    io.ConfigFlags |= ImGuiConfigFlags_DockingEnable | ImGuiConfigFlags_NavEnableKeyboard;
+    io.IniFilename = nullptr;
+    ImGui::StyleColorsDark();
+    ImGui::GetStyle().WindowRounding = 4;
+    ImGui_ImplSDL3_InitForOpenGL(window_, context_);
+    ImGui_ImplOpenGL3_Init("#version 410 core");
+
+    // Options that skip the interface cannot ask, so they search on their own.
+    const bool ask = options_.map.empty() && options_.screenshot.empty();
+    if (!options_.gameDir.empty()) {
+        openGame(inspectFolder(utf8Path(options_.gameDir)));
+        if (!vfs_) problem_ = "No usable game files in this folder: " + options_.gameDir;
+    }
+    else openGame(ask ? configuredGame() : locateGame());
+    if (!vfs_) suggestion_ = findInSteam();
+}
+
+App::~App() {
+    stopOriginalUi();
+    sound_.reset();
+    explorer_.reset();
+    renderer_.reset();
+    textures_.reset();
+    if (ImGui::GetCurrentContext()) {
+        ImGui_ImplOpenGL3_Shutdown();
+        ImGui_ImplSDL3_Shutdown();
+        ImGui::DestroyContext();
+    }
+    if (context_) SDL_GL_DestroyContext(context_);
+    if (window_) SDL_DestroyWindow(window_);
+    SDL_Quit();
+}
+
+void App::openGame(const std::optional<GameInstall>& install) {
+    if (!install) return;
+    const ValidationReport report = validate(*install);
+    log::info("game data: " + displayPath(install->dataDir));
+    for (const auto& m : report.missing) log::error("missing archive: " + m);
+    if (!report.ok()) return;
+
+    stopOriginalUi();
+    sound_.reset();
+    explorer_.reset();
+    renderer_.reset();
+    textures_.reset();
+    vfs_ = std::make_unique<Vfs>();
+    vfs_->mountGame(install->dataDir);
+    textures_ = std::make_unique<TextureCache>(*vfs_);
+    renderer_ = std::make_unique<CityRenderer>(*vfs_, *textures_);
+    explorer_ = std::make_unique<AssetExplorer>(*vfs_, *textures_);
+    if (options_.screenshot.empty()) sound_ = std::make_unique<Soundscape>(*vfs_);
+    maps_ = listMaps(*vfs_);
+}
+
+void App::openMap(const std::string& path) {
+    try {
+        problem_.clear();
+        City loaded = City::load(*vfs_, path);
+        simulation_.reset();
+        renderer_->setCity(loaded);
+        city_.emplace(std::move(loaded));
+        simulation_ = std::make_unique<Simulation>(*vfs_, *city_);
+        hiddenItems_ = 0;
+        std::vector<CityRenderer::AgentKind> kinds;
+        for (const Simulation::Kind& k : simulation_->kinds()) kinds.push_back({k.def, k.walk ? &*k.walk : nullptr});
+        renderer_->setAgentKinds(kinds);
+        lines_.reset();
+        showAgents();
+        title_ = path;
+        camera_ = Camera{};
+        camera_.target = city_->center();
+        SDL_SetWindowTitle(window_, ("OpenCiM - " + path).c_str());
+    } catch (const std::exception& e) {
+        problem_ = "This map could not be opened: " + std::string(e.what());
+        log::error(problem_);
+    }
+}
+
+void App::openMesh(const std::string& path) {
+    simulation_.reset();
+    city_.reset();
+    const float radius = renderer_->setSingleObject(path);
+    problem_ = radius > 0 ? std::string() : "This object has no mesh that can be shown.";
+    title_ = path;
+    camera_ = Camera{};
+    camera_.yaw = 2.6f;
+    camera_.pitch = 0.4f;
+    camera_.distance = std::max(0.5f, radius * 3.2f);
+}
+
+void App::applyCameraOption() {
+    float x, z, yaw, pitch, distance;
+    if (std::sscanf(options_.camera.c_str(), "%f,%f,%f,%f,%f", &x, &z, &yaw, &pitch, &distance) != 5)
+        throw std::runtime_error("--camera expects x,z,yaw,pitch,distance");
+    camera_.target = {x, city_ ? city_->groundHeight(x, z) : 0, z};
+    camera_.yaw = yaw * kPi / 180;
+    camera_.pitch = pitch * kPi / 180;
+    camera_.distance = distance;
+}
+
+void App::clampCamera() {
+    camera_.pitch = std::clamp(camera_.pitch, kMinPitch, kMaxPitch);
+    if (city_) {
+        const bool classic = mode_ == Mode::Classic; // limits from the game's engine.script
+        camera_.distance = std::clamp(camera_.distance, classic ? 30.0f : 8.0f, classic ? 310.0f : 3000.0f);
+        camera_.farPlane = classic ? 600.0f : std::max(4000.0f, camera_.distance * 3);
+        camera_.target.x = std::clamp(camera_.target.x, 0.0f, static_cast<float>(city_->map.width) * city_->map.cellSize);
+        camera_.target.z = std::clamp(camera_.target.z, 0.0f, static_cast<float>(city_->map.depth) * city_->map.cellSize);
+        camera_.target.y = std::max(city_->groundHeight(camera_.target.x, camera_.target.z), GridMap::kWaterLevel * GridMap::kHeightUnit);
+        render_.fogStart = classic ? 300.0f : std::max(600.0f, camera_.distance * 1.5f);
+        render_.fogLength = classic ? 1500.0f : 3400.0f;
+    } else {
+        camera_.distance = std::clamp(camera_.distance, 0.1f, 2000.0f);
+        camera_.farPlane = camera_.distance * 4 + 100;
+        render_.fogStart = 1e6f;
+    }
+}
+
+void App::showAgents() {
+    for (; hiddenItems_ < simulation_->removedItems().size(); ++hiddenItems_) renderer_->hideItem(simulation_->removedItems()[hiddenItems_]);
+    const auto preview = lines_.preview(*simulation_);
+    if (!preview) return renderer_->setAgents(simulation_->agents());
+    std::vector<Agent> agents = simulation_->agents();
+    agents.push_back(*preview);
+    renderer_->setAgents(agents);
+}
+
+void App::drawOverlay() {
+    if (!simulation_ || !city_ || !showLines_) return;
+    const ImGuiIO& io = ImGui::GetIO();
+    lines_.drawOverlay(*simulation_, *city_, camera_, io.DisplaySize.x, io.DisplaySize.y, {io.MousePos.x, io.MousePos.y}, !io.WantCaptureMouse);
+}
+
+void App::updateLight() {
+    if (!city_) render_.light = {};
+    else if (dayAndNight_ && mode_ == Mode::Enhanced) render_.light = lightingAt(city_->location, simulation_->hour());
+    else render_.light = classicLighting(city_->location);
+}
+
+void App::handleEvent(const SDL_Event& event) {
+    ImGui_ImplSDL3_ProcessEvent(&event);
+    const ImGuiIO& io = ImGui::GetIO();
+    switch (event.type) {
+    case SDL_EVENT_QUIT: running_ = false; break;
+    case SDL_EVENT_MOUSE_WHEEL:
+        if (!io.WantCaptureMouse) camera_.distance *= std::exp(-0.12f * event.wheel.y);
+        break;
+    case SDL_EVENT_MOUSE_BUTTON_DOWN:
+        if (event.button.button == SDL_BUTTON_LEFT) dragged_ = io.WantCaptureMouse ? 1e6f : 0;
+        break;
+    case SDL_EVENT_MOUSE_BUTTON_UP:
+        // A click, as opposed to the end of a drag.
+        if (event.button.button == SDL_BUTTON_LEFT && dragged_ < 5 && simulation_ && showLines_) lines_.click(*simulation_);
+        break;
+    case SDL_EVENT_MOUSE_MOTION:
+        dragged_ += std::abs(event.motion.xrel) + std::abs(event.motion.yrel);
+        if (io.WantCaptureMouse) break;
+        if (event.motion.state & SDL_BUTTON_RMASK) {
+            camera_.yaw -= event.motion.xrel * 0.005f;
+            camera_.pitch += event.motion.yrel * 0.005f;
+        } else if (event.motion.state & (SDL_BUTTON_LMASK | SDL_BUTTON_MMASK)) {
+            const float scale = camera_.distance * 0.0012f;
+            if (city_) camera_.pan(-event.motion.xrel * scale, event.motion.yrel * scale);
+            else camera_.yaw -= event.motion.xrel * 0.005f;
+        }
+        break;
+    case SDL_EVENT_KEY_DOWN:
+        if (event.key.key == SDLK_ESCAPE) lines_.stopBuilding();
+        if (event.key.key == SDLK_R && !ImGui::GetIO().WantTextInput) lines_.turn();
+        if (event.key.key == SDLK_F11) SDL_SetWindowFullscreen(window_, !(SDL_GetWindowFlags(window_) & SDL_WINDOW_FULLSCREEN));
+        break;
+    default: break;
+    }
+}
+
+void App::startOriginalUi() {
+    if (!vfs_ || ui_) return;
+    ui_ = std::make_unique<ui::UiEngine>(*vfs_, userDataDir() / "userdata");
+    uiRenderer_ = std::make_unique<UiRenderer>(*textures_);
+    if (sound_ && sound_->available()) {
+        uiSound_ = std::make_unique<MixerOutput>(sound_->mixer());
+        ui_->setSoundOutput(uiSound_.get());
+    }
+    ui_->interpreter().log = [](const std::string& line) { log::info("script: " + line); };
+    if (!options_.screenshot.empty()) {
+        // A picture of a given size: the game sees a screen of that size.
+        ui_->displayModes.push_back({options_.width, options_.height, 60});
+        ui_->desktopMode = {options_.width, options_.height, 60};
+    } else if (const SDL_DisplayID display = SDL_GetDisplayForWindow(window_)) {
+        int count = 0;
+        if (SDL_DisplayMode** modes = SDL_GetFullscreenDisplayModes(display, &count)) {
+            // The game lists them from the smallest; SDL from the largest.
+            for (int i = count - 1; i >= 0; --i)
+                ui_->displayModes.push_back({modes[i]->w, modes[i]->h, static_cast<int>(std::lround(modes[i]->refresh_rate))});
+            SDL_free(modes);
+        }
+        if (const SDL_DisplayMode* d = SDL_GetDesktopDisplayMode(display)) ui_->desktopMode = {d->w, d->h, static_cast<int>(std::lround(d->refresh_rate))};
+    }
+    int w = options_.width, h = options_.height;
+    if (options_.screenshot.empty()) SDL_GetWindowSize(window_, &w, &h);
+    try {
+        ui_->start(w, h);
+    } catch (const std::exception& e) {
+        log::error(std::string("the game's interface cannot start: ") + e.what());
+        stopOriginalUi();
+        return;
+    }
+    if (options_.screenshot.empty()) SDL_StartTextInput(window_);
+}
+
+bool App::drawUiScene(int pixelsW, int pixelsH, float seconds) {
+    const auto grid = ui_ ? ui_->grid() : nullptr;
+    if (!grid || !grid->city() || !renderer_) return false;
+    const auto view = grid->view();
+    if (!view) return false;
+    if (uiCity_ != grid->city()) {
+        renderer_->setCity(*grid->city());
+        std::vector<CityRenderer::AgentKind> kinds;
+        for (const Simulation::Kind& k : grid->simulation()->kinds()) kinds.push_back({k.def, k.walk ? &*k.walk : nullptr});
+        renderer_->setAgentKinds(kinds);
+        uiCity_ = grid->city();
+    }
+    renderer_->setAgents(grid->simulation()->agents());
+    Camera camera;
+    camera.target = view->target;
+    camera.pitch = view->tilt;
+    camera.yaw = view->direction; // assumed: the engine turns the same way
+    camera.distance = view->distance;
+    camera.fovY = view->fovDegrees * kPi / 180.0f;
+    render_.light = classicLighting(grid->city()->location);
+    stats_ = renderer_->draw(camera, pixelsW, pixelsH, seconds, render_);
+    return true;
+}
+
+void App::stopOriginalUi() {
+    if (!ui_) return;
+    if (uiCity_ && renderer_) renderer_->clear();
+    uiCity_ = nullptr;
+    ui_.reset(); // first: its sounds stop through uiSound_
+    uiRenderer_.reset();
+    uiSound_.reset();
+    if (window_) {
+        SDL_StopTextInput(window_);
+        SDL_ShowCursor();
+    }
+}
+
+void App::uiEvent(const SDL_Event& event) {
+    const auto button = [](Uint8 b) { return b == SDL_BUTTON_LEFT ? 0 : b == SDL_BUTTON_MIDDLE ? 1 : b == SDL_BUTTON_RIGHT ? 2 : -1; };
+    switch (event.type) {
+    case SDL_EVENT_QUIT: running_ = false; break;
+    case SDL_EVENT_WINDOW_RESIZED: ui_->resize(event.window.data1, event.window.data2); break;
+    case SDL_EVENT_MOUSE_MOTION: ui_->mouseMove(event.motion.x, event.motion.y); break;
+    case SDL_EVENT_MOUSE_BUTTON_DOWN:
+    case SDL_EVENT_MOUSE_BUTTON_UP:
+        if (const int b = button(event.button.button); b >= 0) {
+            ui_->mouseMove(event.button.x, event.button.y);
+            ui_->mouseButton(b, event.type == SDL_EVENT_MOUSE_BUTTON_DOWN);
+        }
+        break;
+    case SDL_EVENT_MOUSE_WHEEL:
+        if (event.wheel.y != 0) ui_->mouseWheel(event.wheel.y);
+        break;
+    case SDL_EVENT_KEY_DOWN:
+    case SDL_EVENT_KEY_UP:
+        if (event.key.key == SDLK_F11 && event.type == SDL_EVENT_KEY_DOWN) {
+            SDL_SetWindowFullscreen(window_, !(SDL_GetWindowFlags(window_) & SDL_WINDOW_FULLSCREEN));
+            break;
+        }
+        if (const std::string name = keyName(event.key.key); !name.empty()) ui_->key(name, event.type == SDL_EVENT_KEY_DOWN, event.key.repeat);
+        break;
+    case SDL_EVENT_TEXT_INPUT: ui_->text(event.text.text); break;
+    default: break;
+    }
+}
+
+void App::moveCamera(float seconds) {
+    if (!ImGui::GetIO().WantTextInput && city_) {
+        const bool* keys = SDL_GetKeyboardState(nullptr);
+        const auto axis = [&](SDL_Scancode plus, SDL_Scancode plus2, SDL_Scancode minus, SDL_Scancode minus2) {
+            return static_cast<float>(keys[plus] || keys[plus2]) - static_cast<float>(keys[minus] || keys[minus2]);
+        };
+        const float speed = camera_.distance * seconds;
+        camera_.pan(axis(SDL_SCANCODE_D, SDL_SCANCODE_RIGHT, SDL_SCANCODE_A, SDL_SCANCODE_LEFT) * speed,
+                    axis(SDL_SCANCODE_W, SDL_SCANCODE_UP, SDL_SCANCODE_S, SDL_SCANCODE_DOWN) * speed);
+        camera_.yaw += axis(SDL_SCANCODE_Q, SDL_SCANCODE_Q, SDL_SCANCODE_E, SDL_SCANCODE_E) * seconds * 1.5f;
+    }
+    clampCamera();
+}
+
+void App::chooseFolder() {
+    SDL_ShowOpenFolderDialog(
+        [](void* self, const char* const* files, int) {
+            if (!files || !files[0]) return;
+            App* app = static_cast<App*>(self);
+            std::lock_guard lock(app->folderMutex_);
+            app->chosenFolder_ = files[0];
+        },
+        this, window_, nullptr, false);
+}
+
+void App::useFolder(const std::filesystem::path& folder) {
+    const auto install = inspectFolder(folder);
+    if (!install) {
+        problem_ = "No Cities in Motion files (metro.gs) in this folder: " + displayPath(folder);
+        return;
+    }
+    const ValidationReport report = validate(*install);
+    if (!report.ok()) {
+        problem_ = "Files are missing in this folder:";
+        for (const auto& m : report.missing) problem_ += " " + m;
+        problem_ += ". Verify the game files in Steam, then try again.";
+        return;
+    }
+    saveGamePath(folder);
+    simulation_.reset();
+    city_.reset();
+    title_.clear();
+    problem_.clear();
+    openGame(install);
+}
+
+void App::drawInstallScreen() {
+    const ImGuiViewport* view = ImGui::GetMainViewport();
+    ImGui::SetNextWindowPos(view->GetCenter(), ImGuiCond_Always, {0.5f, 0.5f});
+    ImGui::SetNextWindowSize({620, 0});
+    ImGui::Begin("Where are the Cities in Motion files?", nullptr, ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoDocking);
+    ImGui::TextWrapped("OpenCiM needs the files of your own copy of the game. Choose the folder where it is installed. The answer is remembered.");
+    ImGui::Spacing();
+    if (suggestion_) {
+        ImGui::TextUnformatted("Found in Steam:");
+        ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+        ImGui::TextWrapped("%s", displayPath(suggestion_->installDir).c_str());
+        ImGui::PopStyleColor();
+        ImGui::Spacing();
+        if (ImGui::Button("Use this folder")) useFolder(std::filesystem::path(suggestion_->installDir));
+        ImGui::SameLine();
+        if (ImGui::Button("Choose another folder...")) chooseFolder();
+    } else {
+        if (ImGui::Button("Choose folder...")) chooseFolder();
+        ImGui::SameLine();
+        if (ImGui::Button("Search in Steam")) {
+            suggestion_ = findInSteam();
+            problem_ = suggestion_ ? "" : "The game was not found in Steam.";
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Install from Steam")) SDL_OpenURL("steam://install/73010");
+    }
+    if (!problem_.empty()) {
+        ImGui::Spacing();
+        ImGui::TextWrapped("%s", problem_.c_str());
+    }
+    ImGui::End();
+}
+
+void App::drawMenu() {
+    if (!ImGui::BeginMainMenuBar()) return;
+    if (ImGui::BeginMenu("City")) {
+        const auto items = [&](bool scenarios) {
+            for (const MapInfo& m : maps_)
+                if (m.scenario == scenarios && ImGui::MenuItem((m.title + "##" + m.path).c_str(), nullptr, city_ && title_ == m.path)) requestMap(m.path);
+        };
+        items(false);
+        if (ImGui::BeginMenu("Scenario maps")) {
+            items(true);
+            ImGui::EndMenu();
+        }
+        ImGui::Separator();
+        if (ImGui::MenuItem("Original interface", nullptr, false, vfs_ != nullptr)) startOriginalUi();
+        if (ImGui::MenuItem("Change game folder...")) chooseFolder();
+        if (ImGui::MenuItem("Quit")) running_ = false;
+        ImGui::EndMenu();
+    }
+    if (ImGui::BeginMenu("Windows")) {
+        ImGui::MenuItem("Asset explorer", nullptr, &showExplorer_);
+        ImGui::MenuItem("View", nullptr, &showView_);
+        ImGui::MenuItem("Lines", nullptr, &showLines_);
+        ImGui::MenuItem("Company", nullptr, &showCompany_);
+        ImGui::MenuItem("Log", nullptr, &showLog_);
+        ImGui::EndMenu();
+    }
+    ImGui::TextDisabled("%s", title_.c_str());
+    ImGui::EndMainMenuBar();
+}
+
+void App::requestMap(const std::string& path) {
+    pendingMap_ = path;
+    pendingFrames_ = 2;
+}
+
+void App::drawCityChoice() {
+    ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Always, {0.5f, 0.5f});
+    ImGui::Begin("Choose a city", nullptr, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoDocking | ImGuiWindowFlags_NoBringToFrontOnFocus);
+    if (ImGui::BeginTable("maps", 2)) {
+        ImGui::TableNextColumn();
+        ImGui::TextDisabled("Free play, unlimited money");
+        for (const MapInfo& m : maps_)
+            if (!m.scenario && ImGui::Button((m.title + "##" + m.path).c_str(), {330, 0})) requestMap(m.path);
+        ImGui::TableNextColumn();
+        ImGui::TextDisabled("Campaign cities, with their company");
+        for (const MapInfo& m : maps_)
+            if (m.scenario && ImGui::Button((m.title + "##" + m.path).c_str(), {330, 0})) requestMap(m.path);
+        ImGui::EndTable();
+    }
+    ImGui::Spacing();
+    ImGui::TextDisabled("You can build bus lines and run the company. Other vehicles,");
+    ImGui::TextDisabled("loans and missions are not possible yet.");
+    ImGui::End();
+}
+
+void App::drawViewWindow() {
+    ImGui::SetNextWindowPos({12, 34}, ImGuiCond_FirstUseEver);
+    if (ImGui::Begin("View", &showView_, ImGuiWindowFlags_AlwaysAutoResize)) {
+        int mode = static_cast<int>(mode_);
+        ImGui::RadioButton("Classic camera", &mode, static_cast<int>(Mode::Classic));
+        ImGui::SetItemTooltip("Zoom, view distance and fog as set by the original game");
+        ImGui::SameLine();
+        ImGui::RadioButton("Extended", &mode, static_cast<int>(Mode::Enhanced));
+        mode_ = static_cast<Mode>(mode);
+        ImGui::Checkbox("Terrain", &render_.terrain);
+        ImGui::SameLine();
+        ImGui::Checkbox("Water", &render_.water);
+        ImGui::SameLine();
+        ImGui::Checkbox("Objects", &render_.objects);
+        ImGui::SameLine();
+        ImGui::Checkbox("Traffic and people", &render_.agents);
+        ImGui::Checkbox("Shadows", &render_.shadows);
+        ImGui::SameLine();
+        ImGui::Checkbox("Relief and reflections", &render_.surfaceDetail);
+        ImGui::SameLine();
+        ImGui::Checkbox("Wireframe", &render_.wireframe);
+        if (simulation_) {
+            ImGui::Separator();
+            ImGui::TextUnformatted(formatDate(simulation_->company().date()).c_str());
+            constexpr const char* kSpeeds[] = {"Pause", "1x", "2x", "4x"};
+            constexpr int kFactors[] = {0, 1, 2, 4};
+            for (int i = 0; i < 4; ++i) {
+                ImGui::SameLine();
+                if (ImGui::RadioButton(kSpeeds[i], speed_ == kFactors[i])) speed_ = kFactors[i];
+            }
+            ImGui::BeginDisabled(mode_ == Mode::Classic);
+            ImGui::Checkbox("Day and night", &dayAndNight_);
+            ImGui::SetItemTooltip("The original keeps the same light at any hour");
+            ImGui::EndDisabled();
+            if (dayAndNight_ && mode_ == Mode::Enhanced) {
+                const int minutes = static_cast<int>(simulation_->hour() * 60);
+                ImGui::SameLine();
+                ImGui::Text("%02d:%02d", minutes / 60, minutes % 60);
+                float hour = simulation_->hour();
+                if (ImGui::SliderFloat("Hour", &hour, 0, 23.99f, "%.1f")) simulation_->setHour(hour);
+            }
+            int drivers = static_cast<int>(simulation_->citizens().drivers());
+            if (ImGui::SliderInt("Drivers", &drivers, 0, static_cast<int>(simulation_->citizens().owners())) && drivers >= 0) simulation_->setDrivers(static_cast<std::size_t>(drivers));
+            ImGui::Text("%zu citizens, %zu cars on the road, %zu on foot", simulation_->citizens().count(), simulation_->traffic().cars().size(), simulation_->pedestrians().people().size());
+            ImGui::Separator();
+        }
+        if (sound_ && sound_->available()) {
+            ImGui::Checkbox("Music", &sound_->music);
+            ImGui::SameLine();
+            ImGui::SetNextItemWidth(90);
+            ImGui::SliderFloat("##music", &sound_->musicVolume, 0, 1, "%.2f");
+            ImGui::SameLine();
+            ImGui::Checkbox("Ambience", &sound_->ambience);
+            ImGui::SameLine();
+            ImGui::SetNextItemWidth(90);
+            ImGui::SliderFloat("##ambience", &sound_->ambienceVolume, 0, 1, "%.2f");
+            ImGui::Separator();
+        }
+        ImGui::SliderFloat("Small objects", &render_.detail, 0.25f, 4.0f, "%.2f");
+        ImGui::Separator();
+        ImGui::Text("%.0f frames/s", static_cast<double>(ImGui::GetIO().Framerate));
+        ImGui::Text("%zu objects, %zu draw calls, %.2f M triangles", stats_.instances, stats_.drawCalls, static_cast<double>(stats_.triangles) / 1e6);
+        if (city_) ImGui::Text("Position %.0f, %.0f m", static_cast<double>(camera_.target.x), static_cast<double>(camera_.target.z));
+        ImGui::TextDisabled("Left drag or WASD: move   Right drag or Q/E: turn   Wheel: zoom");
+    }
+    ImGui::End();
+}
+
+void App::drawInterface() {
+    if (!vfs_) {
+        drawInstallScreen();
+        return;
+    }
+    drawMenu();
+    if (title_.empty() && pendingMap_.empty() && problem_.empty()) drawCityChoice();
+    if (showView_ && !title_.empty()) drawViewWindow();
+    if (showLines_ && simulation_ && !title_.empty()) {
+        lines_.draw(&showLines_, *simulation_, camera_);
+        drawOverlay();
+    }
+    if (showCompany_ && simulation_ && !title_.empty()) company_.draw(&showCompany_, *simulation_);
+    if (showExplorer_ && explorer_) {
+        const auto request = explorer_->draw(&showExplorer_);
+        if (!request.mesh.empty()) openMesh(request.mesh);
+        if (!request.map.empty()) requestMap(request.map);
+    }
+    if (showLog_) {
+        ImGui::SetNextWindowSize({700, 260}, ImGuiCond_FirstUseEver);
+        if (ImGui::Begin("Log", &showLog_))
+            for (const std::string& line : log::recent()) ImGui::TextUnformatted(line.c_str());
+        ImGui::End();
+    }
+    if (!pendingMap_.empty() || !problem_.empty()) {
+        ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Always, {0.5f, 0.5f});
+        ImGui::Begin("##status", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoDocking);
+        if (!pendingMap_.empty()) ImGui::Text("Loading %s...", pendingMap_.c_str());
+        else {
+            ImGui::TextUnformatted(problem_.c_str());
+            if (ImGui::Button("Close")) problem_.clear();
+        }
+        ImGui::End();
+    }
+}
+
+void App::buildMetro(const std::string& order) {
+    std::vector<std::string> parts;
+    for (std::size_t at = 0; at <= order.size();) {
+        const std::size_t comma = std::min(order.find(',', at), order.size());
+        parts.push_back(order.substr(at, comma - at));
+        at = comma + 1;
+    }
+    const auto number = [&](std::size_t i) { return i < parts.size() ? std::strtof(parts[i].c_str(), nullptr) : 0.0f; };
+    MetroLayout::Plan plan;
+    if (parts[0].starts_with("station ")) {
+        plan = simulation_->planStation(parts[0].substr(8), {number(1), 0, number(2)}, static_cast<int>(number(3)));
+    } else {
+        const auto kind = parts[0] == "ground" ? MetroLayout::Kind::Ground : parts[0] == "elevated" ? MetroLayout::Kind::Elevated : MetroLayout::Kind::Subway;
+        plan = simulation_->planMetro({number(1), 0, number(2)}, {number(3), 0, number(4)}, kind);
+    }
+    if (!simulation_->buildMetro(plan)) log::warning("metro: " + order + ": " + simulation_->refusal());
+    else log::info("metro: " + order + ": " + std::to_string(plan.pieces.size()) + " items, " + std::to_string(plan.removed.size()) + " taken away");
+}
+
+bool App::saveScreenshot(int w, int h) {
+    // Reading back a multisampled window resolves it.
+    std::vector<std::uint8_t> pixels(static_cast<std::size_t>(w) * static_cast<std::size_t>(h) * 4);
+    glPixelStorei(GL_PACK_ALIGNMENT, 1);
+    glReadPixels(0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, pixels.data());
+    for (std::size_t i = 3; i < pixels.size(); i += 4) pixels[i] = 255; // the window ignores alpha, an image file would not
+    if (const GLenum e = glGetError()) log::warning("OpenGL error " + std::to_string(e));
+    SDL_Surface* surface = SDL_CreateSurfaceFrom(w, h, SDL_PIXELFORMAT_RGBA32, pixels.data(), w * 4);
+    const bool ok = surface && SDL_FlipSurface(surface, SDL_FLIP_VERTICAL) && SDL_SaveBMP(surface, options_.screenshot.c_str());
+    SDL_DestroySurface(surface);
+    if (!ok) log::error(std::string("cannot save the screenshot: ") + SDL_GetError());
+    return ok;
+}
+
+int App::takeScreenshot() {
+    if (!vfs_) {
+        log::error("no usable game installation");
+        return 2;
+    }
+    const int w = options_.width, h = options_.height;
+    if (options_.originalUi) {
+        // The game's interface alone: run it for a while, doing the actions
+        // (one a second, "wait:SEC" waits longer), then draw it.
+        startOriginalUi();
+        std::size_t next = 0;
+        double due = 1;
+        for (double t = 0; t < options_.uiSeconds && ui_; t += 1.0 / 30) {
+            ui_->update(1.0 / 30);
+            if (next >= options_.uiActions.size() || t < due) continue;
+            const std::string& a = options_.uiActions[next++];
+            due = t + 1;
+            if (a.starts_with("wait:")) due = t + std::atof(a.c_str() + 5);
+            else if (!ui_->act(a)) log::warning("interface: cannot do " + a);
+        }
+        if (!ui_) return 1;
+        for (const auto& e : ui_->interpreter().errors()) log::warning("script: " + e);
+        const bool scene = drawUiScene(w, h, 0);
+        uiRenderer_->draw(*ui_, w, h, w, h, !scene);
+        return saveScreenshot(w, h) ? 0 : 1;
+    }
+    clampCamera();
+    if (simulation_) {
+        for (std::size_t i = 0; i + 3 < options_.rails.size(); i += 2) {
+            const Vec3 from{options_.rails[i], 0, options_.rails[i + 1]}, to{options_.rails[i + 2], 0, options_.rails[i + 3]};
+            if (!simulation_->layRails(from, to)) log::warning("rails: " + simulation_->refusal());
+            else log::info("rails: " + std::to_string(simulation_->railPieces()) + " pieces");
+        }
+        for (const std::string& order : options_.metro) buildMetro(order);
+        for (int i = 0; i < options_.simulate; ++i) simulation_->update(1);
+        showAgents();
+        if (options_.hour >= 0) {
+            simulation_->setHour(options_.hour);
+            dayAndNight_ = true;
+        }
+    }
+    updateLight();
+    stats_ = renderer_->draw(camera_, w, h, 0, render_);
+    const bool ok = saveScreenshot(w, h);
+    log::info(std::to_string(stats_.instances) + " objects, " + std::to_string(stats_.drawCalls) + " draw calls, " + std::to_string(stats_.triangles) + " triangles");
+    return ok ? 0 : 1;
+}
+
+int App::run() {
+    if (vfs_ && !options_.map.empty()) {
+        if (extension(options_.map) == ".object") openMesh(options_.map);
+        else openMap(options_.map);
+        if (!problem_.empty() && !options_.screenshot.empty()) return 1;
+        if (!options_.camera.empty()) applyCameraOption();
+    }
+    if (!options_.screenshot.empty()) return takeScreenshot();
+    if (options_.originalUi) startOriginalUi();
+
+    Uint64 last = SDL_GetTicksNS();
+    while (running_) {
+        SDL_Event event;
+        if (ui_) {
+            while (SDL_PollEvent(&event)) uiEvent(event);
+            const Uint64 now = SDL_GetTicksNS();
+            const double elapsed = std::min(static_cast<double>(now - last) * 1e-9, 0.1);
+            last = now;
+            ui_->update(elapsed);
+            if (const auto url = ui_->takeUrl()) SDL_OpenURL(url->c_str());
+            if (ui_->quitting()) {
+                // Started on its own, the game's interface is the program;
+                // opened from the menu, it gives OpenCiM's back.
+                if (options_.originalUi) running_ = false;
+                stopOriginalUi();
+                continue;
+            }
+            if (ui_->systemCursor()) SDL_ShowCursor();
+            else SDL_HideCursor();
+            if (sound_) sound_->update(nullptr, nullptr, camera_.target, camera_.yaw, camera_.distance);
+            int w = 0, h = 0, pw = 0, ph = 0;
+            SDL_GetWindowSize(window_, &w, &h);
+            SDL_GetWindowSizeInPixels(window_, &pw, &ph);
+            if (const auto grid = ui_->grid()) grid->advance(elapsed); // assumed: the city runs at its own pace
+            const bool scene = drawUiScene(pw, ph, static_cast<float>(now % 1'000'000'000'000ull) * 1e-9f);
+            uiRenderer_->draw(*ui_, w, h, pw, ph, !scene);
+            SDL_GL_SwapWindow(window_);
+            continue;
+        }
+        while (SDL_PollEvent(&event)) handleEvent(event);
+
+        std::optional<std::string> folder;
+        {
+            std::lock_guard lock(folderMutex_);
+            folder.swap(chosenFolder_);
+        }
+        if (folder) useFolder(utf8Path(*folder));
+        if (!pendingMap_.empty() && --pendingFrames_ < 0) {
+            openMap(pendingMap_);
+            pendingMap_.clear();
+            last = SDL_GetTicksNS();
+        }
+
+        const Uint64 now = SDL_GetTicksNS();
+        const float elapsed = std::min(static_cast<float>(now - last) * 1e-9f, 0.1f);
+        moveCamera(elapsed);
+        last = now;
+        if (simulation_ && speed_ > 0) {
+            simulation_->update(elapsed * static_cast<float>(speed_));
+        }
+        if (simulation_) showAgents(); // also while paused: the player may build
+        updateLight();
+        if (sound_) sound_->update(city_ ? &*city_ : nullptr, speed_ > 0 ? simulation_.get() : nullptr, camera_.target, camera_.yaw, camera_.distance);
+
+        ImGui_ImplOpenGL3_NewFrame();
+        ImGui_ImplSDL3_NewFrame();
+        ImGui::NewFrame();
+        drawInterface();
+        ImGui::Render();
+
+        int w = 0, h = 0;
+        SDL_GetWindowSizeInPixels(window_, &w, &h);
+        if (renderer_) {
+            stats_ = renderer_->draw(camera_, w, h, static_cast<float>(now % 1'000'000'000'000ull) * 1e-9f, render_);
+        } else {
+            glViewport(0, 0, w, h);
+            glClearColor(0.16f, 0.18f, 0.2f, 1);
+            glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+        }
+        ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
+        SDL_GL_SwapWindow(window_);
+    }
+    return 0;
+}
+
+} // namespace ocim

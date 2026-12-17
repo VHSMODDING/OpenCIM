@@ -1,0 +1,823 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "sim/Simulation.h"
+
+#include "core/Log.h"
+#include "core/Text.h"
+#include "game/Texts.h"
+
+#include <algorithm>
+#include <map>
+#include <unordered_map>
+
+namespace ocim {
+namespace {
+
+constexpr float kStep = 0.05f;         // seconds
+constexpr float kCoarseStep = 0.1f;    // while nobody is watching
+constexpr float kGameMinute = 1.0f;    // seconds of play for a minute on the clock
+
+/// The p-a0, p-a1 ... nodes of the parking tiles, in world coordinates.
+std::vector<ParkingSpot> parkingSpots(const Vfs& vfs, const City& city) {
+    std::vector<ParkingSpot> spots;
+    std::unordered_map<const ObjectDef*, std::vector<PathNode>> tiles;
+    for (const Placement& p : city.placements) {
+        if (!p.def->parking || p.def->generatedDiagonal) continue;
+        const auto [it, added] = tiles.try_emplace(p.def);
+        if (added) {
+            try {
+                it->second = ObjectMesh::parse(vfs.read(p.def->meshPath)).nodes;
+            } catch (const std::exception& e) {
+                log::warning("parking " + p.def->name + ": " + e.what());
+            }
+        }
+        const float c = std::cos(p.yaw), s = std::sin(p.yaw);
+        for (const PathNode& a : it->second) {
+            if (!a.name.starts_with("p-") || !a.name.ends_with("0")) continue;
+            const std::string end = a.name.substr(0, a.name.size() - 1) + "1";
+            for (const PathNode& b : it->second) {
+                if (b.name != end) continue;
+                const Vec3 m = (a.position + b.position) * 0.5f, d = b.position - a.position;
+                const float dx = d.x * c + d.z * s, dz = d.z * c - d.x * s;
+                spots.push_back({p.position + Vec3{m.x * c + m.z * s, m.y, m.z * c - m.x * s}, std::atan2(-dx, -dz), false});
+            }
+        }
+    }
+    return spots;
+}
+
+constexpr float kPresimulated = 125; // seconds, as the game does on loading
+
+} // namespace
+
+Simulation::Simulation(const Vfs& vfs, const City& city, std::uint64_t seed) : city_(city), palettes_(vfs), vfs_(vfs), texts_(Texts::load(vfs)) {
+    const GridMap& map = city.map;
+    blocksX_ = (map.width + kBlock - 1) / kBlock;
+    blocksZ_ = (map.depth + kBlock - 1) / kBlock;
+    blocks_.resize(std::size_t(blocksX_) * blocksZ_);
+    const float cells = kBlock * kBlock;
+    for (std::uint32_t z = 0; z < map.depth; ++z)
+        for (std::uint32_t x = 0; x < map.width; ++x) {
+            Block& b = blocks_[std::size_t(z / kBlock) * blocksX_ + x / kBlock];
+            b.water += map.cell(x, z).water() ? 1 / cells : 0;
+        }
+    for (const Placement& p : city.placements) {
+        if (p.def->category.empty() && p.def->type != "GRID_ITEM_BUILDING") continue;
+        const auto x = static_cast<std::uint32_t>(std::max(0.0f, p.position.x / map.cellSize)) / kBlock;
+        const auto z = static_cast<std::uint32_t>(std::max(0.0f, p.position.z / map.cellSize)) / kBlock;
+        if (x >= blocksX_ || z >= blocksZ_) continue;
+        Block& b = blocks_[std::size_t(z) * blocksX_ + x];
+        const float area = static_cast<float>(p.def->width * p.def->length) / cells;
+        if (p.def->type == "GRID_ITEM_BUILDING") (p.def->category == "industry" ? b.industry : b.built) += area;
+        if (p.def->category.find("harbour") != std::string::npos) b.harbour += area;
+    }
+
+    network_ = std::make_unique<RoadNetwork>(RoadNetwork::build(vfs, city));
+    rails_ = std::make_unique<RailLayout>(vfs, city);
+    for (const ObjectDef* def : rails_->set().pieces()) {
+        railKinds_[def] = static_cast<std::uint16_t>(kinds_.size());
+        kinds_.push_back({def, {}});
+    }
+    // Everything the metro tools can build, with what it brings.
+    metro_ = std::make_unique<MetroLayout>(city);
+    const auto addMetroKind = [&](const ObjectDef* def) {
+        if (def && metroKinds_.try_emplace(def, static_cast<std::uint16_t>(kinds_.size())).second) kinds_.push_back({def, {}});
+    };
+    for (const char* type : {"GRID_ITEM_GROUND_METRO", "GRID_ITEM_SUBWAY_METRO", "GRID_ITEM_ELEVATED_METRO", "GRID_ITEM_METRO_STATION", "GRID_ITEM_DOCK", "GRID_ITEM_HELIPORT"})
+        for (const ObjectDef* def : city.catalog.ofType(type)) {
+            if (def->generatedDiagonal) continue;
+            addMetroKind(def);
+            for (const ObjectDef::Child& c : def->children)
+                if (!c.track) addMetroKind(city.catalog.find(c.name));
+        }
+    for (const char* name : {"stairs_metrou0a05", "service_metrou0", "stairs_metrou0b", "stairs_metroe0a05", "stairs_metroe0b"})
+        addMetroKind(city.catalog.find(name));
+    rules_ = CitizenRules::load(vfs);
+    const int era = std::clamp(eraOfYear(city.location.year), 1, 4);
+    const unsigned eraBit = 1u << (era - 1);
+
+    // Models are shared between the kinds of citizens that use them.
+    std::vector<Traffic::Model> cars;
+    std::vector<Citizens::Choice> choices;
+    std::map<std::vector<std::string>, int> known; // -1: cannot be loaded
+    std::map<std::string, std::uint16_t> kindOf;
+    for (const CitizenRules::Car& c : rules_.cars) {
+        if (!(c.eras & eraBit) || c.weight <= 0) continue;
+        const Visit duty = visitKind(c.visit); // None: GRID_VISIT_GENERIC, their own car
+        if (c.models.empty()) {
+            choices.push_back({-1, c.weight, duty, c.citizen});
+            continue;
+        }
+        const auto [it, added] = known.try_emplace(c.models, -1);
+        if (added) {
+            Traffic::Model m;
+            for (const std::string& name : c.models) {
+                const ObjectDef* def = city.catalog.find(name);
+                if (!def) break;
+                const auto [kind, isNew] = kindOf.try_emplace(name, static_cast<std::uint16_t>(kinds_.size()));
+                if (isNew) kinds_.push_back({def, {}});
+                const bool known_size = def->frontOffset > 0 && def->rearOffset > 0;
+                m.units.push_back({kind->second, known_size ? def->frontOffset : 2.0f, known_size ? def->rearOffset : 2.0f});
+                if (m.units.size() == 1) {
+                    m.speed = def->speed;
+                    m.acceleration = def->acceleration * map.cellSize; // cells/s^2 in the scripts
+                }
+            }
+            if (m.units.size() == c.models.size()) {
+                it->second = static_cast<int>(cars.size());
+                cars.push_back(std::move(m));
+            }
+        }
+        if (it->second < 0) continue;
+        choices.push_back({it->second, c.weight, duty, c.citizen});
+    }
+    traffic_ = std::make_unique<Traffic>(*network_, std::move(cars), seed);
+
+    company_ = Company::load(vfs, city.path, seed, city.catalog.location());
+    createTransit(seed);
+    loadLines();
+
+    // Citizens: the saved number, or everyone who has a home.
+    std::size_t population = map.citizens;
+    if (!population) {
+        float homes = 0;
+        for (const Placement& p : city.placements)
+            for (const std::uint16_t n : p.def->places.homes) homes += n;
+        population = static_cast<std::size_t>(homes * rules_.homeMultiplier);
+    }
+    const auto tint = [this](std::uint16_t model, std::uint32_t id) {
+        const ObjectDef* def = kinds_[traffic_->models()[model].units[0].kind].def;
+        return def->colorMap.empty() ? Vec3{1, 1, 1} : palettes_.pick(def->colorMap, id, 77);
+    };
+    citizens_ = std::make_unique<Citizens>(city, rules_, *network_, parkingSpots(vfs, city), std::move(choices), population, tint, seed + 2);
+    suggestedDrivers_ = static_cast<std::size_t>(static_cast<float>(citizens_->owners()) * CitizenRules::carMultiplier(population));
+
+    std::vector<Pedestrians::Model> people;
+    std::map<std::string, unsigned> names; // model, kinds of citizens
+    for (const CitizenRules::Character& c : rules_.characters)
+        if (c.eras & eraBit && city.catalog.find(c.model)) names[c.model] |= 1u << c.citizen;
+    for (const auto& [name, users] : names) {
+        const ObjectDef* def = city.catalog.find(name);
+        try {
+            Kind kind{def, WalkCycle::load(vfs, def->meshPath)};
+            Pedestrians::Model m;
+            m.kind = static_cast<std::uint16_t>(kinds_.size());
+            m.speed = def->speed;
+            m.cycleSeconds = kind.walk->seconds;
+            m.frames = static_cast<std::uint16_t>(WalkCycle::kFrames);
+            m.citizens = static_cast<std::uint8_t>(users);
+            people.push_back(m);
+            kinds_.push_back(std::move(kind));
+        } catch (const std::exception& e) {
+            log::warning("pedestrian " + name + ": " + e.what());
+        }
+    }
+    Pavements pavements = Pavements::build(city, *network_);
+    std::vector<float> cellWeights(pavements.walkable.size());
+    float walkable = 0;
+    for (std::uint32_t z = 0; z < map.depth; ++z)
+        for (std::uint32_t x = 0; x < map.width; ++x) {
+            const std::size_t i = std::size_t(z) * map.width + x;
+            if (!pavements.walkable[i]) continue;
+            cellWeights[i] = density((static_cast<float>(x) + 0.5f) * map.cellSize, (static_cast<float>(z) + 0.5f) * map.cellSize);
+            walkable += cellWeights[i];
+        }
+    pedestrians_ = std::make_unique<Pedestrians>(std::move(pavements), std::move(people), std::move(cellWeights), seed + 1);
+
+    // The saved scenarios show about twice as many people as citizens on the
+    // way somewhere. The others stand around attractions; here they stroll.
+    if (walkable > 0) pedestrians_->setStrollers(citizens_->count() / 50);
+    setDrivers(suggestedDrivers_);
+    // The game's presimulate.script turns events off meanwhile: nobody pays.
+    paying_ = false;
+    for (float t = 0; t < kPresimulated; t += kCoarseStep) step(kCoarseStep);
+    paying_ = true;
+    collectAgents();
+    log::info("simulation: " + std::to_string(network_->lanes().size()) + " lanes, " + std::to_string(static_cast<int>(network_->connectedShare() * 1000) / 10.0).substr(0, 4) +
+              "% connected, " + std::to_string(citizens_->count()) + " citizens, " + std::to_string(citizens_->drivers()) + " drivers, " +
+              std::to_string(traffic_->cars().size()) + " on the road, " + std::to_string(citizens_->parked()) + " parked, " +
+              std::to_string(pedestrians_->people().size()) + " people on foot, year " + std::to_string(city.location.year));
+}
+
+void Simulation::createTransit(std::uint64_t seed) {
+    const Texts& texts = texts_;
+    std::vector<Transit::VehicleType> types;
+    for (const PlayerVehicle& v : city_.catalog.playerVehicles()) {
+        const ObjectDef* def = city_.catalog.find(v.name);
+        // Buses, trams, metro trains, boats and helicopters. The American "trolleys" ($type 7) run on tram lines and rails.
+        if (!def || ((def->transport < 0 || def->transport > 4) && def->transport != 7) || def->capacity <= 0) continue;
+        Traffic::Model model;
+        model.speed = def->speed;
+        model.acceleration = def->acceleration * city_.map.cellSize;
+        Transit::VehicleType type;
+        type.name = v.name;
+        type.title = texts.find(def->displayName);
+        if (type.title.empty()) type.title = v.name;
+        type.price = def->price;
+        type.speed = def->speed;
+        type.transport = def->transport == 7 ? 1 : def->transport;
+        type.fuel = def->fuel;
+        type.electricity = def->electricity;
+        type.reliability = def->reliability;
+        type.attractiveness = def->attractiveness;
+        const auto add = [&](const ObjectDef* unit) {
+            const bool known = unit->frontOffset > 0 && unit->rearOffset > 0;
+            model.units.push_back({static_cast<std::uint16_t>(kinds_.size()), known ? unit->frontOffset : 4.0f, known ? unit->rearOffset : 4.0f});
+            kinds_.push_back({unit, {}});
+            type.capacity += unit->capacity;
+        };
+        add(def);
+        for (const std::string& trailer : def->trailers)
+            if (const ObjectDef* unit = city_.catalog.find(trailer)) add(unit);
+        type.model = traffic_->addModel(std::move(model));
+        types.push_back(std::move(type));
+    }
+    transit_ = std::make_unique<Transit>(*network_, std::move(types), seed);
+
+    constexpr const char* kRoads[] = {"small", "large", "avenue"};
+    constexpr const char* kModes[] = {"stop_bus0", "stop_tram0"};
+    for (std::size_t mode = 0; mode < 2; ++mode)
+        for (std::size_t i = 0; i < kStopLooks * 6; ++i) {
+            const std::string name = kModes[mode] + std::to_string(i / 6 + 1) + "_" + kRoads[i / 2 % 3] + (i % 2 ? "b" : "");
+            const ObjectDef* def = city_.catalog.find(name);
+            const std::size_t at = mode * kStopLooks * 6 + i;
+            stopKinds_[at] = def ? static_cast<int>(kinds_.size()) : -1;
+            if (def) kinds_.push_back({def, {}});
+            if (def && i % 6 == 0) {
+                stopPrices_[mode * kStopLooks + i / 6] = def->price;
+                stopUpkeep_[mode * kStopLooks + i / 6] = def->maintenance;
+            }
+        }
+}
+
+void Simulation::loadLines() {
+    // Stops that the map already shows.
+    // A metro line stops at the platforms of a station (GRID_ITEM_STOP), one per track.
+    // Boats stop at the platform of a dock, helicopters on a heliport.
+    const auto platform = [&](const ObjectDef& def) { return (isMetroTrack(def) && def.stop) || isDockPlatform(def) || isHeliport(def); };
+    const auto siteOf = [&](const GridMap::Item& item) {
+        const std::string& name = city_.map.names[item.name];
+        const ObjectDef* def = city_.catalog.find(name);
+        if (def && platform(*def)) {
+            const int way = isDockPlatform(*def) ? RoadNetwork::Water : isHeliport(*def) ? RoadNetwork::Air : RoadNetwork::Metro;
+            const std::uint32_t site = transit_->nearestSite(placeItem(item, *def, city_.map.cellSize).position, 8, way);
+            if (site == Transit::kNone) log::warning("no lane for the platform " + name);
+            return site;
+        }
+        const bool tram = name.starts_with("stop_tram") || name.starts_with("stop_trolley");
+        if (!def || (!tram && !name.starts_with("stop_bus"))) return Transit::kNone;
+        return transit_->nearestSite(placeItem(item, *def, city_.map.cellSize).position, 2, tram ? RoadNetwork::Tram : RoadNetwork::Road);
+    };
+    for (const GridMap::Item& item : city_.map.items)
+        if (const std::uint32_t site = siteOf(item); site != Transit::kNone) {
+            const std::string& name = city_.map.names[item.name]; // stop_bus02_large, stop_tram02_small
+            if (transit_->sites()[site].way >= RoadNetwork::Metro) {
+                transit_->buildStop(site, 0, true, city_.catalog.find(name)->attractiveness);
+                platformUpkeep_[site] = city_.catalog.find(name)->maintenance;
+                continue;
+            }
+            const std::size_t digit = name.starts_with("stop_trolley") ? 13 : name.starts_with("stop_tram") ? 10 : 9;
+            const int look = name.size() > digit ? std::clamp(name[digit] - '1', 0, kStopLooks - 1) : 0;
+            transit_->buildStop(site, static_cast<std::uint8_t>(look), true, stopAppeal(site, static_cast<std::uint8_t>(look)));
+        }
+
+    for (const GridMap::SavedLine& saved : city_.map.lines) {
+        if (saved.type > 4) continue;
+        const std::uint32_t id = transit_->createLine(static_cast<int>(saved.type));
+        std::size_t lost = 0;
+        for (const std::uint32_t item : saved.stops) lost += !transit_->addStop(id, siteOf(city_.map.items[item]));
+        if (lost) log::warning(std::to_string(lost) + " stops of a saved line were not found");
+        for (const auto& v : saved.vehicles) {
+            const auto& types = transit_->types();
+            const auto type = std::find_if(types.begin(), types.end(), [&](const auto& t) { return !v.units.empty() && t.name == v.units.front(); });
+            if (type == types.end()) log::warning("a saved line uses an unknown vehicle: " + (v.units.empty() ? std::string("none") : v.units.front()));
+            else if (transit_->line(id)->stops.size() > 1) {
+                // The map keeps the vehicle's attractiveness, which is the model's times its condition.
+                const ObjectDef* def = city_.catalog.find(type->name);
+                const float condition = def && def->attractiveness > 0 && v.attractiveness > 0 ? std::clamp(v.attractiveness / def->attractiveness, 0.0f, 1.0f) : 1.0f;
+                transit_->addVehicle(id, static_cast<std::uint16_t>(type - types.begin()), v.lastStop, condition, v.distance);
+            }
+        }
+        transit_->setActive(id, saved.active, *traffic_);
+    }
+}
+
+bool Simulation::onSale(std::uint16_t vehicleType) const {
+    const int year = company_.date().year;
+    for (const PlayerVehicle& v : city_.catalog.playerVehicles())
+        if (v.name == transit_->types()[vehicleType].name) return v.from <= year && year <= v.to;
+    return false;
+}
+
+bool Simulation::stopOnSale(std::uint8_t look, int way) const {
+    // game.script: the build menu's dates.
+    constexpr int kFrom[2][kStopLooks] = {{0, 1931, 1981}, {0, 1926, 1965}};
+    if (way != RoadNetwork::Road && way != RoadNetwork::Tram) return false;
+    const auto mode = static_cast<std::size_t>(way);
+    return look < kStopLooks && stopKinds_[(mode * kStopLooks + look) * 6u] >= 0 && company_.date().year >= kFrom[mode][look];
+}
+
+Money Simulation::stopPrice(std::uint8_t look, int way) const {
+    if (way != RoadNetwork::Road && way != RoadNetwork::Tram) return 0;
+    return look < kStopLooks ? company_.price(stopPrices_[(way == RoadNetwork::Tram ? kStopLooks : 0) + look]) : 0;
+}
+
+Money Simulation::vehiclePrice(std::uint16_t type) const {
+    return type < transit_->types().size() ? company_.price(transit_->types()[type].price) : 0;
+}
+
+bool Simulation::addStop(std::uint32_t line, std::uint32_t site, std::uint8_t look) {
+    refusal_.clear();
+    if (!transit_->line(line) || site >= transit_->stops().size()) return false;
+    const int way = transit_->sites()[site].way, transport = transit_->line(line)->transport;
+    if (way != transport) {
+        constexpr const char* kOnly[] = {"Buses stop only on roads.", "Trams stop only on rails.", "Metro trains stop only in metro stations.",
+                                         "Boats stop only at docks.", "Helicopters land only on heliports."};
+        refusal_ = kOnly[std::clamp(transport, 0, 4)];
+        return false;
+    }
+    if (!transit_->stops()[site].built) {
+        if (way >= RoadNetwork::Metro) {
+            refusal_ = "Build the station first.";
+            return false;
+        }
+        if (!company_.buy(stopPrice(look, way))) {
+            refusal_ = "Not enough money for this stop.";
+            return false;
+        }
+        transit_->buildStop(site, look, false, stopAppeal(site, look));
+    }
+    const bool added = transit_->addStop(line, site);
+    collectAgents();
+    return added;
+}
+
+void Simulation::removeStop(std::uint32_t line, std::size_t index) {
+    const Transit::Line* l = transit_->line(line);
+    if (!l || index >= l->stops.size()) return;
+    const std::uint32_t stop = l->stops[index];
+    transit_->takeStopOff(line, index);
+    const std::uint8_t look = transit_->stops()[stop].look;
+    // The campaign's demolishCost of -50: half the price comes back.
+    // A metro station stays when no line stops there any more.
+    const int way = transit_->sites()[stop].way;
+    if (way < RoadNetwork::Metro && transit_->removeStop(stop)) company_.sell(stopPrice(look, way) / 2);
+    collectAgents();
+}
+
+bool Simulation::addVehicle(std::uint32_t line, std::uint16_t type) {
+    refusal_.clear();
+    const Transit::Line* l = transit_->line(line);
+    if (!l || l->stops.size() < 2 || type >= transit_->types().size()) return false;
+    if (transit_->types()[type].transport != l->transport) {
+        refusal_ = "This vehicle does not run on this line.";
+        return false;
+    }
+    if (!company_.buy(vehiclePrice(type))) {
+        refusal_ = "Not enough money for this vehicle.";
+        return false;
+    }
+    return transit_->addVehicle(line, type);
+}
+
+bool Simulation::buyToDepot(std::uint16_t type) {
+    refusal_.clear();
+    if (type >= transit_->types().size()) return false;
+    if (transit_->inDepot(transit_->types()[type].transport) >= Transit::kDepotPlaces) {
+        refusal_ = "The depot is full.";
+        return false;
+    }
+    if (!company_.buy(vehiclePrice(type))) {
+        refusal_ = "Not enough money for this vehicle.";
+        return false;
+    }
+    return transit_->store(type);
+}
+
+void Simulation::sellFromDepot(std::size_t index) {
+    if (index >= transit_->depot().size()) return;
+    const Transit::Vehicle& v = transit_->depot()[index];
+    company_.sell(company_.resale(transit_->types()[v.type].price, v.condition));
+    transit_->removeFromDepot(index);
+}
+
+bool Simulation::park(std::uint32_t line, std::size_t index) {
+    refusal_.clear();
+    if (transit_->park(line, index, *traffic_)) return true;
+    refusal_ = "The depot is full.";
+    return false;
+}
+
+bool Simulation::dispatch(std::size_t index, std::uint32_t line) {
+    refusal_.clear();
+    if (transit_->dispatch(index, line)) return true;
+    refusal_ = "This vehicle does not run on this line, or the line has fewer than two stops.";
+    return false;
+}
+
+void Simulation::removeVehicle(std::uint32_t line, std::size_t index) {
+    const Transit::Line* l = transit_->line(line);
+    if (!l || index >= l->vehicles.size()) return;
+    const Transit::Vehicle& v = l->vehicles[index];
+    company_.sell(company_.resale(transit_->types()[v.type].price, v.condition));
+    transit_->removeVehicle(line, index, *traffic_);
+}
+
+Company::Ledger Simulation::runningCosts() const {
+    std::vector<Company::InService> vehicles;
+    for (const Transit::Line& l : transit_->lines())
+        for (const Transit::Vehicle& v : l.vehicles) {
+            const Transit::VehicleType& t = transit_->types()[v.type];
+            vehicles.push_back({t.price, t.fuel, t.electricity, t.transport});
+        }
+    std::vector<Company::Owned> stops;
+    for (std::size_t i = 0; i < transit_->stops().size(); ++i) {
+        const Transit::Stop& s = transit_->stops()[i];
+        const int way = transit_->sites()[i].way;
+        if (!s.built) continue;
+        if (way >= RoadNetwork::Metro) {
+            const auto upkeep = platformUpkeep_.find(static_cast<std::uint32_t>(i));
+            stops.push_back({upkeep == platformUpkeep_.end() ? 0 : upkeep->second, way});
+        } else {
+            stops.push_back({stopUpkeep_[(way == RoadNetwork::Tram ? kStopLooks : 0) + std::min<std::size_t>(s.look, kStopLooks - 1)], way});
+        }
+    }
+    return company_.runningCosts(vehicles, stops);
+}
+
+void Simulation::closeMonth() {
+    const Company::Ledger costs = runningCosts();
+    transit_->closeMonth(company_.policy.vehicleCare);
+    company_.closeMonth(costs);
+}
+
+Money Simulation::fleetValue() const {
+    // player.script, updateCompanyValue: the catalogue price, without inflation, at the vehicle's condition.
+    Money sum = 0;
+    for (const Transit::Line& l : transit_->lines())
+        for (const Transit::Vehicle& v : l.vehicles) sum += static_cast<Money>(transit_->types()[v.type].price * v.condition);
+    for (const Transit::Vehicle& v : transit_->depot()) sum += static_cast<Money>(transit_->types()[v.type].price * v.condition);
+    return sum;
+}
+
+bool Simulation::borrow(std::size_t bank, Money amount) {
+    refusal_.clear();
+    if (company_.borrow(bank, amount, fleetValue())) return true;
+    refusal_ = "The bank refuses this loan.";
+    return false;
+}
+
+bool Simulation::repay(std::size_t loan) {
+    refusal_.clear();
+    if (company_.repay(loan)) return true;
+    refusal_ = "Not enough money to pay this loan back.";
+    return false;
+}
+
+Money Simulation::railsPrice(const RailLayout::Plan& plan) const {
+    Money sum = 0;
+    for (const auto& change : plan.changes) {
+        sum += company_.price(MetroLayout::price(*change.piece.def));
+        const std::uint32_t old = rails_->laidOn(change.tile);
+        const ObjectDef* replaced = old != RailLayout::kNone ? laid_[old].piece.def : rails_->mapPiece(change.tile);
+        if (replaced) sum -= company_.price(MetroLayout::price(*replaced));
+    }
+    return sum;
+}
+
+bool Simulation::layRails(Vec3 from, Vec3 to) {
+    refusal_.clear();
+    const RailLayout::Plan plan = rails_->plan(from, to);
+    if (!plan.refusal.empty()) {
+        refusal_ = plan.refusal;
+        return false;
+    }
+    // A piece that gets replaced takes its places for stops with it.
+    for (const auto& change : plan.changes)
+        if (const std::uint32_t old = rails_->laidOn(change.tile); old != RailLayout::kNone)
+            for (std::uint32_t i = 0; i < transit_->sites().size(); ++i) {
+                const std::uint32_t lane = network_->segments()[transit_->sites()[i].segment].lane;
+                if (transit_->stops()[i].built && lane >= laid_[old].firstLane && lane < laid_[old].firstLane + laid_[old].laneCount) {
+                    refusal_ = "A stop stands on these rails.";
+                    return false;
+                }
+            }
+    const Money price = railsPrice(plan);
+    if (price > 0 && !company_.buy(price)) {
+        refusal_ = "Not enough money for these rails.";
+        return false;
+    }
+    if (price < 0) company_.sell(-price);
+    for (const auto& change : plan.changes) {
+        if (const std::uint32_t old = rails_->laidOn(change.tile); old != RailLayout::kNone) {
+            network_->removeLanes(laid_[old].firstLane, laid_[old].laneCount);
+            laid_[old].removed = true;
+        }
+        const ObjectDef& def = *change.piece.def;
+        const auto [first, count] = network_->addObject(def, rails_->set().lanes(def), change.piece.position, change.piece.yaw, city_.map.cellSize);
+        laid_.push_back({change.piece, railKinds_.at(&def), first, count, false});
+        rails_->apply(change, static_cast<std::uint32_t>(laid_.size() - 1));
+    }
+    network_->connect();
+    traffic_->grow();
+    transit_->rerouted();
+    collectAgents();
+    return true;
+}
+
+const std::vector<RoadNetwork::TileLane>& Simulation::metroLanes(const ObjectDef& def) const {
+    const auto [it, added] = metroLanes_.try_emplace(&def);
+    if (added) {
+        try {
+            const std::string script = stripExtension(def.meshPath) + ".script";
+            it->second = RoadNetwork::tileLanes(ObjectMesh::parse(vfs_.read(def.meshPath)).nodes, vfs_.exists(script) ? stripComments(vfs_.readText(script)) : "");
+        } catch (const std::exception& e) {
+            log::warning("lanes of " + def.name + ": " + e.what());
+        }
+    }
+    return it->second;
+}
+
+MetroLayout::Plan Simulation::planStation(const std::string& name, Vec3 centre, int rotation, int level) const {
+    const ObjectDef* def = city_.catalog.find(name);
+    if (!def) {
+        MetroLayout::Plan p;
+        p.refusal = "This map has no " + name + ".";
+        return p;
+    }
+    const auto [x, z] = MetroLayout::stationCorner(*def, centre, rotation, city_.map.cellSize);
+    if (def->type != "GRID_ITEM_DOCK") return named(metro_->planStation(*def, x, z, rotation, level));
+    // A dock goes where the lanes of its platform meet the waterways, which run
+    // on a grid of 4 cells (the script asks GRID_ITEM_ALIGN_4): the nearest
+    // such place around the cursor.
+    MetroLayout::Plan best;
+    int bestDistance = 1 << 30;
+    for (int dz = -2; dz <= 2; ++dz)
+        for (int dx = -2; dx <= 2; ++dx) {
+            MetroLayout::Plan plan = metro_->planStation(*def, x + dx, z + dz, rotation, level);
+            if (waterLinks(plan) < 2) continue;
+            const int d = dx * dx + dz * dz + (plan.refusal.empty() ? 0 : 100);
+            if (d < bestDistance) {
+                bestDistance = d;
+                best = std::move(plan);
+            }
+        }
+    if (best.pieces.empty()) {
+        best = metro_->planStation(*def, x, z, rotation, level);
+        if (best.refusal.empty()) best.refusal = "No waterway reaches the platform.";
+    }
+    return named(std::move(best));
+}
+
+int Simulation::waterLinks(const MetroLayout::Plan& plan) const {
+    int links = 0;
+    for (const MetroLayout::Piece& piece : plan.pieces) {
+        if (!isDockPlatform(*piece.def)) continue;
+        const Placement place = metro_->place(piece);
+        const float c = std::cos(place.yaw), s = std::sin(place.yaw);
+        const auto at = [&](Vec3 v) { return Vec3{v.x * c + v.z * s, v.y, v.z * c - v.x * s} + place.position; };
+        for (const RoadNetwork::TileLane& lane : metroLanes(*piece.def)) {
+            if (lane.points.size() < 2) continue;
+            links += network_->onWaterway(at(lane.points.front().position)) + network_->onWaterway(at(lane.points.back().position));
+        }
+    }
+    return links;
+}
+
+MetroLayout::Plan Simulation::named(MetroLayout::Plan plan) const {
+    std::string& why = plan.refusal;
+    const std::size_t dollar = why.find('$');
+    if (dollar == std::string::npos) return plan;
+    std::size_t end = dollar;
+    while (end < why.size() && why[end] != '.' && why[end] != ' ') ++end;
+    const std::string title = texts_.find(why.substr(dollar, end - dollar));
+    if (!title.empty()) why.replace(dollar, end - dollar, title);
+    return plan;
+}
+
+Money Simulation::metroPrice(const MetroLayout::Plan& plan) const {
+    // Each item's price goes through the economy on its own, as in onHoverConstruct.
+    Money sum = 0;
+    for (const Money p : plan.prices) sum += p < 0 ? -company_.price(-p) : company_.price(p);
+    return sum;
+}
+
+bool Simulation::buildMetro(const MetroLayout::Plan& plan) {
+    refusal_.clear();
+    if (!plan.refusal.empty() || plan.pieces.empty()) {
+        refusal_ = plan.refusal.empty() ? "Nothing to build." : plan.refusal;
+        return false;
+    }
+    // A stop on a track that gets replaced stays where it is in the original
+    // (the platforms are separate items); here the platforms keep their lanes.
+    const Money price = metroPrice(plan);
+    if (price > 0 && !company_.buy(price)) {
+        refusal_ = "Not enough money.";
+        return false;
+    }
+    if (price < 0) company_.sell(-price);
+    for (const std::uint32_t id : plan.removed) {
+        if (id & MetroLayout::kLaid) {
+            LaidMetro& m = metroLaid_[id & ~MetroLayout::kLaid];
+            if (m.laneCount) network_->removeLanes(m.firstLane, m.laneCount);
+            m.removed = true;
+        } else {
+            const auto [first, count] = network_->itemLanes(id);
+            if (count) network_->removeLanes(first, count);
+            removedItems_.push_back(id);
+        }
+    }
+    const std::vector<std::uint32_t> ids = metro_->apply(plan);
+    std::vector<std::pair<Vec3, const ObjectDef*>> platforms;
+    for (std::size_t i = 0; i < plan.pieces.size(); ++i) {
+        const MetroLayout::Piece& piece = plan.pieces[i];
+        LaidMetro m;
+        m.place = metro_->place(piece);
+        const auto kind = metroKinds_.find(piece.def);
+        m.shown = kind != metroKinds_.end();
+        if (m.shown) m.kind = kind->second;
+        else log::warning("metro: no model for " + piece.def->name);
+        if (isMetroTrack(*piece.def) || isDockPlatform(*piece.def) || isHeliport(*piece.def)) {
+            std::tie(m.firstLane, m.laneCount) = network_->addObject(*piece.def, metroLanes(*piece.def), m.place.position, m.place.yaw, city_.map.cellSize);
+            if (piece.def->stop) platforms.emplace_back(m.place.position, piece.def);
+        }
+        const std::uint32_t index = ids[i] & ~MetroLayout::kLaid;
+        if (metroLaid_.size() <= index) metroLaid_.resize(index + 1);
+        metroLaid_[index] = m;
+    }
+    network_->addFlights(city_.map.cellSize);
+    network_->connect();
+    traffic_->grow();
+    transit_->rerouted();
+    for (const auto& [position, def] : platforms) {
+        const int way = isDockPlatform(*def) ? RoadNetwork::Water : isHeliport(*def) ? RoadNetwork::Air : RoadNetwork::Metro;
+        const std::uint32_t site = transit_->nearestSite(position, 8, way);
+        if (site == Transit::kNone) {
+            log::warning("no track for the new platform " + def->name);
+            continue;
+        }
+        transit_->buildStop(site, 0, true, def->attractiveness);
+        platformUpkeep_[site] = def->maintenance;
+    }
+    collectAgents();
+    return true;
+}
+
+std::size_t Simulation::metroPieces() const {
+    return static_cast<std::size_t>(std::count_if(metroLaid_.begin(), metroLaid_.end(), [](const LaidMetro& m) { return !m.removed; }));
+}
+
+std::size_t Simulation::railPieces() const {
+    return static_cast<std::size_t>(std::count_if(laid_.begin(), laid_.end(), [](const LaidRail& r) { return !r.removed; }));
+}
+
+float Simulation::stopAppeal(std::uint32_t site, std::uint8_t look) const {
+    const RoadNetwork::StopSite& s = transit_->sites()[site];
+    if (look >= kStopLooks || s.way >= RoadNetwork::Metro) return 0.7f;
+    const int kind = stopKinds_[((s.way == RoadNetwork::Tram ? kStopLooks : 0) + static_cast<std::size_t>(look)) * 6 + static_cast<std::size_t>(s.road) * 2 + s.diagonal];
+    return kind < 0 ? 0.7f : kinds_[static_cast<std::size_t>(kind)].def->attractiveness;
+}
+
+std::optional<Agent> Simulation::stopAgent(std::uint32_t site, std::uint8_t look) const {
+    const RoadNetwork::StopSite& s = transit_->sites()[site];
+    if (look >= kStopLooks || s.way >= RoadNetwork::Metro) return {};
+    const int kind = stopKinds_[((s.way == RoadNetwork::Tram ? kStopLooks : 0) + static_cast<std::size_t>(look)) * 6 + static_cast<std::size_t>(s.road) * 2 + s.diagonal];
+    if (kind < 0) return {};
+    Agent a;
+    a.kind = static_cast<std::uint16_t>(kind);
+    a.position = s.position;
+    a.yaw = s.yaw;
+    return a;
+}
+
+float Simulation::density(float x, float z) const {
+    const float size = kBlock * city_.map.cellSize;
+    const int bx = static_cast<int>(x / size), bz = static_cast<int>(z / size);
+    float sum = 0;
+    for (int j = std::max(0, bz - 1); j <= std::min(bz + 1, static_cast<int>(blocksZ_) - 1); ++j)
+        for (int i = std::max(0, bx - 1); i <= std::min(bx + 1, static_cast<int>(blocksX_) - 1); ++i) {
+            const Block& b = blocks_[static_cast<std::size_t>(j) * blocksX_ + static_cast<std::size_t>(i)];
+            sum += (b.built + b.industry * 0.4f) * (i == bx && j == bz ? 2.0f : 1.0f);
+        }
+    return std::min(1.0f, sum / 10 * 2.5f);
+}
+
+void Simulation::setDrivers(std::size_t count) {
+    citizens_->setDrivers(count);
+    collectAgents();
+}
+
+void Simulation::step(float seconds) {
+    {
+        std::array<float, 5> tickets{};
+        for (std::size_t i = 0; i < tickets.size(); ++i) tickets[i] = static_cast<float>(company_.policy.tickets[i]);
+        transit_->setFares(tickets, company_.policy.stopCare);
+        citizens_->setPriceMultiplier(1.7f - company_.history(7) * 0.14f); // economy.script
+    }
+    citizens_->step(seconds, *traffic_, *pedestrians_, *transit_);
+    transit_->step(seconds, *traffic_);
+    for (const Transit::Boarding& b : transit_->takeBoardings()) {
+        if (!paying_) continue;
+        const Transit::Line* l = transit_->line(b.line);
+        if (!l || b.vehicle >= l->vehicles.size()) continue;
+        const int transport = transit_->types()[l->vehicles[b.vehicle].type].transport;
+        transit_->credit(b, company_.board(static_cast<Citizen>(std::min<std::uint8_t>(b.kind, kCitizenKinds - 1)), transport));
+    }
+    for (const Transit::Breakdown& b : transit_->takeBreakdowns()) {
+        const Transit::Line* l = transit_->line(b.line);
+        if (!l || b.vehicle >= l->vehicles.size()) continue;
+        const Transit::Vehicle& v = l->vehicles[b.vehicle];
+        if (paying_) company_.repair(company_.repairCost(transit_->types()[v.type].price, v.condition));
+        transit_->repair(b, company_.repairTime(), *traffic_);
+    }
+    traffic_->step(seconds);
+    pedestrians_->step(seconds, [this](Vec3 p) {
+        for (const Traffic::Car& c : traffic_->cars()) {
+            if (c.speed < 1) continue;
+            const std::uint32_t segment = c.path[c.at];
+            const Vec3 d = p - network_->position(segment, c.s);
+            if (d.x * d.x + d.z * d.z > 100) continue;
+            const Vec3 way = network_->direction(segment, c.s);
+            if (d.x * way.x + d.z * way.z > -1) return true;
+        }
+        return false;
+    });
+}
+
+void Simulation::update(float seconds) {
+    setHour(hour_ + seconds / kGameMinute / 60);
+    while (seconds > 1e-5f) {
+        const float step = std::min(seconds, kStep);
+        this->step(step);
+        for (int months = company_.advance(step); months > 0; --months) closeMonth();
+        seconds -= step;
+    }
+    collectAgents();
+}
+
+void Simulation::collectAgents() {
+    agents_.clear();
+    for (const auto& c : traffic_->cars()) traffic_->appendAgents(c, agents_);
+    citizens_->appendParked(*traffic_, agents_);
+    for (const auto& p : pedestrians_->people()) {
+        Agent a = pedestrians_->agent(p);
+        a.position.y = city_.groundHeight(a.position.x, a.position.z);
+        agents_.push_back(a);
+    }
+    for (const LaidMetro& m : metroLaid_)
+        if (!m.removed && m.shown) {
+            Agent a;
+            a.kind = m.kind;
+            a.position = m.place.position;
+            a.yaw = m.place.yaw;
+            agents_.push_back(a);
+        }
+    for (const LaidRail& r : laid_)
+        if (!r.removed) {
+            Agent a;
+            a.kind = r.kind;
+            a.position = r.piece.position;
+            a.yaw = r.piece.yaw;
+            agents_.push_back(a);
+        }
+    for (std::uint32_t i = 0; i < transit_->stops().size(); ++i) {
+        const Transit::Stop& stop = transit_->stops()[i];
+        if (!stop.built) continue;
+        if (!stop.original)
+            if (const auto a = stopAgent(i, stop.look)) agents_.push_back(*a);
+        if (stop.queue.empty()) continue;
+        // People queue on the kerb behind the shelter, in rows, and look at the road.
+        const RoadNetwork::StopSite& site = transit_->sites()[i];
+        const Vec3 front = network_->position(site.segment, site.halt), way = network_->direction(site.segment, site.halt);
+        const Vec3 right = normalize(Vec3{-way.z, 0, way.x});
+        for (std::size_t k = 0; k < stop.queue.size(); ++k) {
+            const auto& w = stop.queue[k];
+            Vec3 p = front - way * (5.4f + 0.7f * static_cast<float>(k % 8)) + right * (2.2f + 0.8f * static_cast<float>(k / 8 % 4));
+            p.y = site.position.y;
+            agents_.push_back(pedestrians_->standing(w.citizen, w.kind, p, std::atan2(right.x, right.z)));
+        }
+    }
+}
+
+Surroundings Simulation::surroundings(Vec3 point, float radius) const {
+    const float size = kBlock * city_.map.cellSize;
+    Block sum;
+    float n = 0;
+    for (std::uint32_t z = 0; z < blocksZ_; ++z)
+        for (std::uint32_t x = 0; x < blocksX_; ++x) {
+            const float dx = (static_cast<float>(x) + 0.5f) * size - point.x, dz = (static_cast<float>(z) + 0.5f) * size - point.z;
+            if (dx * dx + dz * dz > radius * radius) continue;
+            const Block& b = blocks_[std::size_t(z) * blocksX_ + x];
+            sum.built += b.built;
+            sum.industry += b.industry;
+            sum.harbour += b.harbour;
+            sum.water += b.water;
+            ++n;
+        }
+    if (n == 0) return Surroundings::Countryside;
+    if (sum.harbour / n > 0.02f) return Surroundings::Harbour;
+    if (sum.water / n > 0.5f) return Surroundings::Water;
+    if (sum.industry > sum.built && sum.industry / n > 0.04f) return Surroundings::Industry;
+    return sum.built / n > 0.05f ? Surroundings::Suburb : Surroundings::Countryside;
+}
+
+} // namespace ocim

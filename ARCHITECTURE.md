@@ -1,0 +1,66 @@
+# Architecture
+
+```
+opencim (window)        opencim-cli (terminal)
+   app  ->  render            |
+     \        |               |
+      +-------+---- opencim_engine ----+
+                    sim       opencim_audio
+                    game
+                    formats
+                    vfs      steam
+                    core
+```
+
+`opencim_engine` is a static library without any graphics dependency, so the tools and the tests use the same code
+as the application. Each layer only uses the ones below it.
+
+| Folder | Role |
+|---|---|
+| `src/core` | Byte reader, errors, log, paths, vectors and matrices |
+| `src/steam` | Valve's text format, search for the game, validation of a folder |
+| `src/vfs` | GS archives and the merged file tree |
+| `src/formats` | Parsers: images, meshes, materials, maps. Bytes in, plain structures out |
+| `src/game` | Meaning of the data: object catalogue, city assembly, citizen rules, light, map names, integrity check |
+| `src/sim` | What moves: road network, traffic, citizens, pedestrians, bus lines, clock |
+| `src/audio` | Mixer with fades and loops; produces samples, knows no sound card |
+| `src/render` | OpenGL 4.1: city renderer, shadows, texture cache, camera |
+| `src/app` | Window, input, interface, asset explorer |
+| `src/cli` | Command-line tool |
+| `tests` | Synthetic unit tests, and checks on a real installation |
+
+## From files to a city
+
+1. `SteamLocator` finds the folder that holds `metro.gs`, or the user gives it.
+2. `Vfs` mounts every archive. Paths ignore case, and the last mount wins.
+3. `GridMap` reads the map: ground, and a list of named objects.
+4. `ObjectCatalog` reads the environment scripts that turn those names into mesh files. It only scans for calls with
+   literal arguments. There is no script interpreter yet.
+5. `City` computes the position of each object.
+6. `CityRenderer` loads meshes and textures, and draws each mesh once per frame for all its copies (instancing).
+
+## From a city to its traffic
+
+1. `RoadNetwork` joins the lanes of all road tiles. A lane is cut where the tile's script starts an intersection.
+2. `CitizenRules` reads cars, reasons for trips and pauses from the game's scripts.
+3. `Citizens` gives everyone a home, perhaps a job and a car, and a plan of places to visit. Each trip is made on foot, by car or by bus.
+4. `Traffic` moves the cars: distance to the car ahead, merging in turn, and reservation of crossing lanes. A car enters an
+   intersection only when it can leave it. After 20 s of waiting it goes anyway, and after 150 s the trip ends.
+5. `Transit` holds the stops, the lines, their vehicles and who waits or rides. It tells `Citizens` which line leads to a place, and
+   `Traffic` where each bus goes next. A bus is a car that stays at the end of its route until it is sent on.
+6. `Pedestrians` finds ways over pavements and open ground. People wait at the kerb while a car is close.
+
+Steps last at most 0.05 s. The same seed always gives the same traffic. On loading, 125 s are simulated, as the game does.
+
+## Decisions
+
+- **The installation is read-only.** OpenCiM writes only in its own user folder: the log, and the game folder it was given.
+- **Damaged data is an error, not a crash.** All reads are bounds-checked.
+- **Rendering is separate from the simulation.** `Simulation` gives a list of agents (model, position, colour); the renderer
+  only reads it. The terminal tool runs the same simulation with `simulate`.
+- **OpenGL 4.1** is the newest version that macOS offers, and it runs on all target systems.
+
+## Planned, not present
+
+Other vehicles than buses, economy, scripting, saved games, map editor and modding modules do not exist
+yet. See [ROADMAP.md](ROADMAP.md).

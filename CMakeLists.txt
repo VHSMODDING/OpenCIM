@@ -1,0 +1,120 @@
+cmake_minimum_required(VERSION 3.24)
+project(OpenCiM VERSION 0.3.0 LANGUAGES C CXX
+        DESCRIPTION "Open source engine reimplementation for Cities in Motion")
+
+option(OPENCIM_BUILD_APP "Build the graphical application (needs SDL3 and OpenGL)" ON)
+option(OPENCIM_BUILD_TESTS "Build the test suite" ON)
+option(OPENCIM_BUNDLED_ZLIB "Download zlib even if the system provides it" OFF)
+option(OPENCIM_WERROR "Treat warnings as errors" OFF)
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
+  set(CMAKE_BUILD_TYPE RelWithDebInfo CACHE STRING "Build type" FORCE)
+endif()
+
+include(cmake/Dependencies.cmake)
+
+add_library(opencim_warnings INTERFACE)
+if(MSVC)
+  target_compile_options(opencim_warnings INTERFACE /W4 /utf-8)
+  target_compile_definitions(opencim_warnings INTERFACE _CRT_SECURE_NO_WARNINGS)
+else()
+  target_compile_options(opencim_warnings INTERFACE -Wall -Wextra -Wpedantic -Wshadow)
+endif()
+if(OPENCIM_WERROR)
+  target_compile_options(opencim_warnings INTERFACE $<IF:$<BOOL:${MSVC}>,/WX,-Werror>)
+endif()
+
+# Everything that does not draw: usable from tools, tests and a future server.
+add_library(opencim_engine STATIC
+  src/core/Log.cpp
+  src/core/Paths.cpp
+  src/steam/SteamLocator.cpp
+  src/steam/Vdf.cpp
+  src/vfs/GsArchive.cpp
+  src/vfs/Vfs.cpp
+  src/formats/Bmp.cpp
+  src/formats/Dds.cpp
+  src/formats/GridMap.cpp
+  src/formats/Material.cpp
+  src/formats/ObjectMesh.cpp
+  src/formats/Skeleton.cpp
+  src/game/CitizenRules.cpp
+  src/game/City.cpp
+  src/game/IntegrityCheck.cpp
+  src/game/Lighting.cpp
+  src/game/Location.cpp
+  src/game/MapList.cpp
+  src/game/ObjectCatalog.cpp
+  src/game/Palettes.cpp
+  src/game/Texts.cpp
+  src/game/WalkCycle.cpp
+  src/sim/Citizens.cpp
+  src/sim/Company.cpp
+  src/sim/Pedestrians.cpp
+  src/sim/RoadNetwork.cpp
+  src/sim/Simulation.cpp
+  src/sim/Traffic.cpp
+  src/sim/Metro.cpp
+  src/sim/Rails.cpp
+  src/sim/Transit.cpp
+  src/script/Compiler.cpp
+  src/script/Interpreter.cpp
+  src/script/Library.cpp
+  src/script/Parser.cpp
+  src/script/StateMachine.cpp
+  src/script/Value.cpp
+  src/ui/Clock.cpp
+  src/ui/Constants.cpp
+  src/ui/Controls.cpp
+  src/ui/Font.cpp
+  src/ui/Grid.cpp
+  src/ui/Scene.cpp
+  src/ui/Sound.cpp
+  src/ui/Text.cpp
+  src/ui/UiEngine.cpp)
+target_include_directories(opencim_engine PUBLIC src)
+target_compile_definitions(opencim_engine PUBLIC OPENCIM_VERSION="${PROJECT_VERSION}")
+target_link_libraries(opencim_engine PUBLIC ZLIB::ZLIB PRIVATE opencim_warnings)
+if(WIN32)
+  target_link_libraries(opencim_engine PRIVATE advapi32)
+endif()
+
+add_executable(opencim-cli src/cli/main.cpp)
+target_link_libraries(opencim-cli PRIVATE opencim_engine opencim_warnings)
+
+if(OPENCIM_BUILD_APP OR OPENCIM_BUILD_TESTS)
+  add_library(opencim_audio STATIC src/audio/Mixer.cpp)
+  target_include_directories(opencim_audio SYSTEM PRIVATE ${miniaudio_SOURCE_DIR})
+  target_link_libraries(opencim_audio PUBLIC opencim_engine PRIVATE opencim_warnings ${CMAKE_DL_LIBS})
+  if(UNIX)
+    target_link_libraries(opencim_audio PRIVATE m)
+  endif()
+endif()
+
+if(OPENCIM_BUILD_APP)
+  add_executable(opencim
+    src/app/App.cpp
+    src/app/AssetExplorer.cpp
+    src/app/CompanyPanel.cpp
+    src/app/LinePanel.cpp
+    src/app/Soundscape.cpp
+    src/app/main.cpp
+    src/render/CityRenderer.cpp
+    src/render/UiRenderer.cpp
+    src/render/Gl.cpp
+    src/render/Shader.cpp
+    src/render/TextureCache.cpp)
+  target_link_libraries(opencim PRIVATE opencim_engine opencim_audio opencim_warnings SDL3::SDL3 imgui OpenGL::GL)
+  install(TARGETS opencim RUNTIME DESTINATION bin)
+endif()
+install(TARGETS opencim-cli RUNTIME DESTINATION bin)
+install(FILES LICENSE README.md THIRD_PARTY.md DESTINATION share/doc/opencim)
+
+if(OPENCIM_BUILD_TESTS)
+  enable_testing()
+  add_subdirectory(tests)
+endif()

@@ -1,0 +1,54 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#pragma once
+#include "core/Math.h"
+#include "formats/GridMap.h"
+#include "game/Location.h"
+#include "game/ObjectCatalog.h"
+
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace ocim {
+
+/// An object placed in the world. World axes: x and z follow the map grid, in
+/// metres, y is up and 0 is the height unit's origin.
+struct Placement {
+    const ObjectDef* def = nullptr;
+    Vec3 position;
+    float yaw = 0; ///< radians, counter-clockwise seen from above
+    unsigned variation = 0;
+    Vec3 tint{1, 1, 1};
+    std::uint32_t item = 0; ///< index in GridMap::items
+};
+
+/// Static content of a map, independent from any rendering code.
+class City {
+public:
+    static City load(const Vfs& vfs, std::string_view mapPath);
+
+    City(City&&) = default;
+    City& operator=(City&&) = default;
+
+    std::string path; ///< the .grid file
+    GridMap map;
+    ObjectCatalog catalog;
+    Location location;
+    std::vector<Placement> placements;
+    /// Per cell, the covered triangles that show paving instead of an object.
+    std::vector<std::uint8_t> pavedMask;
+    std::size_t unresolved = 0; ///< items whose name is in no environment script
+
+    /// Ground height in metres, interpolated between cell corners.
+    float groundHeight(float x, float z) const;
+    Vec3 center() const;
+
+private:
+    City(GridMap m, ObjectCatalog c) : map(std::move(m)), catalog(std::move(c)) {}
+};
+
+/// Where an item's mesh goes. Verified against the original maps, see
+/// docs/formats/grid.md ("Placing objects").
+Placement placeItem(const GridMap::Item& item, const ObjectDef& def, float cellSize);
+
+} // namespace ocim

@@ -1,0 +1,39 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#pragma once
+#include "render/Gl.h"
+#include "vfs/Vfs.h"
+
+#include <string>
+#include <unordered_map>
+
+namespace ocim {
+
+/// Uploads the game's DDS textures on first use and keeps them.
+class TextureCache {
+public:
+    struct Texture {
+        GLuint id = 0;
+        int width = 0, height = 0;
+    };
+
+    explicit TextureCache(const Vfs& vfs);
+    ~TextureCache();
+    TextureCache(const TextureCache&) = delete;
+    TextureCache& operator=(const TextureCache&) = delete;
+
+    /// A missing or unreadable texture is logged once and replaced by white().
+    const Texture& get(const std::string& path);
+    const Texture& white() const { return white_; }
+    void clear();
+
+private:
+    Texture upload(const std::string& path) const;
+
+    const Vfs& vfs_;
+    bool s3tc_ = false;
+    float anisotropy_ = 1;
+    Texture white_;
+    std::unordered_map<std::string, Texture> textures_;
+};
+
+} // namespace ocim

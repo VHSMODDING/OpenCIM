@@ -5,6 +5,7 @@
 #include "script/Interpreter.h"
 #include "ui/UiEngine.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <ctime>
@@ -16,6 +17,7 @@ namespace {
 using script::Interpreter;
 using Args = std::vector<Value>;
 constexpr double kDay = 86400000.0;
+constexpr double kAccountsMonth = kDay * 365.2425 / 12;
 
 const Value& arg(const Args& a, std::size_t i) {
     static const Value none;
@@ -52,6 +54,7 @@ public:
         if (name == "weekday") return Value(static_cast<std::int64_t>((date_ + 5) % 7));
         if (name == "speed") return Value(speed_);
         if (name == "paused") return Value(paused_);
+        if (name == "timeScale") return Value(timeScale_);
         return Object::get(in, name);
     }
     void set(Interpreter& in, const std::string& name, const Value& v) override {
@@ -64,6 +67,12 @@ public:
             speed_ = v.toFloat();
         } else if (name == "paused") {
             paused_ = v.truthy();
+        } else if (name == "timeScale") {
+            // OpenCiM's realistic time: the date runs this much slower than
+            // `speed` says, the accounts keep the original's pace.
+            const double scale = std::clamp(v.toFloat(), 1e-6, 1.0);
+            if (scale != timeScale_) accountsMs_ = 0, accountsMonths_ = 0;
+            timeScale_ = scale;
         } else {
             Object::set(in, name, v);
         }
@@ -100,8 +109,18 @@ public:
     void advance(double seconds) {
         if (paused_ || speed_ == 0) return;
         const auto hour = static_cast<long long>(time_ / 3600000);
-        time_ += seconds * 1000 * speed_;
+        time_ += seconds * 1000 * speed_ * timeScale_;
         if (static_cast<long long>(time_ / 3600000) != hour || time_ >= kDay) normalise(true);
+        if (timeScale_ == 1) return;
+        // The accounts of player.script and annualreport.script, every
+        // month of the original's time (30.44 days of 8.64 s at normal speed).
+        accountsMs_ += seconds * 1000 * speed_;
+        const auto self = shared_from_this_or_null();
+        while (accountsMs_ >= kAccountsMonth && self) {
+            accountsMs_ -= kAccountsMonth;
+            engine_.interpreter().fire(self, "onAccountsMonth");
+            if (++accountsMonths_ % 12 == 0) engine_.interpreter().fire(self, "onAccountsYear");
+        }
     }
 
 private:
@@ -118,6 +137,9 @@ private:
                 in.fire(self, "onDay");
                 if (after.month != before.month) in.fire(self, "onMonth");
                 if (after.year != before.year) in.fire(self, "onYear");
+                // Without realistic time the accounts follow the calendar.
+                if (timeScale_ == 1 && after.month != before.month) in.fire(self, "onAccountsMonth");
+                if (timeScale_ == 1 && after.year != before.year) in.fire(self, "onAccountsYear");
             }
         }
         while (time_ < 0) {
@@ -140,11 +162,56 @@ private:
     double time_ = 0;
     long date_ = 0;
     double speed_ = 1;
+    double timeScale_ = 1;
+    double accountsMs_ = 0;
+    long accountsMonths_ = 0;
     bool paused_ = false;
     long long lastHour_ = -1;
 };
 
 } // namespace
+
+std::string extendTimeScripts(std::string_view path, std::string script) {
+    const auto replace = [&](std::string_view from, std::string_view to) {
+        if (const std::size_t at = script.find(from); at != std::string::npos) script.replace(at, from.size(), to);
+    };
+    if (path.ends_with("metro/scripts/player.script")) {
+        replace("event MAIN.$mainClock.onMonth::() {", "event MAIN.$mainClock.onAccountsMonth::() {");
+    } else if (path.ends_with("metro/ui/annualreport/annualreport.script")) {
+        replace("event MAIN.$mainClock.onYear::() {", "event MAIN.$mainClock.onAccountsYear::() {");
+    } else if (path.ends_with("metro/ui/minimap/minimap.script")) {
+        replace(R"gs(MAIN.$ui.setTooltip($date, "-", 0, -1);)gs", R"gs(MAIN.$ui.setTooltip($date, "-", 0, -1);
+function showRealisticDate() {
+  $weekdayNames = ["Mon.", "Tue.", "Wed.", "Thu.", "Fri.", "Sat.", "Sun."];
+  if (MAIN.$language == "fr") $weekdayNames = ["Lun.", "Mar.", "Mer.", "Jeu.", "Ven.", "Sam.", "Dim."];
+  if (MAIN.$language == "de") $weekdayNames = ["Mo.", "Di.", "Mi.", "Do.", "Fr.", "Sa.", "So."];
+  if (MAIN.$language == "es") $weekdayNames = ["Lun.", "Mar.", "Mié.", "Jue.", "Vie.", "Sáb.", "Dom."];
+  $date.setRect(0, 2, 133, $bottomArea.height);
+  $date.text = "%3 %1 %0 %2";
+  $date.setArg(3, macro(@MAIN.$mainClock.weekday) :: $weekdayNames[$0]);
+  with ($hour = new_control($bottomArea)) {
+    .setRect(225, 2, 31, $bottomArea.height);
+    MAIN.$ui.setTextFont(current);
+    .textAlign = ALIGN_MIDDLE | ALIGN_LEFT;
+    .text = "%0:%1";
+    .setArg(0, macro(@MAIN.$mainClock.hours) :: (($0 < 10) ? "0" : "") + $0);
+    .setArg(1, macro(@MAIN.$mainClock.minutes) :: (($0 < 10) ? "0" : "") + $0);
+    .visible = true;
+    .canActivate = false;
+  }
+}
+// The grid knows once its city is loaded, which may come after this panel.
+thread "gameUI" :: {
+  while (!(MAIN.$grid.realisticTime : false)) wait 1.0;
+  showRealisticDate();
+})gs");
+        replace(R"gs($strings.$map_date_weekdays[(MAIN.$mainClock.date + 5) % 7]));)gs",
+                R"gs($strings.$map_date_weekdays[(MAIN.$mainClock.date + 5) % 7]));
+  if ((MAIN.$grid.holiday : "") != "") .$toolTipText = .$toolTipText + "
+" + escapePattern(MAIN.$grid.holiday);)gs");
+    }
+    return script;
+}
 
 long dayOfDate(int year, int month, int day) {
     // Days since 1 March of year 0 (Howard Hinnant's method), shifted as

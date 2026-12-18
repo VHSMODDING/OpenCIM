@@ -54,6 +54,10 @@ add_library(opencim_engine STATIC
   src/game/ObjectCatalog.cpp
   src/game/Palettes.cpp
   src/game/Texts.cpp
+  src/game/VehicleCapacity.cpp
+  src/game/RealisticCity.cpp
+  src/game/Calendar.cpp
+  src/game/Weather.cpp
   src/game/WalkCycle.cpp
   src/sim/Citizens.cpp
   src/sim/MapPicture.cpp
@@ -78,6 +82,8 @@ add_library(opencim_engine STATIC
   src/ui/Graph.cpp
   src/ui/FreeCamera.cpp
   src/ui/GraphicsMenu.cpp
+  src/ui/MainMenu.cpp
+  src/ui/Remastered.cpp
     src/ui/Grid.cpp
     src/ui/GridPlayer.cpp
     src/ui/TransitObjects.cpp
@@ -86,7 +92,20 @@ add_library(opencim_engine STATIC
   src/ui/Text.cpp
   src/ui/UiEngine.cpp)
 target_include_directories(opencim_engine PUBLIC src)
+# Embed OpenCiM's menu artwork so the application can run from any folder.
+set(kofi_icon "${CMAKE_CURRENT_SOURCE_DIR}/src/ui/assets/kofi.dds")
+set(open_logo "${CMAKE_CURRENT_SOURCE_DIR}/src/ui/assets/open-logo.dds")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${kofi_icon}" "${open_logo}")
+file(READ "${kofi_icon}" kofi_icon_hex HEX)
+string(REGEX REPLACE "(..)" "0x\\1,\n" kofi_icon_bytes "${kofi_icon_hex}")
+file(READ "${open_logo}" open_logo_hex HEX)
+string(REGEX REPLACE "(..)" "0x\\1,\n" open_logo_bytes "${open_logo_hex}")
+file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/generated/MenuArtwork.h"
+  CONTENT "#pragma once\n#include <cstdint>\ninline constexpr std::uint8_t kKofiIcon[] = {\n@kofi_icon_bytes@};\ninline constexpr std::uint8_t kOpenLogo[] = {\n@open_logo_bytes@};\n" @ONLY)
+target_include_directories(opencim_engine PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
 target_compile_definitions(opencim_engine PUBLIC OPENCIM_VERSION="${PROJECT_VERSION}")
+# Content built into OpenCiM besides the game's (content/, kept out of git).
+target_compile_definitions(opencim_engine PRIVATE OPENCIM_CONTENT_DIR="${CMAKE_CURRENT_SOURCE_DIR}/content")
 target_link_libraries(opencim_engine PUBLIC ZLIB::ZLIB PRIVATE opencim_warnings)
 if(WIN32)
   target_link_libraries(opencim_engine PRIVATE advapi32)

@@ -58,7 +58,7 @@ CitizenRules CitizenRules::load(const Vfs& vfs) {
     CitizenRules rules;
     std::vector<std::string> scripts{"metro/scripts/environment.script", "metro/scripts/economy.script", "metro/scripts/game.script"};
     for (const auto& [key, file] : vfs.files())
-        if (key.starts_with("addons/") && key.ends_with("/scripts/game.script")) scripts.push_back(file.path);
+        if (Vfs::isAddonFile(key, "scripts/game.script")) scripts.push_back(file.path);
     for (const std::string& s : scripts) {
         if (vfs.exists(s)) rules.read(vfs.readText(s));
         else log::warning("citizen rules: " + s + " is missing");

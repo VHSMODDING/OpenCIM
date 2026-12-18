@@ -27,6 +27,9 @@ public:
     const std::filesystem::path& path() const { return path_; }
     /// Virtual folder the entries belong to, with a trailing '/', or "".
     const std::string& mountPoint() const { return mountPoint_; }
+    /// The archive names its folder (a parent or mount chunk). Those that do
+    /// not mount under their own name, in "addons/" when they are add-ons.
+    bool located() const { return located_; }
     const std::vector<Entry>& entries() const { return entries_; }
 
     /// Decompresses one entry and checks its size. Safe to call from any thread.
@@ -35,6 +38,7 @@ public:
 private:
     std::filesystem::path path_;
     std::string mountPoint_;
+    bool located_ = false;
     std::vector<Entry> entries_;
     mutable std::mutex mutex_;
     mutable std::ifstream file_;

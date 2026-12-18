@@ -1,0 +1,10 @@
+this.width = 14;
+this.height = 1;
+this.length = 1;
+this.flags = GRID_ITEM_LOCK_GROUND | GRID_ITEM_PAVEMENT;
+this.diagonals = 0x0000;
+this.storeMesh = true;
+this.vertexGeneration = true;
+
+this.displayName = "sidesteps2";
+

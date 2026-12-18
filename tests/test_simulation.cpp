@@ -2,6 +2,7 @@
 // The roads and rules below are invented for the tests.
 #include "game/CitizenRules.h"
 #include "game/Lighting.h"
+#include "game/Weather.h"
 #include "sim/RoadNetwork.h"
 #include "sim/Citizens.h"
 #include "sim/Traffic.h"
@@ -48,6 +49,84 @@ std::uint32_t segmentAt(const RoadNetwork& n, float x, float z) {
 } // namespace
 
 TEST_SUITE("simulation") {
+
+TEST_CASE("snow showers vary and settled snow remains below freezing") {
+    RemasteredSettings settings;
+    settings.weather = RemasteredSettings::WeatherSnow;
+    settings.seasons = true;
+    const Climate climate = Climate::of("finland");
+    Weather weather(42);
+    weather.reset(settings, climate, 15, 12);
+    float lightest = 1, heaviest = 0;
+    for (int second = 0; second < 400; ++second) {
+        weather.update(1, settings, climate, 15, 12);
+        if (second > 60) {
+            lightest = std::min(lightest, weather.sky().snow);
+            heaviest = std::max(heaviest, weather.sky().snow);
+        }
+    }
+    CHECK(heaviest - lightest > 0.2f);
+    CHECK(weather.sky().snowCover > 0.5f);
+    settings.weather = RemasteredSettings::WeatherClear;
+    weather.update(300, settings, climate, 15, 12);
+    const float settled = weather.sky().snowCover;
+    CHECK(settled > 0.5f);
+    CHECK(weather.visibility() > 0.95f);
+    weather.update(300, settings, climate, 15, 12);
+    CHECK(weather.sky().snowCover == doctest::Approx(settled));
+    weather.update(300, settings, climate, 180, 12);
+    CHECK(weather.sky().snowCover < settled);
+}
+
+TEST_CASE("emergency traffic uses a clear lane change and retains collision spacing") {
+    RoadNetwork network;
+    const auto add = [&](std::initializer_list<Vec3> points, bool change = false) {
+        RoadNetwork::TileLane lane;
+        lane.laneChange = change;
+        for (Vec3 p : points) lane.points.push_back(node("p", p.x, p.z, kEast));
+        network.addTile({lane}, {}, 0, 8);
+    };
+    add({{0, 0, 0}, {20, 0, 0}});
+    add({{20, 0, 0}, {80, 0, 0}, {100, 0, 0}});
+    add({{20, 0, 0}, {36, 0, 4}}, true);
+    add({{36, 0, 4}, {84, 0, 4}});
+    add({{84, 0, 4}, {100, 0, 0}}, true);
+    add({{100, 0, 0}, {140, 0, 0}});
+    network.connect();
+    const auto segment = [&](std::size_t lane) { return network.lanes()[lane].firstSegment; };
+    Traffic::Model model;
+    model.units = {{0, 2, 2}};
+    Traffic traffic(network, {model}, 5);
+    const auto blocker = traffic.launch(0, segment(1), 25, {1, 1, 1});
+    REQUIRE(blocker != Traffic::kNone);
+    const auto emergency = traffic.launch(0, segment(0), 10, {1, 1, 1}, true);
+    REQUIRE(emergency != Traffic::kNone);
+    REQUIRE(traffic.proceed(emergency, segment(5), 35));
+    bool passed = false, quicker = false, arrived = false;
+    for (int frame = 0; frame < 1200; ++frame) {
+        traffic.step(0.05f);
+        const auto* car = traffic.find(emergency);
+        REQUIRE(car);
+        const auto lane = network.segments()[car->path[car->at]].lane;
+        passed |= lane == 2 || lane == 3 || lane == 4;
+        quicker |= car->speed > 8.3f;
+        if (car->halted) {
+            arrived = true;
+            break;
+        }
+    }
+    CHECK(passed);
+    CHECK(quicker);
+    CHECK(arrived);
+    std::vector<Agent> agents;
+    traffic.appendAgents(*traffic.find(emergency), agents);
+    REQUIRE_FALSE(agents.empty());
+    CHECK((agents.front().lights & 8) != 0);
+    traffic.setEmergency(emergency, false);
+    agents.clear();
+    traffic.appendAgents(*traffic.find(emergency), agents);
+    CHECK((agents.front().lights & 8) == 0);
+}
 
 TEST_CASE("path flags cut and mark the lanes") {
     const auto lanes = RoadNetwork::tileLanes({node("t-a0", 0, 0, kEast), node("t-a1", 6, 0, kEast), node("t-a2", 12, 0, kEast), node("t-a3", 18, 0, kEast),
@@ -219,6 +298,17 @@ TEST_CASE("dates, eras and light") {
         CHECK(lightingAt(l, h).toSun.y > 0);
         CHECK(length(lightingAt(l, h).toSun) == doctest::Approx(1));
     }
+    Location tokyo;
+    tokyo.region = "japan";
+    Location petersburg;
+    petersburg.region = "russia";
+    CHECK(lightingAt(tokyo, 12, 0).darkness == 0);
+    CHECK(lightingAt(tokyo, 0, 0).darkness == 1);
+    CHECK(lightingAt(petersburg, 12, 171).toSun.y > lightingAt(petersburg, 12, 355).toSun.y + 0.5f);
+    CHECK(lightingAt(petersburg, 23, 355).darkness == 1);
+    CHECK(Climate::of("russia").temperature(0, 12) < 0);
+    CHECK(Climate::of("japan").wetness(180) > Climate::of("japan").wetness(0));
+    CHECK(Climate::of("london").january > Climate::of("germany").january);
 }
 
 }

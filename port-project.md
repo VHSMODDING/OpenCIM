@@ -800,6 +800,178 @@ Missing or still assumed:
 - No objective has yet been achieved through actual gameplay.
 - `ui.script:473` errors ("passengerCount" of a null stop) in the scenario 1 window, already present before this work.
 
+### 2026-12-18 - Remastered lighting and Collection DLC compatibility
+
+- Added the Remastered settings for the free camera, day/night cycle, seasons and dynamic weather. Streetlamp illumination is evaluated in world space from the placed models, and window and vehicle lighting prefers the original illumination textures where available. Older car materials use the original era palettes, with inferred paint masks only where appropriate.
+- Corrected the starting vehicle era of timeline-expanded cities. Berlin in 1960 started with 506 moving cars and 648 parked cars in a dedicated simulation test.
+- The installation now contains 22 archives and 20,698 readable files, including the Collection DLCs. All 3,253 scripts parsed successfully.
+- Paris, London, St Petersburg, Tokyo and Ulm have regional climate profiles and seasonal solar angles. Tokyo's original night materials use their authored illumination maps; daytime glass is adjusted by the same mechanism as New York. Japanese kei cars and SUVs use their declared colour palettes.
+- The five vehicle packs supply 25 registered vehicle types; all of their units were checked. Land vehicles without a native illumination atlas use a conservative lens and passenger-side window approximation, leaving the driver's windscreen dark. Native maps remain authoritative, including for boats and helicopters.
+- All 19 additional sandbox and scenario maps loaded without missing meshes or object names and rendered at noon and 23:00 (38 captures). All five sandbox starts through the original interface completed without script errors. Additional city and vehicle previews rendered successfully, including all 25 main vehicle models at both hours. Lighting remains approximate for assets without authored night textures; individual DLC scenario objectives and station pack placement were not tested in this pass.
+
+### 2026-12-18 - Realistic capacities, boarding by every door, built-in content
+
+- Remastered menu, "Game" section, from the next city loaded (FR, EN, DE, ES):
+  - Realistic vehicle capacities (`src/game/VehicleCapacity.cpp`), OpenCiM's own rule: the floor of each unit (length from its front and rear offsets, or the mesh for boats; width from the mesh, without the mirrors) times the places per m2 that operators plan for: 2.8 for a bus or trolleybus, 3.5 for a double-decker (mesh higher than 3.8 m), 2.9 for a tram or monorail, 3.2 for a metro, 1.6 of deck for a boat. Helicopters keep the original's seats, already real ones. A Routemaster holds 63 (64 seated in reality), a 12 m bus 83, the Citadis 205, four cars of the Berlin A-I 388.
+  - Boarding through every door: the doors of a vehicle are its `doorR0-enter`, `doorR1-exit`... paths, each counted once; with the option, as many people get on (and off) at a time as the units have doors. Without it, one at a time as before.
+  - `opencim-cli vehicles MAP` lists every vehicle on sale: units, length, mesh size, places, realistic places, doors.
+- Built-in content: the project's `content/` folder is mounted on every game after the add-ons, laid out as the game's `addons` folder. It holds Line Statistics Plus 5.7 (with a new French translation, beside its English and Japanese), Mainline-station, metro-mainline and terminalcovers (CiMx birthday pack), Rychu skyscrapers, the Buildings pack and Besuchermagnet. Their objects are in every map's catalogue; the stations and buildings are map editor objects, as in the original.
+- What the engine needed for them, found from how they worked in the original:
+  - An add-on archive without a location chunk mounts in `addons/<name>/`.
+  - An archive whose data chunk is declared short (Line Statistics Plus, 16 bytes) is read when its entries stay in the root.
+  - A plain `load file` puts the script's threads in no group, not in the loader's: `loading.script` pauses "loading" after each script, and Line Statistics Plus waits with `skip_frame` for the desktop.
+  - `load ($path)` with parentheses is the operator; `extractFileDir`; the `scriptFilename` of an object type.
+  - Only the `scripts` folder at the top of each add-on is read, as `addons.script` does (the game's add-ons have no other).
+
+Checks:
+
+- New tests: realistic capacities of known vehicles and doors of the vehicle types; add-on archives without a folder and the content folder; top add-on scripts only. They pass.
+- The Remastered menu shows, checks and saves both options in French without a script error.
+- A Helsinki sandbox in French: every add-on loads without a script error, the Line Statistics Plus button shows in the side bar and its panel opens as "STATISTIQUES DES LIGNES"; its texts are found in Japanese and English too. The magnet, Rychu tower and Mainline City Station objects exist in the game.
+- 3,426 scripts, 3,425 parsed: the one failure is `metro-mainline/station-platform-b.script` (a missing `;` after `echo`), which no script uses.
+- Full suite: 132 of 135 passed (86,637 checks). Three failures, already there before this work: the saved company accounts (21 companies with the Collection, stop upkeep equal in 17, the test allows 3 differences), the free camera test that looks for its box in the Controls menu (it moved to Remastered), and the dock placement test.
+
+Missing or still assumed:
+
+- The realistic places per m2 are OpenCiM's choice; the original has no such rule.
+- The stations and buildings can be placed only once the map editor exists; maps that use them already show them.
+- Next: Tokyo's monorail in the simulation, then the Combined Mod's behaviour in the engine (monorail in every map, trams in Tokyo): done in the next entry.
+
+### 2026-12-18 - Tokyo's monorail, in every city beside the trams
+
+- The monorail is built and runs, by the Tokyo add-on's own rules (docs/formats/grid.md, "Tokyo's monorail"):
+  - Objects have their `this.variation`, and track children their `type | (variation << 16)`. Elevated tracks of variation 1 are a kind of their own (`MetroLayout::Kind::Mono`): their own models, laid as elevated tracks, never joined to the metro's.
+  - The build tool keeps the variation in `$player.toolType`, as `toolbar.script` does: `selectTool(GRIDMODE_LAY_TRACK, GRIDMETRO_ELEVATED, 1)` lays monorail track.
+  - The station and the passing place (`GRID_ITEM_SMALL_TRAM`, variation 1) bring their track ends, platforms, stairs and pillars. Their lanes are tram lanes; the platforms are the stops.
+  - The trains (`$type 6`) are tram-line vehicles, as Tokyo's `game.script` makes them.
+  - The station's lanes flag the same stretch both ways (`GRID_PATH_STOP | GRID_PATH_FIND_ALTERNATIVE`, then `GRID_PATH_ALTERNATIVE_STOP`) and the dead ends have no lanes: the trains turn round at the platform.
+- After the Combined Mod 1.3, rewritten as OpenCiM content (`content/tokyo`, used only when Tokyo is installed, see its `patch.txt`):
+  - The monorail (tracks, station, passing place, both trains) in every city, with a tab of its own in the build menu beside the trams. Monorail trains and trams are both tram lines, as with the mod.
+  - Trams in Tokyo: the default cities' tracks, stops and seven trams, from an extra envset in Tokyo's location.
+  - Tokyo's buildings and props in every catalogue, renamed `tokyo_*` so that they never replace a city's own (the railway station, whose parts would clash, is left out).
+  - Tokyo's night lights on the vehicles, its ambience, music and lorry stay in Tokyo (the mod had them everywhere); the news texts keep the trams' wording.
+  - A content folder with a `patch.txt` is left out when the add-on of its name is not installed.
+
+Checks:
+
+- New tests: the monorail, trams and renamed buildings are in the catalogues of Helsinki and Tokyo; on Tokyo 2004-2008, metro viaducts never take monorail pieces, two monorail stations joined by a monorail track carry a line whose train runs 8.5 km in ten minutes and carries its first passengers. They pass.
+- French sandboxes, without a script error: in Helsinki the build menu has six tabs, the monorail's with its three buttons, and trams and monorail trains are both type 1; in Tokyo the tram tab (four buttons) and the monorail tab stand side by side, Tokyo's music plays, and the track button sets the variation 1.
+- 3,427 scripts, 3,426 parsed (the same unused metro-mainline script fails).
+- Full suite: 134 of 137 passed (86,790 checks); the same three failures as before.
+
+Missing or still assumed:
+
+- Where a train stands at the platform is assumed; so is the turn at the station. (Speed: see the next entry.)
+- The mod's heliport on buildings is an editor change and is not taken.
+
+### 2026-12-18 - Monorail speed, draw distance, shadows, realistic city
+
+- Monorail speed, from the engine: the speed limit of a lane (`FUN_100ebb20` in `GSystem.dll`) depends only on its path flags: 8 cells/s on a large road, 10 on an express road, a train track or a metro track, 3 on a runway (6 without traffic), 6 on everything else, tram tracks included. The monorail's lanes are tram lanes, so its trains run at 6 cells/s times their `speed`: mono-01 (0.92) about 60 km/h, mono-02 (1.0) about 65 km/h. OpenCiM had given them the metro's 10; now 6 (docs/formats/grid.md, "Tokyo's monorail").
+- Draw distance of vehicles and pedestrians: a new setting in the game's Graphics menu (middle column, FR, EN, DE, ES) and OpenCiM's own window, `$agentDistance` in `settings.script`, 100 % (the original's) to 400 % in steps of 25. The renderer divides the smallest size an agent is drawn at by it, shadows included; in the overview the agents' share of that size is lower than before.
+- Shadows: the shadow map is redrawn as soon as the sun has turned by a tenth of a degree (it waited for about half a degree, so shadows jumped). At night the moon stands opposite the sun and moves with it, instead of a fixed light.
+- Realistic city, an option of the Remastered menu ("Game" section, from the next city loaded, FR, EN, DE, ES), OpenCiM's own rule (`src/game/RealisticCity.h`, docs/formats/grid.md, "How citizens behave"):
+  - Each building holds its floor area (mesh footprint times 85 %, times storeys of 3.3 m) divided by the room of a place: 45 m2 a home (35 a hotel bed), 45 m2 a blue collar job, 18 white collar, 15 business, 10 a school place, 30 others. One factor per building, never below 1, keeps the original's mix; visitor places and work trips follow.
+  - The saved population of the city is scaled by the same ratio.
+  - The size shrink of `carMultiplier` (`economy.script`: smaller for bigger cities) is divided out: the share of drivers is the city's `privateCars`.
+  - Walks of up to 800 m are shown (250 m otherwise), so many more people are on the pavements.
+  - To keep the larger city fast: route searches reuse their arrays, the car search is weighted (A* weight 2), long walks are searched with a weight of 1.5, a detour limit and a budget, a route kept while the road is full is not searched again, and a car search is skipped when walking always wins.
+  - `opencim-cli simulate MAP SEC realistic` prints homes, jobs, load time and the work per simulated second.
+
+Checks:
+
+- Helsinki: 10,286 homes become 32,881, 8,796 jobs 68,518; after the simulation settles, 6,023 drivers, 1,159 cars on the road and 2,409 people on foot (349 cars before). 21 ms of work per simulated second, loaded in 1.7 s. The normal city went from 5.3 to 3.0 ms per simulated second with the faster searches.
+- Tokyo 2004-2008: 42,000 homes become 143,941, 89,447 jobs 524,103; 6,326 cars on the road and 7,537 on foot (794 and 1,257 before). 192 ms per simulated second (568 before the faster searches), loaded in 13.2 s.
+- New tests: the floor area and places of a building; `$agentDistance` is read and written. They pass.
+- French menus without a script error: the Graphics menu shows the new slider beside the others without overlap; the Remastered menu shows and saves the realistic city. A Helsinki sandbox with it loads (32,881 homes in 1920, 39,689 in 1980) without a script error.
+- Full suite: 135 of 138 passed (87,760 checks); the same three failures as before (company accounts, the free camera box, dock placement). The monorail line test still passes at the engine's speed.
+
+Missing or still assumed:
+
+- The m2 per place, the storey height and the built share are OpenCiM's choice; the original has no such rule.
+- The 800 m walk, the route weights 2 and 1.5 and the search budget are OpenCiM's.
+- Where a monorail train stops at its platform is still assumed.
+- Realistic Tokyo needs about a fifth of a second of work per simulated second: playable at normal speed, slow at the highest.
+
+### 2026-12-18 - Buildings measured on their geometry, General settings, saving checked
+
+- Realistic city, corrected after looking at the buildings in the game: the first measure took the bounding box of the whole mesh. Seen in screenshots of Helsinki, that box is the lot: a detached house (`detached02`, a house of about 9 x 8 m with an attic) counted its garden, sandbox and kennel and became three storeys of 15 x 18 m (15 people instead of 6); the church counted its 66 m tower as 19 storeys (965 jobs); a warehouse hall of 12.5 m counted 3 floors and its container yard.
+  - Now the floor is measured on the geometry (`RealisticCity::floorArea`): the top of the mesh over each square metre, where it stands at least 2.5 m high, in storeys of 3.3 m there (an attic counts where it is high enough). Gardens, yards, forecourts and low props stay out.
+  - Halls have one floor however high they are: buildings without homes of the categories industry, harbour, railway, airport, farm, armybase, leisure, park and market.
+  - 85 % of the floor is usable (walls, stairs), then the same m2 per place as before.
+  - Results in Helsinki: the detached house keeps its 6 (122 m2 built, 2 storeys on average), `blockhouse03` (6 storeys, 286 m2 built) 9 to 36 people, `tenement02` 31 to 38, the church 25 to 35 jobs, the hospital 120 to 664, a hotel 40 to 112 beds.
+  - `opencim-cli buildings MAP` lists each building of a map: lot, mesh size, storeys, built and usable floor, original and realistic places by kind.
+- Settings menu redone: the Remastered menu becomes GENERAL (GÉNÉRAL, ALLGEMEIN), the first button of the settings, in three sections with the game's header font: Interface (language, free camera), World (day and night, length of a day, seasons, weather), Simulation, from the next city loaded (realistic capacities, boarding by every door, services traffic, realistic city). FR, EN, DE, ES. The saved settings keep their names.
+
+Checks:
+
+- Helsinki realistic: 10,286 homes become 17,643 (32,881 with the old measure), 8,796 jobs 18,914; after 180 s, 746 cars on the road and 1,725 people on foot; 10 ms of work per simulated second (21 before), ready in 1.0 s. Tokyo 2004-2008: 42,000 homes become 93,795, 89,447 jobs 252,494; about 100 ms per simulated second (192 before), ready in 8.4 s.
+- Screenshot of the GENERAL menu in French: the three sections stand apart, nothing overlaps, no script error. The settings list GÉNÉRAL, GRAPHISMES, AUDIO, COMMANDES, RETOUR.
+- Saving and loading in the French interface with the realistic city on: a Helsinki sandbox saved as `essai2` (833 KB archive), found in "Charger une partie" (with the real date of the save, as the original shows it), loaded with OK: same game date, same 29,385 objects, same 21,005 homes (the population is computed again from the homes and never compounds), no script error.
+- Tests: the floor of a mesh (garden at the ground, roof at 16.5 m, as a building and as a hall); the menu tests now open GENERAL. The free camera test, which failed since the box left the Controls menu, passes again.
+- Full suite: 136 of 138 passed (87,762 checks). Two failures remain, both there before: the saved company accounts and the dock placement test.
+
+Missing or still assumed:
+
+- The hall categories, the 2.5 m threshold and the storey height are OpenCiM's choice.
+- Japanese shows as "???" in the language list: the game's font has no such glyphs.
+- A save keeps the date, money, what was built, lines and vehicles, not the traffic, pedestrians and trips in progress: the city fills up again on loading (as noted when saving was added).
+
+### 2026-12-18 - Study: time of day, week, holidays, Eiffel Tower lights
+
+Asked: traffic that follows the hour, weekdays, weekends and holidays; the weekday shown in the date; the Eiffel Tower sparkling at night; whether days should be slower.
+
+Read from the game and the engine:
+
+- At normal speed `mainClock.speed = 10000`: a game day lasts 8.64 s, a month 4.4 min. Vehicles and people move in real time. A citizen sets out again every 300 to 600 s, that is every 35 to 70 game days.
+- The original has no time of day: its light never changes, and the only cycle in the citizens' rules is `addVisitPlaces(kind, count, open, period)`, read in `FUN_100d18f0` and `FUN_100ce5d0`. It counts in game days (units of 8.64 s): a theatre plays 10 days in 50, a stadium 10 in 60, the church 15 in 45, each at its own phase. Corrected in docs/formats/grid.md (it was noted as opening hours).
+- The weekday is known to the original: `$map_date_weekdays` in every language, shown in the tooltip of the date (`minimap.script`, weekday `(date + 5) % 7`).
+- OpenCiM's day and night cycle runs on its own clock (24 real minutes a day by default): meanwhile the calendar moves about 167 days.
+- The Eiffel Tower (`addons/paris/buildings/eiffel-tower`) has a colour, specular and normal map, no night map or light of its own; Paris has no night in the original.
+
+Conclusion: hours, weekdays and holidays only make sense if the calendar and the day and night cycle are one clock. Proposed as an option, waiting for the user's choice; nothing is built yet.
+
+### 2026-12-18 - Realistic time, opening days, Eiffel Tower lights
+
+Built as proposed in the study above, after the user's go.
+
+- **Realistic time** (Settings, General, Simulation; sandbox only, from the next game; off by default, the original's time otherwise). The date and the day and night cycle become one clock: a day lasts the "length of a day" of the World section (24 min by default). The game clock is slowed by `timeScale` (`86400 / length / 10000`, 0.006 at 24 min); the speed buttons still multiply it.
+  - Date at the bottom: weekday, day, month, year and hour ("Mar. 1 Janvier 1980", "08:42"), in French, English, German and Spanish; the tooltip adds the holiday ("Jour de l'An").
+  - Calendar (`src/game/Calendar.h`): weekday as the game counts it; public holidays of each region with the years they existed (Finland, Germany, Austria, Netherlands, England, France, Russia and the Soviet Union, Japan, the United States, a common set elsewhere; Easter computed); Saturday still a working day before the five-day week; Saturday and Christmas Eve shops closing at 14; Sunday shopping only in the United States, Japan, England from 1994 and Russia from 1992; school holidays; Christmas shopping in December, Black Friday, New Year's Eve.
+  - Citizens (`Citizens::planDay`, `onTime`, `stay`): the original's reasons and proportions are kept, then ordered over a day: work on working days (a share of each class works on days off), school for pupils, then errands, shops and going out. Work starts between 6 and 9 h by class with a personal spread; offices 8 to 15:30, shops 9 h to closing, going out 10 to 23 h (after 17:30 for workers). Nobody sets out between midnight and 5:30; each one sleeps until a personal hour between 5:30 and 9.
+  - Accounts keep the original's pace: `player.script` (money, loans, wear, monthly history) and `annualreport.script` are served with `onMonth`/`onYear` renamed `onAccountsMonth`/`onAccountsYear`, which the clock fires every 30.44 original days (4.4 min at normal speed). Without the option they fire with the calendar as before.
+  - The light of the day and night cycle and the share of lit windows follow the clock's hour and the kind of day.
+  - `opencim-cli rhythm MAP [YYYY-MM-DD] [MINUTES]` simulates a day and prints traffic hour by hour.
+- **Opening days** (both modes): `addVisitPlaces(kind, count, open, period)` read from the objects (`FUN_100e8500`); a building takes visitors only while `(date + x + z) % period < open` and a visit lasts to the end of that window (`FUN_100ce5d0`, `FUN_100d18f0`): a theatre plays 10 days in 50, a stadium 10 in 60, the church 15 in 45.
+- **Eiffel Tower at night** (with the day and night cycle, lit from 17 h to 1 h): floodlights from 1937, golden lighting of the iron from 1985, the summit beacon (four beams turning once a minute) from 1999, and from 2000 the sparkle during the first five minutes of each hour. Only the tower itself is lit, not the ground around it.
+
+Checks:
+
+- General menu in French: the "Temps réaliste" box sits under the realistic city, nothing overlaps.
+- Helsinki sandbox with realistic time: log "realistic time, a day lasts 24 min", clock scale 0.006, the bottom bar shows "Mar. 1 Janvier 1980" and the hour without overlap (1 January 1980 was a Tuesday), dark at 08:42 as a January morning in Helsinki is; holiday "Jour de l'An" in the tooltip; no script error. A scenario keeps the original clock (the option is read only for the sandbox).
+- Accounts in a realistic Helsinki sandbox: the monthly history of `player.script` goes from 0 to 1 entry within 290 s of play (one every 263 s expected) while the calendar stays on the same day (1 January, 13:26): money and wear keep the original's monthly pace.
+- `rhythm` on Helsinki, Tuesday 15 January 1980, 24 min a day, car departures per hour: 110 at 5-6 h, 466 at 7-8 h (morning peak), 150 to 200 through the day, 549 at 18-19 h and 716 at 19-20 h, 85 at 1-2 h, 42 at 3-4 h. People on foot: 2,134 departures at 7-8 h, 3,400 to 3,900 in the evening, under 200 at night.
+- Eiffel Tower on `paris03` at 23:00: golden iron, summit light and sparkle; the ground stays dark.
+- Tests: the calendar (weekdays, holidays and their years in several countries, Easter, Saturdays, Christmas shopping); a fix so that a grid without a game clock (as in the script tests) does not read one.
+- Full suite: 137 of 139 passed (90,270 checks). The two failures were there before: the saved company accounts and the dock placement test.
+
+Missing or still assumed:
+
+- Schedule hours, the shares working on days off or going out after work, the length of a stay and the window profile are OpenCiM's: the original has no time of day.
+- Vehicles and people still move in real time while one second is a game minute: a trip across town takes hours of game time, so the evening peak is stronger than the morning one and jams last into the night. Lowering the after-work shares did not change this.
+- The holiday tables and the five-day week years are taken from general knowledge, not from the game.
+- The Eiffel Tower years (1937, 1985, 1999, 2000) follow its history; the beacon has no visible beam cone.
+- The annual report's title shows the calendar year, which can repeat when an accounts year is shorter than a calendar year at slow days. The new-vehicle news of `game.script` still runs on calendar days.
+
+### 2026-12-18 - Smoother walk, frame measure
+
+Reported: people walk oddly, as if they froze, not smoothly; and whether they could be clicked before.
+
+- Measured first (`opencim-cli frames MAP SEC [realistic]`, new: the simulation's work at 60 frames a second, the share of walkers who did not move in a frame and of those waiting at the kerb). Helsinki realistic: 0.3 ms a frame, worst 6.8 ms, no frame over 16 ms; 0.4 % of the walkers still in a frame, 0.1 % at the kerb. Without the option 0.13 ms. The walkers move every frame: the simulation is not the cause.
+- Cause: the walk was baked as 12 still poses a step (about 11 a second for a 1.1 s cycle) while the body glides every frame, so the legs jumped from pose to pose. The engine poses its skeleton every frame. Now 30 poses a step (about 27 a second).
+- Cost, Helsinki at 1440 x 900 after 60 s: median 7.7 to 9.0 ms a frame at every height, as before (5.6 to 10.0 ms); at 150 m 269 draw calls instead of 237.
+- Clicking people and private cars: never done in OpenCiM (lines' vehicles, stops and buildings can be clicked). In the original, the query tool on a walker or a car opens the secondary view on the citizen (`secondaryview.script`, `citizentarget.script`): portrait, name, group, home, occupation, workplace, car, origin, destination, way of travel, pins on the map, camera following them, saving a customer profile. Not built yet.
+- Tests: the pedestrian and walk tests pass.
+
 ### Current project status
 
 | Version | Status |
@@ -808,7 +980,7 @@ Missing or still assumed:
 | 0.1 | Done on macOS, to be confirmed on Windows, Linux and Steam Deck |
 | 0.2 | Completed |
 | 0.3 | Completed on macOS |
-| 0.5 | Completed: finances, loans, breakdowns, depot, transfers, transport mode choice, trams, rails, metro, boats, helicopters |
+| 0.5 | Completed: finances, loans, breakdowns, depot, transfers, transport mode choice, trams, rails, metro, boats, helicopters, Tokyo's monorail, realistic city and realistic time options |
 | 0.6 | Completed: interpreter, menus, gameplay, graphics, vehicles and lines, construction and demolition tools, docks and heliports, underground view, saving, secondary view, minimap and its data modes, panels (roads move to the editor in 0.8) |
 | 0.8 | In progress: scenarios and campaign launch, completing a scenario leads to the next, cities grow with their timelines, every scenario task starts and checks without errors; remaining work includes objectives achieved through gameplay, complete original saves (passengers, citizens, vehicles in transit) and the map editor |
 | 1.0 | Not started |

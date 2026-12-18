@@ -23,6 +23,13 @@ public:
 
     /// A missing or unreadable texture is logged once and replaced by white().
     const Texture& get(const std::string& path);
+    /// Paint mask for opaque car materials. Uses the original alpha mask when
+    /// present, otherwise derives one from the diffuse and specular maps.
+    /// Returns zero if there is no reliable source for the mask.
+    GLuint vehiclePaint(const std::string& diffuse, const std::string& specular, bool infer = true);
+    /// Bright glass islands in a building's specular map, with a stable seed
+    /// shared by each connected pane. The result is cached, or zero on failure.
+    GLuint buildingWindows(const std::string& specular);
     const Texture& white() const { return white_; }
     /// A picture made in memory (RGBA bytes), uploaded again when `revision` changes.
     const Texture& pixels(const std::string& key, int width, int height, const std::uint32_t* rgba, unsigned revision);

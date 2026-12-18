@@ -16,6 +16,26 @@
 
 namespace ocim {
 
+/// OpenCiM's own sky and weather (the Remastered menu). The defaults are the
+/// original's picture: plain fog colour behind the city, nothing falling.
+struct Atmosphere {
+    bool sky = false;          ///< a sky with sun, clouds and stars rather than the fog colour
+    Vec3 zenith{0.30f, 0.47f, 0.80f};
+    float clouds = 0;          ///< cover, 0 to 1
+    float rain = 0, snow = 0;  ///< falling, 0 to 1
+    float mist = 0;
+    float wind = 1;            ///< 1: the breeze of the original's trees (trees.shader)
+    float wetness = 0, snowCover = 0;
+    float flash = 0;           ///< lightning
+    float spring = 0, autumn = 0, bare = 0, dry = 0; ///< the year on trees and grass
+    bool windows = false;      ///< at night, lights in the windows of buildings that have no light map
+    bool headlights = false;   ///< at night, lights of the vehicles on their way
+    float windowShare = 0.62f; ///< share of those windows lit
+    int landmarkLight = 0;     ///< the Eiffel Tower at night: 0 dark, 1 floodlit, 2 golden lighting
+    bool landmarkBeacon = false; ///< its turning beacon at the top
+    float sparkle = 0;         ///< its sparkling, 0 to 1
+};
+
 struct RenderOptions {
     bool terrain = true, water = true, objects = true, agents = true, wireframe = false;
     bool surfaceDetail = true; ///< normal and specular maps
@@ -26,11 +46,16 @@ struct RenderOptions {
     /// small items marked GRID_ITEM_HIDE_LOD. As the original engine does.
     bool lightModels = true;
     float fogStart = 300.0f, fogLength = 1500.0f; ///< values from the game's engine.script
+    float fogStrength = 1.0f;
+    bool weatherFog = false; ///< aerial views look through less of the ground-level haze
+    bool overview = false;   ///< retain the street network while reducing small details
     Lighting light;
     float detail = 1.0f; ///< larger values keep small objects visible further away
+    float agentDistance = 1.0f; ///< larger values keep vehicles and people visible further away
     /// GRID_VIEW_UNDERGROUND: only the GRID_ITEM_TUNNEL objects and what moves
     /// below the ground, in earth dug out around them.
     bool underground = false;
+    Atmosphere atmosphere;
 };
 
 struct RenderStats {
@@ -68,7 +93,7 @@ public:
     /// small map): items and 0xAARRGGBB, the alpha saying how much. The others lose theirs.
     void overlayItems(const std::vector<std::pair<std::uint32_t, std::uint32_t>>& items);
     /// Shows one .object file alone. Returns its radius in metres.
-    float setSingleObject(const std::string& meshPath);
+    float setSingleObject(const std::string& meshPath, bool emergencyPreview = false);
     void clear();
 
     /// Models placed freely, as a 3D scene of the interface has them (the
@@ -109,14 +134,28 @@ private:
     struct Instance {
         float x, y, z, yaw, scaleX, scaleZ, pitch, red, green, blue;
         float overlay[4] = {0, 0, 0, 0}; ///< colour laid over, and how much
+        float lights = 0; ///< moving road vehicle: front and rear bits
+    };
+    struct BeaconLens {
+        std::array<float, 4> uv;
+        Vec3 color;
+    };
+    struct BeaconSource {
+        Vec3 position, color;
+        bool valid = false;
     };
     struct Part {
         GLsizei count = 0;
         std::uint32_t first = 0;
         GLuint diffuse = 0, occlusion = 0;
         GLuint normal = 0, specular = 0, illumination = 0; ///< 0: none
+        std::string windowSpecular; ///< source for Remastered window masks
+        GLuint windows = 0;
         enum class Pass { Opaque, Decal, Blend, Additive } pass = Pass::Opaque;
         bool alphaTest = false, tinted = false, swapUv = false;
+        bool seasonalLeaves = false;
+        float snowRetention = 1;
+        std::vector<BeaconLens> beaconLenses;
         float opacity = 1;
         Vec3 color{1, 1, 1};
     };
@@ -124,6 +163,7 @@ private:
         GLuint vao = 0, vertices = 0, indices = 0;
         std::vector<SubMesh> subMeshes;
         Vec3 center;
+        Vec3 boundsMin, boundsMax;
         float radius = 0;
         std::size_t triangles = 0;
         bool hasUv2 = false;
@@ -138,11 +178,21 @@ private:
         std::vector<Instance> instances;
         std::size_t firstVisible = 0, visible = 0;
         bool agents = false;
+        bool roadVehicle = false;
+        bool emergencyVehicle = false;
+        bool rotatingBeacon = false;
+        std::array<BeaconSource, 2> beacons;
+        bool publicVehicle = false; ///< passenger cabin can be lit in Remastered
+        bool streetLamp = false;
+        bool eiffel = false; ///< the Eiffel Tower: lit as the real one at night
+        Vec3 lampAnchor; ///< bulb position in the model's own coordinates
+        float lampRadius = 0; ///< negative for more neutral electric light
         bool hiddenFar = false;      ///< see RenderOptions::lightModels
         bool light = false;          ///< lighter version: its instances are chosen by cull() each time
         std::size_t lightBatch = 0;  ///< where the lighter version is, 0: none (always after its model)
         bool tunnel = false;         ///< GRID_ITEM_TUNNEL: what the underground view shows
         float reach = 0;             ///< half the footprint's diagonal, in metres
+        enum class Kind : std::uint8_t { Other, Building, Tree, Way, Vehicle, Person } kind = Kind::Other;
     };
     /// What cull() keeps.
     struct View {
@@ -151,6 +201,7 @@ private:
         /// Smallest radius, as a share of the distance to `eye`, or in metres without one.
         float minimumSize = 0;
         float minimumAgent = 0;
+        float minimumStructural = -1; ///< building and road silhouettes in overview views
         bool objects = true, agents = true;
         float lightDistance = 1e9f; ///< lighter models from there on; 0 for all
         bool underground = false;
@@ -177,11 +228,22 @@ private:
     void resizeTarget(int width, int height, int samples);
     void deleteTarget();
     void drawObjects(bool translucent, const RenderOptions& options, RenderStats& stats);
+    void updateStreetLights();
+    void configureStreetLamp(Batch& batch, const ObjectDef* def);
+    static std::vector<BeaconLens> beaconAtlas(const std::string& meshPath, const std::string& diffuse);
+    void configureEmergencyVehicle(Batch& batch, const std::string& meshPath);
+    void updateEmergencyLights(const Camera& camera, float seconds, const RenderOptions& options);
     void setCommon(const Shader& shader, const Mat4& viewProjection, const Camera& camera, const RenderOptions& options, bool shadows) const;
+    void drawSky(const Camera& camera, float aspect, float seconds, const RenderOptions& options);
+    void drawPrecipitation(const Camera& camera, const Mat4& viewProjection, float seconds, const RenderOptions& options, RenderStats& stats);
+    static Batch::Kind kindOf(const ObjectDef* def);
 
     const Vfs& vfs_;
     TextureCache& textures_;
-    Shader objectShader_, terrainShader_, waterShader_, shadowShader_, earthShader_;
+    Shader objectShader_, terrainShader_, waterShader_, shadowShader_, earthShader_, skyShader_, fallShader_;
+    GLuint emptyVao_ = 0;
+    GLuint fallVao_ = 0, fallBuffer_ = 0;   ///< what falls: a quad, and a random place for each drop
+    float shadowBare_ = 0; ///< bare trees of the shadows kept
 
     // The shadows of the map are drawn once into mapShadows_ and kept while the
     // camera stays inside. Those of what moves go over a copy of them.
@@ -210,6 +272,12 @@ private:
     std::array<TerrainLod, 3> terrainLods_;
     std::vector<Chunk> chunks_;
     GLuint heightTexture_ = 0, attributeTexture_ = 0; ///< owned
+    GLuint streetLightTexture_ = 0; ///< two nearest lamp positions per terrain cell
+    bool streetLightsDirty_ = true;
+    float streetLightCell_ = 6;
+    std::vector<std::array<float, 5>> streetAgentPositions_;
+    struct EmergencyLight { Vec3 position, color; float radius; };
+    std::vector<EmergencyLight> emergencyLights_;
     std::array<GLuint, kGroundTextureCount> groundTextures_{};   ///< owned by the texture cache
     GLuint waterTexture_ = 0, earthTexture_ = 0;                 ///< idem
     std::vector<std::int16_t> heights_;

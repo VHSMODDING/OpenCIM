@@ -160,8 +160,12 @@ Measured on those records, or read in the engine where a function is quoted. Ope
 - **Cycle**: the timer is set to 300 to 600 s at departure and runs during the trip.
 - **A stop with nowhere to go** (`FUN_100d18f0`, `FUN_100cc6c0`): when the place of a stop is missing or is where the
   citizen already is, the stop is done without starting a new cycle; the next one is tried a second later.
-- **Opening hours** (`FUN_100d18f0`): for visits of types 3 to 5 to a building with hours (`+0x3c0`), the timer follows
-  those hours, 10 s at least. OpenCiM does not do this yet.
+- **Opening times** (`FUN_100d18f0`, `FUN_100ce5d0`, set by `addVisitPlaces(kind, count, open, period)`, `+0x3c0` =
+  `open << 16 | period`): a building with them takes visitors only while `(counter + its cell x + z) % period < open`,
+  and a visitor's timer runs to the end of that window (`remaining * 8.64` s, 10 s at least). The wait is counted in
+  units of 8.64 s, a game day at normal speed, so these are days of events rather than hours: a theatre plays 10 days
+  in 50, a stadium 10 in 60, the church 15 in 45, each building at its own phase. The original has no time of day
+  otherwise. OpenCiM does the same (`Citizens::opened`), counting with the game date in both clocks.
 - **Plans** (`FUN_100cbd50`, `FUN_100cbdf0`): three draws among work, shopping, leisure and government, with the chances of
   `setReasonProbability`. A reason drawn twice counts once. Without a job, work is never drawn.
 - **Choice of a place** (`FUN_100ce5d0`): up to 32 random places, each taken with the chance `131072 / (131072 + d * d)`,
@@ -198,6 +202,40 @@ Measured on those records, or read in the engine where a function is quoted. Ope
   share of drivers it had. OpenCiM follows this rule. The time of a car route is OpenCiM's: lengths over the speed limits
   times the model's `speed`.
 - **Trips for work** start at the workplace and lead back to it.
+- **Realistic city** (OpenCiM's own option, Settings, General, Simulation section, from the next city loaded;
+  `src/game/RealisticCity.h`). Each building holds the usable floor of its mesh, measured metre by metre: the top of
+  the geometry over each square metre where it stands at least 2.5 m high (gardens, yards and forecourts stay out), in
+  storeys of 3.3 m (an attic counts where it is high enough); halls (industry, harbours, stations, farms, churches,
+  markets...) have one floor; 85 % of it is usable. That floor is divided by the room of a place: 45 m2 a home (35 a hotel bed),
+  45 m2 a blue collar job, 18 white collar, 15 business, 10 a school place, 30 others. One factor per building, never
+  below 1, keeps the original's mix; visitor places and work trips follow. The city's saved population is scaled by the
+  same ratio. The size shrink of `carMultiplier` (`economy.script`, smaller for a big city) is divided out, so the share
+  of private cars stays that of the city's `privateCars`. Walks of up to 800 m are shown instead of 250 m, and the car
+  route search is greedier (A* weight 2) to keep the larger city fast. Helsinki: 10,286 homes become 17,643, 8,796 jobs
+  18,914; Tokyo 2004-2008: 42,000 homes become 93,795. `opencim-cli buildings MAP` lists the measure of every
+  building.
+- **Realistic time** (OpenCiM's own option, Settings, General, Simulation section, sandbox only, from the next game;
+  `src/game/Calendar.h`, `Citizens::planDay`, `Citizens::onTime`, `Citizens::stay`). The calendar and the day and night
+  cycle become one clock: a day lasts the "length of a day" of the World section (24 min by default), so the game clock
+  runs at `86400 / length / 10000` of its speed (0.006 at 24 min). The date at the bottom shows the weekday and the hour
+  ("Mar. 1 Janvier 1980", "08:42"), its tooltip the holiday.
+  - *Calendar*: weekday `(date + 5) % 7` as `minimap.script`; public holidays of each region with the years they
+    existed (Finland, Germany, Austria, Netherlands, England, France, Russia and the Soviet Union, Japan, the United
+    States, a common set elsewhere; Easter computed); Saturday a working day before the five-day week (United States
+    1940, Finland 1966, Russia 1967, Japan 1989, 1960 elsewhere), shops closing at 14 on Saturdays before 1990 and on
+    Christmas Eve, Sundays closed except in the United States, Japan, England from 1994 and Russia from 1992; school
+    holidays; Christmas shopping from 1 to 23 December (20 to 30 in Russia and Japan), Black Friday, New Year's Eve.
+  - *A day*: the plan keeps the original's reasons and proportions (`makePlan`), then work only on working days (on a
+    day off a share of each class still works: 25 %, 8 %, 12 %), pupils follow school, then errands, shops and going
+    out; after work only half go to the shops and a third go out. Work starts between 6 and 9 h by class with a
+    personal spread, people leave an hour before and give up three hours late; shifts last 6.5 to 9.5 h. Shops from 9 h
+    to their closing, offices from 8 to 15:30 on working days, going out from 10 to 23 h (workers after 17:30).
+    Nobody sets out between midnight and 5:30; people sleep from the evening to a personal hour between 5:30 and 9.
+  - *Accounts*: `player.script` and `annualreport.script` run on `onAccountsMonth` and `onAccountsYear`, fired every
+    30.44 days of the original's time (4.4 min at normal speed), so money, loans and wear keep the original's pace
+    while the calendar slows down. Without the option they fire with the calendar's months and years.
+  - *Light*: the day and night cycle follows the clock's hour; lit windows follow a share by hour and day.
+  `opencim-cli rhythm MAP [YYYY-MM-DD] [MINUTES]` prints a simulated day hour by hour.
 - About 10 % of the people near a road are on the roadway, mostly at junctions. Others cross open ground.
 
 ## Stops and lines
@@ -388,6 +426,29 @@ parts on scenarios 4 to 7 and 12 and Munich 4.
   that stays.
 - Not done yet: joining a new track to a parallel one beside it, and some special cases of the overlap test
   (`FUN_100ea530`).
+
+### Tokyo's monorail
+
+From the Tokyo add-on's scripts (`addons/tokyo/tracks`, `scripts/game.script`):
+
+- Its tracks `mono_*` are elevated metro pieces (`GRID_ITEM_ELEVATED_METRO`) of **variation 1** (`this.variation`); the
+  build button calls `selectTool(GRIDMODE_LAY_TRACK, GRIDMETRO_ELEVATED, 1)`, and `toolbar.script` keeps that variation in
+  `$player.toolType`. The engine picks models by type and variation, so the metro's viaducts and the monorail never take
+  each other's pieces, and their tracks never join. They are laid as elevated tracks otherwise.
+- Its station `station_mono` (500.00, from its two platforms at 250.00) and passing place `mono_passing` (150.00) are
+  `GRID_ITEM_SMALL_TRAM` of variation 1, 16 by 2 cells. Their `onPlace` brings two track ends written
+  `GRID_ITEM_ELEVATED_METRO | (1 << 16)`: the variation in the bits from 16. The platforms `platform_monoa` and `_b`
+  (`GRID_ITEM_STOP`) are the stops.
+- Every lane is a tram lane (`GRID_PATH_TRAM_TRACK`), and the trains (`$type 6`) become trams (`$type 1`) in
+  `game.script`: the monorail is a tram service on its own tracks.
+- The station splits the track in two for 36 m. On each side a lane flagged `GRID_PATH_STOP | GRID_PATH_FIND_ALTERNATIVE`
+  goes one way over the platform, and one flagged `GRID_PATH_ALTERNATIVE_STOP` comes back over the same stretch. The
+  dead ends have no lanes at all: *assumed*, the trains turn round at the station, from one of these lanes to the other.
+- **Speed** (`FUN_100ebb20`): the engine limits a lane by its kind of path (`flags & 0x1000ff00`): 8 cells/s on large
+  roads (`GRID_PATH_ROAD_LARGE`), 10 on express roads, train and metro track, 3 or 6 on runways, 6 on everything else,
+  tram track included. Monorail lanes are tram track: 6 cells/s times the train's `speed`, 60 km/h for `mono-01` (0.92)
+  and 65 km/h for `mono-02` (1.0).
+- *Assumed*: a train stands with its front 14 m past the platform's flag (half a four-car train).
 
 ## Boats
 

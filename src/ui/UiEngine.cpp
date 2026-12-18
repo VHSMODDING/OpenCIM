@@ -10,6 +10,8 @@
 #include "ui/Clock.h"
 #include "ui/Constants.h"
 #include "ui/FreeCamera.h"
+#include "ui/MainMenu.h"
+#include "ui/Remastered.h"
 #include "ui/GraphicsMenu.h"
 #include "ui/Grid.h"
 #include "ui/Scene.h"
@@ -176,10 +178,30 @@ std::optional<std::string> UiEngine::readFile(const std::string& pathIn) const {
         if (it == memory_.end()) return std::nullopt;
         return it->second;
     }
+    if (toLower(path) == "metro/ui/menus/general.script") return generalMenu();
     if (!vfs_.exists(path)) return std::nullopt;
+    if (toLower(path).ends_with("metro/ui/menus/mainmenu.script")) return extendMainMenuScript(vfs_.readText(path));
     if (toLower(path).ends_with("ui/menus/graphics.script")) return extendGraphicsMenu(vfs_.readText(path));
-    if (toLower(path).ends_with("ui/menus/controls.script")) return extendControlsMenu(vfs_.readText(path));
+    if (toLower(path).ends_with("metro/scripts/main.script")) return extendMainMenuActions(extendMainScript(vfs_.readText(path)));
     if (toLower(path).ends_with("metro/scripts/ui.script")) return extendGameUi(vfs_.readText(path));
+    if (const std::string lower = toLower(path); lower.ends_with("metro/scripts/player.script") || lower.ends_with("metro/ui/annualreport/annualreport.script") ||
+                                                 lower.ends_with("metro/ui/minimap/minimap.script"))
+        return extendTimeScripts(lower, vfs_.readText(path));
+    if (toLower(path) == "metro/ui/petitionbar/petitionbar.script") {
+        std::string script = vfs_.readText(path);
+        constexpr std::string_view ticker = "with ($ticker = new_control($bg)) {";
+        if (const auto at = script.find(ticker); at != std::string::npos)
+            script.insert(at + ticker.size(), "\n  .$clipChildren = true;");
+        return script;
+    }
+    if (toLower(path) == "metro/objects/foliage/street-tree.script") {
+        std::string script = vfs_.readText(path);
+        // The street tree's script uses a different key from the shipped translations.
+        constexpr std::string_view missing = "MAIN.$strings.$foliage_streetTree";
+        if (const auto at = script.find(missing); at != std::string::npos)
+            script.replace(at, missing.size(), "MAIN.$strings.$foliage_tree7");
+        return script;
+    }
     return vfs_.readText(path);
 }
 
@@ -327,6 +349,9 @@ void UiEngine::install() {
     Interpreter& in = in_;
     in.reader = [this](const std::string& path) { return readFile(path); };
     in.writer = [this](const std::string& path, const std::string& text, bool append) { return writeFile(path, text, append); };
+    in.machineExtender = [](const std::string& path, script::MachineDef& def) {
+        if (toLower(path).ends_with("metro/scripts/main.states")) extendMainStates(def);
+    };
 
     main_ = std::make_shared<Main>(*this);
     in.constant("MAIN", object(main_));
@@ -510,6 +535,13 @@ void UiEngine::install() {
         const auto slash = f.rfind('/');
         return Value(slash == std::string::npos ? f : f.substr(slash + 1));
     });
+    in.define("extractFileDir", [](Interpreter&, const Args& a) {
+        // The folder, without the last separator: mods climb from their script with it.
+        std::string f = arg(a, 0).toString();
+        std::replace(f.begin(), f.end(), '\\', '/');
+        const auto slash = f.rfind('/');
+        return Value(slash == std::string::npos ? std::string() : f.substr(0, slash));
+    });
     in.define("extractFileExt", [](Interpreter&, const Args& a) {
         const std::string f = arg(a, 0).toString();
         return Value(f.substr(stripExtension(f).size()));
@@ -558,6 +590,12 @@ void UiEngine::install() {
     in.define("openURL", [this](Interpreter&, const Args& a) {
         url_ = arg(a, 0).toString();
         return Value();
+    });
+    in.define("new_kofi_icon", [](Interpreter&, const Args&) {
+        return object(supportIcon());
+    });
+    in.define("new_open_logo", [](Interpreter&, const Args&) {
+        return object(openLogo());
     });
     in.define("loadStateMachine", [](Interpreter& in, const Args& a) {
         const auto m = script::loadStateMachine(in, arg(a, 0).toString(), arg(a, 1).object());

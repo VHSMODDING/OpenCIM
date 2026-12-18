@@ -33,6 +33,11 @@ as the application. Each layer only uses the ones below it.
 
 1. `SteamLocator` finds the folder that holds `metro.gs`, or the user gives it.
 2. `Vfs` mounts every archive. Paths ignore case, and the last mount wins.
+   Then OpenCiM's own content, `content/` (or `OPENCIM_CONTENT`), laid out as the game's `addons` folder and mounted
+   last on every game: Line Statistics Plus (with a French translation), the Mainline-station, metro-mainline and
+   terminalcovers stations, the Rychu skyscrapers, the Buildings pack and Besuchermagnet. The game's own scripts load
+   them as add-ons. `content/tokyo` (with a `patch.txt`, so only when Tokyo is installed) changes the Tokyo add-on: the
+   monorail and Tokyo's buildings in every city, a monorail tab beside the trams, trams in Tokyo.
 3. `GridMap` reads the map: ground, and a list of named objects.
 4. `ObjectCatalog` reads the environment scripts that turn those names into mesh files. It only scans for calls with
    literal arguments. There is no script interpreter yet.

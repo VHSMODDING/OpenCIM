@@ -1,0 +1,61 @@
+//SPANNER MONKEYS METRO STATIONS
+echo "Loading " +this.scriptFilename;
+this.width = 1;
+this.height = 4;
+this.length = 1;
+this.flags =   GRID_ITEM_ENABLE_BASE;
+this.diagonals = 0x0000;
+this.vertexGeneration = true;
+this.type = 0;
+
+this.offsetx = 0;
+this.offsetz = 0;
+
+this.displayName = "terminalroofa";
+//this.setTextureVariation(1, loadMaterial(MAIN.$window.video, "addons/metro-mainline/terminalcovers/railway_terminal_variation1.material"));
+//this.setTextureVariation(2, loadMaterial(MAIN.$window.video, "addons/metro-mainline/terminalcovers/E/railway_terminal_variation2.material"));
+
+this.addWorkPlaces(GRID_CITIZEN_BLUE_COLLAR, 20);
+this.addWorkPlaces(GRID_CITIZEN_WHITE_COLLAR, 20);
+this.addWorkPlaces(GRID_CITIZEN_BUSINESS, 10);
+this.addWorkPlaces(GRID_CITIZEN_STUDENT, 20);
+this.addVisitPlaces(GRID_VISIT_SHOPPING, 40);
+this.addVisitPlaces(GRID_VISIT_LEISURE, 200);
+
+$occupations = [];
+$occupations[GRID_CITIZEN_BLUE_COLLAR] = MAIN.$strings.$occupation_railway_bluecollar;
+$occupations[GRID_CITIZEN_WHITE_COLLAR] = MAIN.$strings.$occupation_railway_whitecollar;
+$occupations[GRID_CITIZEN_BUSINESS] = MAIN.$strings.$occupation_railway_business;
+$occupations[GRID_CITIZEN_STUDENT] = MAIN.$strings.$occupation_railway_student;
+
+$objectinfoPattern = MAIN.$strings.$objectinfo_lastMonth_pattern;
+$objectinfoText = MAIN.$strings.$objectinfo_railwayTerminal;
+$objectinfoRange = [100, 200];
+
+
+event this.onConstructInstance::($instance) {
+  if (MAIN.$petitionbar : false) {
+    MAIN.$petitionbar.addTickerText(1, escapePattern(expandPattern(MAIN.$strings.$newsticker_railwayStation_text, MAIN.$scenario.getCityName())), $instance.position);
+  }
+
+
+event this.onCreateInstance::($instance) {
+  if (MAIN.$petitionbar : false) {
+    MAIN.$petitionbar.addTickerText(1, escapePattern(expandPattern(MAIN.$strings.$newsticker_railwayStation2_text, MAIN.$scenario.getCityName())), $instance.position);
+  }
+ 
+
+$price = 2500;
+
+with ($querySound = new_sound(MAIN.$desktop)) {
+  .load("/metro/sounds/3. Railway structures 4.wav");
+  .volume = 1.0;
+  .relative = true;
+}
+
+event this.onDestroy::() {
+  delete $querySound;
+}
+}
+}
+echo "Done loading " + this.scriptFilename;

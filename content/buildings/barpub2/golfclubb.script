@@ -1,0 +1,52 @@
+this.width = 16;
+this.height = 4;
+this.length = 16;
+this.flags = GRID_ITEM_COVER | GRID_ITEM_LOCK_GROUND | GRID_ITEM_ENABLE_BASE;
+this.diagonals = 0x9797;
+this.vertexGeneration = true;
+this.type = GRID_ITEM_BUILDING;
+
+this.displayName = MAIN.$strings.$building_barpub2;
+
+this.addWorkPlaces(GRID_CITIZEN_BLUE_COLLAR, 12);
+this.addWorkPlaces(GRID_CITIZEN_WHITE_COLLAR, 5);
+this.addWorkPlaces(GRID_CITIZEN_STUDENT, 10);
+this.addWorkPlaces(GRID_CITIZEN_BUSINESS, 2);
+this.addVisitPlaces(GRID_VISIT_LEISURE, 100);
+this.addVisitPlaces(GRID_VISIT_DELIVERY, 3);
+this.addVisitPlaces(GRID_VISIT_EMERGENCY, 2);
+this.preventVisitors( GRID_CITIZEN_STUDENT, GRID_CITIZEN_TOURIST, GRID_CITIZEN_UNEMPLOYED);
+
+$occupations = [];
+$occupations[GRID_CITIZEN_BLUE_COLLAR] = MAIN.$strings.$occupation_shop_bluecollar;
+$occupations[GRID_CITIZEN_WHITE_COLLAR] = MAIN.$strings.$occupation_shop_whitecollar;
+$occupations[GRID_CITIZEN_BUSINESS] = MAIN.$strings.$occupation_shop_business;
+$occupations[GRID_CITIZEN_STUDENT] = MAIN.$strings.$occupation_shop_student;
+
+$objectinfoPattern = MAIN.$strings.$objectinfo_lastMonth_pattern;
+$objectinfoText = MAIN.$strings.$objectinfo_barpub;
+$objectinfoRange = [10, 20];
+
+event this.onCreateInstance::($instance) {
+  if (MAIN.$petitionbar : false) {
+    MAIN.$petitionbar.addTickerText(1, escapePattern(expandPattern(MAIN.$strings.$newsticker_golfclub_text, MAIN.$scenario.getCityName())), $instance.position);
+  }
+}
+
+event this.onLoaded::() {
+  if ($mat = this.getMaterial("golfclub")) {
+    $mat.setShader("metro/shaders/effects/wave.shader");
+    //$mat.shaderParams = quat(0.0, -0.3, 0.0, 0.0);
+  }
+}
+
+with ($querySound = new_sound(MAIN.$desktop)) {
+  .load("/metro/sounds/3. Shopping1 (restaurant).wav");
+  .volume = 1.0;
+  .relative = true;
+}
+
+event this.onDestroy::() {
+  delete $querySound;
+}
+

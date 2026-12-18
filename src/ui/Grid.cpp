@@ -3,6 +3,9 @@
 
 #include "core/Log.h"
 #include "formats/Bmp.h"
+#include "game/VehicleCapacity.h"
+#include "game/RealisticCity.h"
+#include "game/Weather.h"
 #include "core/Text.h"
 #include "render/Camera.h"
 #include "sim/MapPicture.h"
@@ -44,6 +47,11 @@ Value Grid::get(Interpreter& in, const std::string& name) {
     if (name == "lines") return object(lines_);
     if (name == "timeSpeed") return Value(timeSpeed_);
     if (name == "disableEvents") return Value(disableEvents_);
+    if (name == "realisticTime") return Value(realisticTime_);
+    if (name == "holiday") {
+        if (!realisticTime_ || day_.holiday.empty()) return Value(std::string());
+        return Value(holidayName(day_.holiday, in.evaluate("return MAIN.$language;", "opencim#language", nullptr).toString()));
+    }
     return Stub::get(in, name);
 }
 
@@ -287,6 +295,11 @@ Value GridType::get(Interpreter& in, const std::string& name) {
         for (const char* real : {"frontOffset", "rearOffset", "frontAnchor", "rearAnchor", "acceleration", "braking", "turning", "speed"})
             if (name == real) return Value(0.0);
         if (name == "displayName") return Value(std::string());
+        // The script it runs, next to its mesh: mods print it while loading.
+        if (name == "scriptFilename") {
+            const std::string mesh = model.starts_with("/") ? model.substr(1) : model;
+            return Value(mesh.empty() ? std::string() : stripExtension(mesh) + ".script");
+        }
     }
     return Stub::get(in, name);
 }
@@ -417,8 +430,37 @@ bool Grid::load(Interpreter& in, const std::string& path, std::optional<std::uin
     overlay_.clear();
     try {
         city_ = std::make_unique<City>(day ? City::load(engine.vfs(), file, *day) : City::load(engine.vfs(), file));
+        if (day) modelMask_ = vehicleEraMask(city_->location.year);
+        // The Remastered options of the game, as the menu saved them.
+        RemasteredSettings remastered;
+        remastered.read(engine.readFile("userdata/settings.script").value_or(""));
+        if (remastered.realisticCapacity)
+            log::info("grid: realistic capacities for " + std::to_string(RealisticCapacity::apply(city_->catalog, engine.vfs())) + " vehicle units");
+        float populationScale = 1;
+        if (remastered.realisticCity) {
+            const RealisticCity::Result r = RealisticCity::apply(*city_, engine.vfs());
+            populationScale = r.populationScale();
+            log::info("grid: realistic city, " + std::to_string(static_cast<long>(r.homesAfter)) + " homes and " + std::to_string(static_cast<long>(r.jobsAfter)) + " jobs");
+        }
         in.fire(shared_from_this(), "onLoadProgress", Value(), {Value(0.5)});
-        sim_ = std::make_unique<Simulation>(engine.vfs(), *city_, Simulation::Options{1, modelMask_, false}); // presimulate.script fills the streets
+        Simulation::Options options{1, modelMask_, false}; // presimulate.script fills the streets
+        options.allDoors = remastered.allDoors;
+        options.realisticCity = remastered.realisticCity;
+        options.populationScale = populationScale;
+        // Realistic time: sandbox games only, scenarios keep their deadlines.
+        const auto evaluate = [&](const char* code) {
+            try {
+                return in.evaluate(code, "opencim#time", nullptr).toString();
+            } catch (const std::exception&) {
+                return std::string();
+            }
+        };
+        realisticTime_ = remastered.realisticTime && evaluate("return MAIN.$campaign.$campaign.$current : \"\";") == "sandbox";
+        dayLength_ = realisticTime_ ? static_cast<float>(remastered.dayMinutes) * 60 : 8.64f;
+        dayOf_ = -1;
+        if (realisticTime_) log::info("grid: realistic time, a day lasts " + std::to_string(remastered.dayMinutes) + " min");
+        options.servicesTraffic = remastered.servicesTraffic;
+        sim_ = std::make_unique<Simulation>(engine.vfs(), *city_, options);
     } catch (const std::exception& e) {
         log::error("grid: " + path + ": " + e.what());
         sim_.reset();
@@ -478,9 +520,12 @@ std::optional<Grid::View> Grid::cameraView(const Stub& camera) const {
     if (const auto off = std::dynamic_pointer_cast<Vector>(prop("offset").object())) v.distance = length(off->v);
     // The scripts always turn it as quat(tilt, X) * quat(direction, Y):
     // for that product x/w = tan(tilt/2) and y/w = tan(direction/2).
+    // The engine turns the world by it, so the view turns the other way:
+    // ui.script scrolls and reads the ground below the camera at
+    // (-sin, +cos) of its angle, which only holds for the opposite sign.
     if (const auto q = std::dynamic_pointer_cast<Quat>(prop("orientation").object())) {
         v.tilt = 2.0f * std::atan2(q->x, q->w);
-        v.direction = 2.0f * std::atan2(q->y, q->w);
+        v.direction = -2.0f * std::atan2(q->y, q->w);
         if (v.tilt > kPi) v.tilt -= 2 * kPi;
         if (v.tilt < -kPi) v.tilt += 2 * kPi;
         if (v.tilt < 0) { // the other sign of the same rotation
@@ -493,8 +538,33 @@ std::optional<Grid::View> Grid::cameraView(const Stub& camera) const {
     return v;
 }
 
+void Grid::readClock(Interpreter& in) {
+    const Value clockValue = citizens_->get(in, "clock");
+    const auto clock = clockValue.object();
+    if (!clock) return;
+    const Value date = clock->get(in, "date"), time = clock->get(in, "time");
+    if (!date.isNumber() || !time.isNumber()) return; // not a clock (yet)
+    clockDate_ = static_cast<long>(date.toInt());
+    clockHour_ = static_cast<float>(time.toFloat() / 3600000.0);
+    Citizens& citizens = sim_->citizens();
+    citizens.setDate(clockDate_, dayLength_);
+    if (!realisticTime_) return;
+    // The date runs with the day and night cycle: speed 10000 of the scripts
+    // stands for one day in dayLength_ seconds.
+    const double scale = 86400.0 / dayLength_ / 10000.0;
+    if (clock->get(in, "timeScale").toFloat() != scale) clock->set(in, "timeScale", Value(scale));
+    if (clockDate_ != dayOf_) {
+        dayOf_ = clockDate_;
+        day_ = dayInfo(clockDate_, city_->location.region);
+    }
+    citizens.setClock(clockHour_, day_);
+    sim_->setHour(clockHour_);
+}
+
 void Grid::advance(double seconds) {
-    if (!sim_ || seconds * timeSpeed_ <= 0) return;
+    if (!sim_) return;
+    readClock(engine.interpreter());
+    if (seconds * timeSpeed_ <= 0) return;
     ran_ = true;
     sim_->update(static_cast<float>(seconds * timeSpeed_));
     report(seconds * timeSpeed_);
@@ -942,7 +1012,7 @@ void GridCitizens::apply() {
     if (!s) return;
     if (const auto it = props.find("joblessRate"); it != props.end()) s->citizens().setJoblessRate(static_cast<int>(it->second.toInt()));
     if (const auto it = props.find("carMultiplier"); it != props.end()) {
-        const auto drivers = static_cast<std::size_t>(std::max(0.0, it->second.toFloat()) * static_cast<double>(s->citizens().owners()));
+        const auto drivers = static_cast<std::size_t>(s->driverShare(static_cast<float>(std::max(0.0, it->second.toFloat()))) * static_cast<double>(s->citizens().owners()));
         if (drivers != s->citizens().drivers()) s->setDrivers(drivers);
     }
     CitizenRules& rules = s->citizens().rules();

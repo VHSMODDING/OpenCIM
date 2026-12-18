@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Checks against a real, legally installed copy of the game. Nothing is copied
 // from it. Set OPENCIM_GAME_DIR when Steam is not in its usual place.
+#include "core/Paths.h"
 #include "core/Text.h"
 #include "formats/ObjectMesh.h"
 #include "game/City.h"
 #include "game/IntegrityCheck.h"
 #include "game/MapList.h"
+#include "game/VehicleCapacity.h"
 #include "script/Interpreter.h"
 #include "script/Parser.h"
 #include "script/StateMachine.h"
@@ -909,6 +911,41 @@ TEST_CASE("a new line can be built in a city") {
     CHECK(transit.stats().aboard + transit.stats().waiting == 0);
 }
 
+TEST_CASE("realistic capacities follow the size of the vehicles, and every door can be used") {
+    const Vfs* vfs = game();
+    if (!vfs) return;
+    City city = City::load(*vfs, "metro/maps/berlin.grid");
+    const auto places = [&](const char* name) {
+        const ObjectDef* def = city.catalog.find(name);
+        REQUIRE(def);
+        int n = def->capacity;
+        for (const std::string& t : def->trailers) n += city.catalog.find(t)->capacity;
+        return n;
+    };
+    CHECK(places("bus07") == 20);
+    CHECK(places("tram-06") == 34);
+    const int helicopter = places("helicopter-01");
+    CHECK(RealisticCapacity::apply(city.catalog, *vfs) > 50);
+    CHECK(places("bus07") == 63);       // the Routemaster double-decker: 64 seated in reality
+    CHECK(places("bus15") == 83);       // a 12 m bus
+    CHECK(places("tram-06") == 205);    // the five-part Citadis
+    CHECK(places("metro-01") == 388);   // four cars of the Berlin A-I
+    CHECK(places("helicopter-01") == helicopter); // seats, already real ones
+    for (const PlayerVehicle& v : city.catalog.playerVehicles())
+        if (const ObjectDef* def = city.catalog.find(v.name)) CHECK_MESSAGE(def->capacity > 0, v.name);
+
+    Simulation::Options options{1, 0, false};
+    options.allDoors = true;
+    Simulation open(*vfs, city, options);
+    Simulation original(*vfs, city, Simulation::Options{1, 0, false});
+    for (std::size_t t = 0; t < open.transit().types().size(); ++t) {
+        CHECK(original.transit().types()[t].doors == 1);
+        CHECK(open.transit().types()[t].doors >= 1);
+        if (open.transit().types()[t].name == "metro-01") CHECK(open.transit().types()[t].doors == 16);
+        CHECK(open.transit().types()[t].capacity == original.transit().types()[t].capacity);
+    }
+}
+
 TEST_CASE("cars of each era drive in the city") {
     const Vfs* vfs = game();
     if (!vfs) return;
@@ -935,6 +972,145 @@ TEST_CASE("cars of each era drive in the city") {
     for (const std::string& n : seen[3]) CHECK_MESSAGE(!n.starts_with("era1"), n);
     for (unsigned a = 0; a < 4; ++a)
         for (unsigned b = a + 1; b < 4; ++b) CHECK(seen[a] != seen[b]);
+}
+
+TEST_CASE("Berlin timeline starts traffic in the selected sandbox year") {
+    const Vfs* vfs = game();
+    if (!vfs) return;
+    const City city = City::load(*vfs, "metro/maps/berlin.grid", 14610); // 1 January 1960
+    REQUIRE(city.location.year == 1960);
+    Simulation simulation(*vfs, city);
+    for (int i = 0; i < 60; ++i) simulation.update(1);
+    CHECK(simulation.traffic().cars().size() > 100);
+    std::size_t era2 = 0;
+    for (const Agent& a : simulation.agents()) {
+        const Simulation::Kind& kind = simulation.kinds()[a.kind];
+        if (kind.walk || !kind.def) continue;
+        CHECK_FALSE(kind.def->name.starts_with("era1"));
+        era2 += kind.def->name.starts_with("era2");
+    }
+    CHECK(era2 > 100);
+}
+
+TEST_CASE("installed vehicle packs expose all their vehicles and units") {
+    const Vfs* vfs = game();
+    if (!vfs) return;
+    const std::string map = vfs->exists("addons/ulm/maps/ulm.grid") ? "addons/ulm/maps/ulm.grid" : "metro/maps/berlin.grid";
+    const City city = City::load(*vfs, map);
+    Simulation simulation(*vfs, city, {1, 0, false});
+    for (unsigned pack = 1; pack <= 5; ++pack) {
+        const std::string suffix = "0" + std::to_string(pack);
+        if (!vfs->exists("addons/vehiclepack" + suffix + "/scripts/environment.script")) continue;
+        const std::string prefix = "x" + suffix + "-";
+        std::size_t count = 0;
+        for (const auto& type : simulation.transit().types()) {
+            if (!type.name.starts_with(prefix)) continue;
+            ++count;
+            CHECK(type.capacity > 0);
+            REQUIRE(type.model < simulation.traffic().models().size());
+            const auto& model = simulation.traffic().models()[type.model];
+            REQUIRE_FALSE(model.units.empty());
+            for (const auto& unit : model.units) {
+                REQUIRE(unit.kind < simulation.kinds().size());
+                const ObjectDef* def = simulation.kinds()[unit.kind].def;
+                REQUIRE(def);
+                CHECK_MESSAGE(vfs->exists(def->meshPath), def->meshPath);
+            }
+        }
+        CHECK_MESSAGE(count == 5, "vehicle pack " << suffix);
+    }
+}
+
+TEST_CASE("asset names resolve in the original localized strings") {
+    Vfs* vfs = game();
+    if (!vfs) return;
+    const auto user = std::filesystem::temp_directory_path() / "opencim-test-asset-names";
+    std::filesystem::remove_all(user);
+    std::filesystem::create_directories(user);
+    std::set<std::string> names;
+    ui::UiEngine reader(*vfs, user);
+    for (const auto& [key, file] : vfs->files()) {
+        if (!key.ends_with(".script")) continue;
+        const auto source = reader.readFile(key);
+        if (!source) continue;
+        const std::string name = scanAssignment(stripComments(*source), "this.displayName");
+        if (name.starts_with("MAIN.$strings.$")) names.insert(name);
+    }
+    REQUIRE(names.size() > 100);
+    for (const std::string language : {"en_US", "fr"}) {
+        std::string file = vfs->readText("metro/defaults/settings.script");
+        file.replace(file.find("$language = \"\""), 14, "$language = \"" + language + "\"");
+        std::ofstream(user / "settings.script", std::ios::binary) << file;
+        ui::UiEngine engine(*vfs, user);
+        engine.start(1440, 900);
+        for (double t = 0; t < 12; t += 1.0 / 30) engine.update(1.0 / 30);
+        const auto strings = engine.interpreter().evaluate("return MAIN.$strings;", "asset-names", nullptr).object();
+        REQUIRE(strings);
+        if (vfs->exists("addons/usa/maps/sanfrancisco.grid")) {
+            const auto city = strings->variables.find("cityname_sanfrancisco");
+            REQUIRE(city != strings->variables.end());
+            CHECK(city->second.toString() == "San Francisco");
+        }
+        for (const std::string& name : names) {
+            const auto it = strings->variables.find(name.substr(15));
+            CHECK_MESSAGE((it != strings->variables.end() && it->second.isString() && !it->second.string().empty()), language << ": " << name);
+        }
+        if (language == "en_US") {
+            REQUIRE(engine.act("click:Settings"));
+            for (double t = 0; t < 3; t += 1.0 / 30) engine.update(1.0 / 30);
+            REQUIRE(engine.act("click:GENERAL"));
+            for (double t = 0; t < 3; t += 1.0 / 30) engine.update(1.0 / 30);
+            REQUIRE(engine.act("run:MAIN.$main.$submenu.selectLanguage(\"fr\")"));
+            REQUIRE(engine.act("run:MAIN.$main.$submenu.setServicesTraffic(true)"));
+            REQUIRE(engine.act("click:OK"));
+            for (double t = 0; t < 3; t += 1.0 / 30) engine.update(1.0 / 30);
+            CHECK(engine.interpreter().evaluate("return MAIN.$strings;", "after-language-setting", nullptr).object() == strings);
+            CHECK(engine.interpreter().evaluate("return MAIN.$settings.$language;", "saved-language-setting", nullptr).toString() == "fr");
+            CHECK(engine.interpreter().evaluate("return MAIN.$language;", "active-language-setting", nullptr).toString() == "en_US");
+            CHECK(engine.interpreter().evaluate("return MAIN.$settings.$servicesTraffic;", "saved-traffic-setting", nullptr).truthy());
+        }
+        for (const std::string& error : engine.interpreter().errors()) FAIL_CHECK(error);
+    }
+    std::filesystem::remove_all(user);
+}
+
+TEST_CASE("services traffic dispatches period-appropriate vehicles and brings them back") {
+    Vfs* vfs = game();
+    if (!vfs) return;
+    City city = City::load(*vfs, "metro/maps/berlin.grid");
+    city.map.citizens = 80;
+    Simulation::Options options{4, 4, false};
+    options.servicesTraffic = true;
+    Simulation simulation(*vfs, city, options);
+    simulation.setDrivers(0);
+    std::set<std::uint32_t> outbound, stopped, returning, finished;
+    std::map<std::uint32_t, std::uint32_t> home;
+    std::set<std::string> models;
+    for (int second = 0; second < 900 && finished.empty(); ++second) {
+        simulation.update(1);
+        for (const Traffic::Car& car : simulation.traffic().cars()) {
+            if (!car.emergencyService) continue;
+            const auto& model = simulation.traffic().models()[car.model];
+            const std::string name = simulation.kinds()[model.units.front().kind].def->name;
+            CHECK(name.starts_with("era3-"));
+            models.insert(name);
+            if (car.emergency) {
+                outbound.insert(car.id);
+                home.try_emplace(car.id, car.route.front());
+                if (car.halted) stopped.insert(car.id);
+            } else if (stopped.contains(car.id)) {
+                CHECK(car.route.back() == home.at(car.id));
+                returning.insert(car.id);
+            }
+        }
+        for (const auto id : returning)
+            if (!simulation.traffic().find(id)) finished.insert(id);
+    }
+    CHECK_FALSE(outbound.empty());
+    CHECK_FALSE(stopped.empty());
+    CHECK_FALSE(returning.empty());
+    CHECK_FALSE(finished.empty());
+    CHECK_FALSE(models.empty());
 }
 
 TEST_CASE("the game's graphics menu has and saves OpenCiM's settings") {
@@ -973,6 +1149,51 @@ TEST_CASE("the game's graphics menu has and saves OpenCiM's settings") {
     CHECK_FALSE(g.lightModels);
     CHECK(g == GraphicsSettings{.lightModels = false});
     in.close();
+    std::filesystem::remove_all(user);
+}
+
+TEST_CASE("the original main menu's support button opens Ko-fi") {
+    Vfs* vfs = game();
+    if (!vfs) return;
+    const auto user = std::filesystem::temp_directory_path() / "opencim-test-support-link";
+    std::filesystem::remove_all(user);
+    std::filesystem::create_directories(user);
+    std::string file = vfs->readText("metro/defaults/settings.script");
+    file.replace(file.find("$language = \"\""), 14, "$language = \"en_US\"");
+    std::ofstream(user / "settings.script", std::ios::binary) << file;
+
+    ui::UiEngine engine(*vfs, user);
+    engine.start(1440, 900);
+    for (double t = 0; t < 12; t += 1.0 / 30) engine.update(1.0 / 30);
+    const auto logo = std::dynamic_pointer_cast<ui::Control>(
+        engine.interpreter().evaluate("return MAIN.$main.$menu.$logo;", "original-logo", nullptr).object());
+    const auto open = std::dynamic_pointer_cast<ui::Control>(
+        engine.interpreter().evaluate("return MAIN.$main.$menu.$openLogo;", "open-logo", nullptr).object());
+    REQUIRE(logo);
+    REQUIRE(open);
+    CHECK(logo->image.find("metro/ui/menus/cim-logo") != std::string::npos);
+    CHECK(open->top < logo->top);
+    REQUIRE(open->imageRef);
+    CHECK(open->imageRef->path == "pixels:open-logo");
+    const auto buttons = engine.interpreter().evaluate("return MAIN.$main.$menu.$buttons;", "support-order", nullptr).list();
+    REQUIRE(buttons);
+    REQUIRE(buttons->items.size() >= 2);
+    const auto support = std::dynamic_pointer_cast<ui::Control>(buttons->items[buttons->items.size() - 2].object());
+    const auto quit = std::dynamic_pointer_cast<ui::Control>(buttons->items.back().object());
+    REQUIRE(support);
+    REQUIRE(quit);
+    CHECK(support->text == "SUPPORT ME");
+    CHECK(quit->text == "EXIT");
+    REQUIRE_FALSE(support->children.empty());
+    const auto icon = std::dynamic_pointer_cast<ui::Control>(support->children.back());
+    REQUIRE(icon);
+    REQUIRE(icon->imageRef);
+    CHECK(icon->imageRef->path == "pixels:kofi");
+    REQUIRE(engine.act("click:Support me"));
+    const auto url = engine.takeUrl();
+    REQUIRE(url);
+    CHECK(*url == "https://ko-fi.com/vhsmodding");
+    for (const std::string& error : engine.interpreter().errors()) FAIL_CHECK(error);
     std::filesystem::remove_all(user);
 }
 
@@ -1037,9 +1258,9 @@ TEST_CASE("the free camera fits the game's scripts and is saved by the controls 
         run(12);
         REQUIRE(engine.act("click:Settings"));
         run(2);
-        REQUIRE(engine.act("click:Controls"));
+        REQUIRE(engine.act("click:GENERAL"));
         run(2);
-        REQUIRE(engine.act("click:#checkbox"));
+        REQUIRE(engine.act("click:@272,405")); // the free camera's box
         REQUIRE(engine.act("click:OK"));
         run(2);
         for (const std::string& e : engine.interpreter().errors()) FAIL_CHECK(e);
@@ -1080,6 +1301,7 @@ TEST_CASE("in a sandbox game a click selects a building and films it in the seco
         run(40);
         REQUIRE(engine.act("click:Play"));
         run(3);
+        CHECK(eval("MAIN.$petitionbar.$ticker.$clipChildren").truthy());
         // The toolbar's default tool, before any button is pressed.
         CHECK(eval("MAIN.$player.editMode").toInt() == 1);
         CHECK(eval("MAIN.$grid.citizens.getCharacter(GRID_CITIZEN_BLUE_COLLAR).$portraitNames").truthy());
@@ -1300,4 +1522,126 @@ TEST_CASE("every task of the scenarios starts and is checked without a script er
     MESSAGE(started << " tasks started, " << objectives << " objectives checked, " << running << " threads still running");
     CHECK(started > 150);
     std::filesystem::remove_all(user);
+}
+
+namespace {
+/// The game with OpenCiM's own content mounted, as the game runs it.
+Vfs* gameWithContent() {
+    static const std::unique_ptr<Vfs> vfs = [] {
+        auto v = std::make_unique<Vfs>();
+        const auto install = locateGame();
+        const auto content = contentDir();
+        if (!install || !validate(*install).ok() || content.empty()) return std::unique_ptr<Vfs>();
+        v->mountGame(install->dataDir, content);
+        // Tokyo's changes are left out without Tokyo.
+        if (!v->exists("addons/tokyo/scripts/game.script")) return std::unique_ptr<Vfs>();
+        return v;
+    }();
+    if (!vfs) std::puts("SKIPPED: game, Tokyo or OpenCiM's content missing");
+    return vfs.get();
+}
+} // namespace
+
+TEST_CASE("the monorail is in every city, beside the trams, and the trams are in Tokyo") {
+    Vfs* vfs = gameWithContent();
+    if (!vfs) return;
+    const ObjectCatalog helsinki = ObjectCatalog::forMap(*vfs, "metro/maps/helsinki.grid");
+    for (const char* name : {"mono_basic", "station_mono", "mono_passing", "mono-01", "tram-01", "tram_small_basic"}) CHECK(helsinki.find(name));
+    const ObjectDef* track = helsinki.find("mono_basic");
+    REQUIRE(track);
+    CHECK(track->variation == 1);
+    CHECK(isMonorail(*track));
+    CHECK_FALSE(isMetroTrack(*track));
+    const ObjectDef* station = helsinki.find("station_mono");
+    REQUIRE(station);
+    CHECK(isMonorail(*station));
+    CHECK_FALSE(isTramTrack(*station));
+    // Its two ends of track: GRID_ITEM_ELEVATED_METRO | (1 << 16).
+    CHECK(std::count_if(station->children.begin(), station->children.end(), [](const auto& c) { return c.track && c.variation == 1; }) == 2);
+    // Tokyo's buildings come renamed, the city's own stay.
+    CHECK(helsinki.find("tokyo_tokyo-tower"));
+    CHECK_FALSE(helsinki.find("tokyo-tower"));
+    const ObjectCatalog tokyo = ObjectCatalog::forMap(*vfs, "addons/tokyo/maps/tokyo.grid");
+    for (const char* name : {"tram-01", "tram-07", "stop_tram01_small", "tram_small_basic", "mono-02", "tokyo-tower"}) CHECK(tokyo.find(name));
+}
+
+TEST_CASE("two monorail stations joined by a monorail track carry a line of monorail trains") {
+    Vfs* vfs = gameWithContent();
+    if (!vfs) return;
+    const City city = City::load(*vfs, "addons/tokyo/maps/tokyo03/map.grid");
+    Simulation simulation(*vfs, city);
+    simulation.company().setMoney(100000000);
+    const float cs = city.map.cellSize;
+    const Vec3 middle = city.center();
+    // Metro viaducts never take monorail pieces, nor the other way round.
+    const MetroLayout::Plan metro = simulation.planMetro(middle, middle + Vec3{120, 0, 0}, MetroLayout::Kind::Elevated);
+    for (const auto& p : metro.pieces) CHECK_FALSE(p.def->name.starts_with("mono"));
+    MetroLayout::Plan first, second;
+    Vec3 a;
+    for (int tries = 0; tries < 900; ++tries) {
+        a = middle + Vec3{static_cast<float>(tries % 30) * 36.0f - 540, 0, static_cast<float>(tries / 30) * 36.0f - 540};
+        first = simulation.planStation("station_mono", a, 0);
+        second = simulation.planStation("station_mono", a + Vec3{300, 0, 0}, 0);
+        if (!first.refusal.empty() || !second.refusal.empty()) continue;
+        // Somewhere the track between them can go too, without climbing over buildings.
+        const MetroLayout::Plan span = simulation.planMetro(a - Vec3{60, 0, 0}, a + Vec3{360, 0, 0}, MetroLayout::Kind::Mono);
+        int low = 1 << 20, high = -(1 << 20);
+        for (const auto& p : span.pieces)
+            if (p.def->type == "GRID_ITEM_ELEVATED_METRO") {
+                low = std::min(low, p.height);
+                high = std::max(high, p.height);
+            }
+        if (span.refusal.empty() && high - low <= 128) break;
+        first.refusal = "no flat way";
+    }
+    INFO(first.refusal << " / " << second.refusal);
+    REQUIRE(first.refusal.empty());
+    REQUIRE(second.refusal.empty());
+    // The station brings its two ends of track, platforms, stairs and pillars.
+    CHECK(std::count_if(first.pieces.begin(), first.pieces.end(), [](const auto& p) { return p.def->name == "mono_deadend"; }) == 2);
+    CHECK(std::count_if(first.pieces.begin(), first.pieces.end(), [](const auto& p) { return p.def->stop; }) == 2);
+    REQUIRE(simulation.buildMetro(first));
+    REQUIRE(simulation.buildMetro(second));
+    const auto end = [&](const MetroLayout::Plan& plan, bool east) {
+        Vec3 best{};
+        for (const auto& p : plan.pieces)
+            if (p.def->name == "mono_deadend") {
+                const auto [nx, nz] = MetroLayout::nodeOf(*p.def, p.rotation, p.x, p.z);
+                const Vec3 v{(static_cast<float>(nx) + 2) * cs, 0, (static_cast<float>(nz) + 2) * cs};
+                if (best.x == 0 || (east ? v.x > best.x : v.x < best.x)) best = v;
+            }
+        return best;
+    };
+    const MetroLayout::Plan track = simulation.planMetro(end(first, true), end(second, false), MetroLayout::Kind::Mono);
+    INFO(track.refusal);
+    REQUIRE(track.refusal.empty());
+    for (const auto& p : track.pieces) CHECK(p.def->name.starts_with("mono_"));
+    CHECK(track.removed.size() >= 2);
+    REQUIRE(simulation.buildMetro(track));
+
+    // Monorail trains are tram-line vehicles (Tokyo's game.script makes their $type 6 into 1).
+    const Transit& transit = simulation.transit();
+    const std::uint32_t line = simulation.createLine(1);
+    std::vector<std::uint32_t> stops;
+    for (std::uint32_t s = 0; s < transit.sites().size(); ++s) {
+        const auto& site = transit.sites()[s];
+        if (site.way != RoadNetwork::Tram || site.removed || !transit.stops()[s].built) continue;
+        const float da = std::hypot(site.position.x - a.x, site.position.z - a.z), db = std::hypot(site.position.x - a.x - 300, site.position.z - a.z);
+        if (da < 60 || db < 60) stops.push_back(s);
+    }
+    INFO(stops.size() << " stops");
+    REQUIRE(stops.size() >= 2);
+    CHECK(simulation.addStop(line, stops.front(), 0));
+    CHECK(simulation.addStop(line, stops.back(), 0));
+    for (const auto& h : transit.line(line)->hops) CHECK_FALSE(h.route.empty());
+    std::uint16_t type = 0;
+    while (type < transit.types().size() && (!transit.types()[type].name.starts_with("mono") || !simulation.onSale(type))) ++type;
+    REQUIRE(type < transit.types().size());
+    CHECK(transit.types()[type].transport == 1);
+    REQUIRE(simulation.addVehicle(line, type));
+    for (int i = 0; i < 600; ++i) simulation.update(1);
+    const Transit::Line* made = transit.line(line);
+    REQUIRE(made->vehicles.size() == 1);
+    CHECK(made->vehicles[0].metres > 1000);
+    MESSAGE(made->carried << " passengers, " << made->vehicles[0].metres << " m");
 }

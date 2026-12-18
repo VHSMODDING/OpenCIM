@@ -88,9 +88,11 @@ Simulation::Simulation(const Vfs& vfs, const City& city, const Options& options)
     const auto addMetroKind = [&](const ObjectDef* def) {
         if (def && metroKinds_.try_emplace(def, static_cast<std::uint16_t>(kinds_.size())).second) kinds_.push_back({def, {}});
     };
-    for (const char* type : {"GRID_ITEM_GROUND_METRO", "GRID_ITEM_SUBWAY_METRO", "GRID_ITEM_ELEVATED_METRO", "GRID_ITEM_METRO_STATION", "GRID_ITEM_DOCK", "GRID_ITEM_HELIPORT"})
+    // Tokyo's monorail station and passing place are GRID_ITEM_SMALL_TRAM.
+    for (const char* type : {"GRID_ITEM_GROUND_METRO", "GRID_ITEM_SUBWAY_METRO", "GRID_ITEM_ELEVATED_METRO", "GRID_ITEM_METRO_STATION", "GRID_ITEM_DOCK", "GRID_ITEM_HELIPORT",
+                             "GRID_ITEM_SMALL_TRAM"})
         for (const ObjectDef* def : city.catalog.ofType(type)) {
-            if (def->generatedDiagonal) continue;
+            if (def->generatedDiagonal || (def->type == "GRID_ITEM_SMALL_TRAM" && !isMonorail(*def))) continue;
             addMetroKind(def);
             for (const ObjectDef::Child& c : def->children)
                 if (!c.track) addMetroKind(city.catalog.find(c.name));
@@ -98,8 +100,7 @@ Simulation::Simulation(const Vfs& vfs, const City& city, const Options& options)
     for (const char* name : {"stairs_metrou0a05", "service_metrou0", "stairs_metrou0b", "stairs_metroe0a05", "stairs_metroe0b"})
         addMetroKind(city.catalog.find(name));
     rules_ = CitizenRules::load(vfs);
-    const int era = std::clamp(eraOfYear(city.location.year), 1, 4);
-    const unsigned mask = options.modelMask ? options.modelMask : 1u << (era - 1);
+    const unsigned mask = options.modelMask ? options.modelMask : vehicleEraMask(city.location.year);
 
     // Models are shared between the kinds of citizens that use them.
     std::vector<Traffic::Model> cars;
@@ -137,13 +138,25 @@ Simulation::Simulation(const Vfs& vfs, const City& city, const Options& options)
         choices.push_back({it->second, c.weight, duty, c.citizen, c.eras});
     }
     traffic_ = std::make_unique<Traffic>(*network_, std::move(cars), seed);
+    if (options.servicesTraffic) {
+        serviceRandom_ = Random(seed + 17);
+        for (const Citizens::Choice& choice : choices) {
+            if (choice.model < 0 || (choice.duty != Visit::Injury && choice.duty != Visit::Fire && choice.duty != Visit::Police)) continue;
+            const auto model = static_cast<std::uint16_t>(choice.model);
+            const auto existing = std::find_if(serviceModels_.begin(), serviceModels_.end(), [&](const ServiceModel& entry) {
+                return entry.model == model && entry.duty == choice.duty;
+            });
+            if (existing == serviceModels_.end()) serviceModels_.push_back({model, choice.duty, choice.eras});
+            else existing->eras |= choice.eras;
+        }
+    }
 
     company_ = Company::load(vfs, city.path, seed, city.catalog.location());
-    createTransit(seed);
+    createTransit(seed, options.allDoors);
     loadLines();
 
     // Citizens: the saved number, or everyone who has a home.
-    std::size_t population = map.citizens;
+    std::size_t population = static_cast<std::size_t>(std::lround(static_cast<double>(map.citizens) * std::max(1.0f, options.populationScale)));
     if (!population) {
         float homes = 0;
         for (const Placement& p : city.placements)
@@ -155,7 +168,13 @@ Simulation::Simulation(const Vfs& vfs, const City& city, const Options& options)
         return def->colorMap.empty() ? Vec3{1, 1, 1} : palettes_.pick(def->colorMap, id, 77);
     };
     citizens_ = std::make_unique<Citizens>(city, rules_, *network_, parkingSpots(vfs, city), std::move(choices), population, tint, seed + 2, mask);
-    suggestedDrivers_ = static_cast<std::size_t>(static_cast<float>(citizens_->owners()) * CitizenRules::carMultiplier(population));
+    if (options.servicesTraffic) createServices(mask);
+    realistic_ = options.realisticCity;
+    suggestedDrivers_ = static_cast<std::size_t>(static_cast<float>(citizens_->owners()) * driverShare(CitizenRules::carMultiplier(population)));
+    // A walk of 15 minutes is still a walk: people are seen all the way (RealisticCity.h).
+    if (realistic_) citizens_->setWalkShown(kRealisticWalk);
+    // Many more drivers: their ways are searched less thoroughly (*assumed* harmless, a few percent longer at most).
+    if (realistic_) network_->setRouteGreed(2.0f);
 
     std::vector<Pedestrians::Model> people;
     std::map<std::string, std::array<std::uint8_t, 4>> names; // model, kinds of citizens in each era
@@ -209,13 +228,23 @@ Simulation::Simulation(const Vfs& vfs, const City& city, const Options& options)
               std::to_string(pedestrians_->people().size()) + " people on foot, year " + std::to_string(city.location.year));
 }
 
-void Simulation::createTransit(std::uint64_t seed) {
+namespace {
+/// The way a platform's line runs on.
+int platformWay(const ObjectDef& def) {
+    if (isDockPlatform(def)) return RoadNetwork::Water;
+    if (isHeliport(def)) return RoadNetwork::Air;
+    return isMonorail(def) ? RoadNetwork::Tram : RoadNetwork::Metro;
+}
+} // namespace
+
+void Simulation::createTransit(std::uint64_t seed, bool allDoors) {
     const Texts& texts = texts_;
     std::vector<Transit::VehicleType> types;
     for (const PlayerVehicle& v : city_.catalog.playerVehicles()) {
         const ObjectDef* def = city_.catalog.find(v.name);
-        // Buses, trams, metro trains, boats and helicopters. The American "trolleys" ($type 7) run on tram lines and rails.
-        if (!def || ((def->transport < 0 || def->transport > 4) && def->transport != 7) || def->capacity <= 0) continue;
+        // Buses, trams, metro trains, boats and helicopters. The American "trolleys" ($type 7) run on tram lines and rails;
+        // Tokyo's monorail trains ($type 6) on tram lines too, as its game.script makes them (type 1), on their own tracks.
+        if (!def || ((def->transport < 0 || def->transport > 4) && def->transport != 6 && def->transport != 7) || def->capacity <= 0) continue;
         Traffic::Model model;
         model.speed = def->speed;
         model.acceleration = def->acceleration * city_.map.cellSize;
@@ -225,7 +254,7 @@ void Simulation::createTransit(std::uint64_t seed) {
         if (type.title.empty()) type.title = v.name;
         type.price = def->price;
         type.speed = def->speed;
-        type.transport = def->transport == 7 ? 1 : def->transport;
+        type.transport = def->transport == 6 || def->transport == 7 ? 1 : def->transport;
         type.fuel = def->fuel;
         type.electricity = def->electricity;
         type.reliability = def->reliability;
@@ -235,10 +264,13 @@ void Simulation::createTransit(std::uint64_t seed) {
             model.units.push_back({static_cast<std::uint16_t>(kinds_.size()), known ? unit->frontOffset : 4.0f, known ? unit->rearOffset : 4.0f});
             kinds_.push_back({unit, {}});
             type.capacity += unit->capacity;
+            if (allDoors) type.doors += unit->doors;
         };
+        if (allDoors) type.doors = 0;
         add(def);
         for (const std::string& trailer : def->trailers)
             if (const ObjectDef* unit = city_.catalog.find(trailer)) add(unit);
+        type.doors = std::max(type.doors, 1);
         type.model = traffic_->addModel(std::move(model));
         types.push_back(std::move(type));
     }
@@ -263,13 +295,13 @@ void Simulation::createTransit(std::uint64_t seed) {
 void Simulation::loadLines() {
     // Stops that the map already shows.
     // A metro line stops at the platforms of a station (GRID_ITEM_STOP), one per track.
-    // Boats stop at the platform of a dock, helicopters on a heliport.
-    const auto platform = [&](const ObjectDef& def) { return (isMetroTrack(def) && def.stop) || isDockPlatform(def) || isHeliport(def); };
+    // Boats stop at the platform of a dock, helicopters on a heliport; Tokyo's monorail at the platforms of its station.
+    const auto platform = [&](const ObjectDef& def) { return ((isMetroTrack(def) || isMonorail(def)) && def.stop) || isDockPlatform(def) || isHeliport(def); };
     const auto siteOf = [&](const GridMap::Item& item) {
         const std::string& name = city_.map.names[item.name];
         const ObjectDef* def = city_.catalog.find(name);
         if (def && platform(*def)) {
-            const int way = isDockPlatform(*def) ? RoadNetwork::Water : isHeliport(*def) ? RoadNetwork::Air : RoadNetwork::Metro;
+            const int way = platformWay(*def);
             const std::uint32_t site = transit_->nearestSite(placeItem(item, *def, city_.map.cellSize).position, 8, way);
             if (site == Transit::kNone) log::warning("no lane for the platform " + name);
             return site;
@@ -836,7 +868,8 @@ void Simulation::build(const MetroLayout::Plan& plan) {
         m.shown = kind != metroKinds_.end();
         if (m.shown) m.kind = kind->second;
         else if (!piece.def->meshPath.empty() && piece.def->type != "GRID_ITEM_MARKER") log::warning("metro: no model for " + piece.def->name);
-        if ((isMetroTrack(*piece.def) || isDockPlatform(*piece.def) || isHeliport(*piece.def) || isCarRoad(*piece.def) || isTramTrack(*piece.def)) &&
+        if ((isMetroTrack(*piece.def) || isMonorail(*piece.def) || isDockPlatform(*piece.def) || isHeliport(*piece.def) || isCarRoad(*piece.def) ||
+             isTramTrack(*piece.def)) &&
             !piece.def->generatedDiagonal) {
             std::tie(m.firstLane, m.laneCount) = network_->addObject(*piece.def, metroLanes(*piece.def), m.place.position, m.place.yaw, city_.map.cellSize);
             if (piece.def->stop) platforms.push_back(ids[i] & ~MetroLayout::kLaid);
@@ -853,8 +886,7 @@ void Simulation::build(const MetroLayout::Plan& plan) {
     for (const std::uint32_t index : platforms) {
         const Vec3 position = metroLaid_[index].place.position;
         const ObjectDef* def = metroLaid_[index].place.def;
-        const int way = isDockPlatform(*def) ? RoadNetwork::Water : isHeliport(*def) ? RoadNetwork::Air : RoadNetwork::Metro;
-        const std::uint32_t site = transit_->nearestSite(position, 8, way);
+        const std::uint32_t site = transit_->nearestSite(position, 8, platformWay(*def));
         if (site == Transit::kNone) {
             log::warning("no track for the new platform " + def->name);
             continue;
@@ -1123,9 +1155,103 @@ float Simulation::density(float x, float z) const {
     return std::min(1.0f, sum / 10 * 2.5f);
 }
 
+float Simulation::driverShare(float carMultiplier) const {
+    if (!realistic_) return carMultiplier;
+    // economy.script makes fewer car owners drive as the city grows, to keep
+    // the original's streets clear: the realistic city takes that out and
+    // keeps only the game's "private cars" setting (80 % normally).
+    const float shrink = CitizenRules::carMultiplier(citizens_->count(), 100);
+    return std::clamp(shrink > 0 ? carMultiplier / shrink : carMultiplier, 0.0f, 1.0f);
+}
+
 void Simulation::setDrivers(std::size_t count) {
     citizens_->setDrivers(count);
     collectAgents();
+}
+
+void Simulation::createServices(unsigned mask) {
+    serviceEraMask_ = mask;
+    nextServiceCall_ = serviceRandom_.range(15, 40);
+    for (std::uint32_t i = 0; i < city_.placements.size(); ++i) {
+        const Placement& p = city_.placements[i];
+        if (p.def->type != "GRID_ITEM_BUILDING") continue;
+        const std::uint32_t segment = citizens_->roadAccess(i);
+        if (segment == RoadNetwork::kNone) continue;
+        serviceTargets_.push_back(i);
+        for (Visit duty : {Visit::Injury, Visit::Fire, Visit::Police}) {
+            if (p.def->places.visitors(duty) == 0) continue;
+            const bool staffed = std::any_of(p.def->places.duties.begin(), p.def->places.duties.end(),
+                [&](const Places::Duty& jobs) { return jobs.visit == duty && jobs.jobs > 0; });
+            if (staffed) serviceBases_.push_back({i, segment, duty});
+        }
+    }
+}
+
+void Simulation::stepServices(float seconds) {
+    if (serviceBases_.empty() || serviceModels_.empty() || serviceTargets_.empty()) return;
+    const auto available = [&](std::uint32_t placement) {
+        return !gone(city_.placements[placement].item);
+    };
+    const auto haltAt = [&](std::uint32_t segment) { return network_->segments()[segment].length; };
+    std::erase_if(serviceCalls_, [&](ServiceCall& call) {
+        const Traffic::Car* car = traffic_->find(call.car);
+        if (!car) return true;
+        const ServiceBase& base = serviceBases_[call.base];
+        call.age += seconds;
+        if (!available(base.placement) || call.age > 480 || car->waiting > 120) {
+            traffic_->remove(call.car);
+            return true;
+        }
+        if (!car->halted) return false;
+        if (call.returning) {
+            traffic_->remove(call.car);
+            return true;
+        }
+        call.stopTime -= seconds;
+        if (call.stopTime > 0 && available(call.target)) return false;
+        traffic_->setEmergency(call.car, false);
+        if (traffic_->proceed(call.car, base.segment, haltAt(base.segment))) call.returning = true;
+        else {
+            traffic_->setEmergency(call.car, true);
+            call.stopTime = 5;
+        }
+        return false;
+    });
+
+    nextServiceCall_ -= seconds;
+    if (nextServiceCall_ > 0) return;
+    nextServiceCall_ = serviceRandom_.range(35, 95);
+    if (serviceCalls_.size() >= std::min<std::size_t>(6, serviceBases_.size())) return;
+    // Pick an idle service building and a nearby reachable incident site.
+    for (int attempt = 0; attempt < 8; ++attempt) {
+        const auto baseIndex = serviceRandom_.below(static_cast<std::uint32_t>(serviceBases_.size()));
+        const ServiceBase& base = serviceBases_[baseIndex];
+        if (!available(base.placement) || std::any_of(serviceCalls_.begin(), serviceCalls_.end(),
+            [&](const ServiceCall& call) { return call.base == baseIndex; })) continue;
+        std::vector<std::uint16_t> models;
+        for (const ServiceModel& model : serviceModels_)
+            if (model.duty == base.duty && (model.eras & serviceEraMask_)) models.push_back(model.model);
+        if (models.empty()) continue;
+        const auto target = serviceTargets_[serviceRandom_.below(static_cast<std::uint32_t>(serviceTargets_.size()))];
+        if (!available(target) || target == base.placement) continue;
+        const Vec3 delta = city_.placements[target].position - city_.placements[base.placement].position;
+        const float distance = std::sqrt(delta.x * delta.x + delta.z * delta.z);
+        if (distance < 90 || distance > 1400) continue;
+        const std::uint32_t destination = citizens_->roadAccess(target);
+        if (destination == base.segment || destination == RoadNetwork::kNone) continue;
+        if (network_->route(destination, base.segment).size() < 2 || network_->route(base.segment, destination).size() < 2) continue;
+        const auto model = models[serviceRandom_.below(static_cast<std::uint32_t>(models.size()))];
+        const std::uint32_t car = traffic_->launch(model, base.segment, haltAt(base.segment), {1, 1, 1}, true);
+        if (car == Traffic::kNone) continue;
+        if (!traffic_->proceed(car, destination, haltAt(destination))) {
+            traffic_->remove(car);
+            continue;
+        }
+        serviceCalls_.push_back({car, baseIndex, target, 0, serviceRandom_.range(12, 32), false});
+        return;
+    }
+    // The station may have been blocked by traffic. Try again soon.
+    nextServiceCall_ = serviceRandom_.range(8, 18);
 }
 
 void Simulation::step(float seconds) {
@@ -1161,6 +1287,7 @@ void Simulation::step(float seconds) {
         if (paying_) company_.repair(company_.repairCost(transit_->types()[v.type].price, v.condition));
         transit_->repair(b, company_.repairTime());
     }
+    stepServices(seconds);
     traffic_->step(seconds);
     pedestrians_->step(seconds, [this](Vec3 p) {
         for (const Traffic::Car& c : traffic_->cars()) {

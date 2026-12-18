@@ -18,6 +18,7 @@ public:
     void set(const char* name, float v) const { gl::Uniform1f(location(name), v); }
     void set(const char* name, Vec2 v) const { gl::Uniform2f(location(name), v.x, v.y); }
     void set(const char* name, Vec3 v) const { gl::Uniform3f(location(name), v.x, v.y, v.z); }
+    void set(const char* name, float x, float y, float z, float w) const { gl::Uniform4f(location(name), x, y, z, w); }
     void set(const char* name, const Mat4& m) const { gl::UniformMatrix4fv(location(name), 1, GL_FALSE, m.m.data()); }
 
 private:

@@ -1,0 +1,19 @@
+# mtl created by gs_export 24.12.2011 (eis_os)
+
+
+newmtl railway-terminal
+d 1.000000
+Ka 0.501961 0.501961 0.501961
+Kd 0.501961 0.501961 0.501961
+Ks 1.000000 1.000000 1.000000
+map_Kd railway-terminal.dds
+map_Ks railway-terminal_s.dds
+map_bump railway-terminal_n.dds
+
+newmtl terminal_windows
+d 1.000000
+Ka 0.501961 0.501961 0.501961
+Kd 0.501961 0.501961 0.501961
+Ks 1.000000 1.000000 1.000000
+map_Kd terminal_windows.dds
+map_Ks terminal_windows_s.dds

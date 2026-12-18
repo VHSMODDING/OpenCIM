@@ -1,0 +1,12 @@
+this.width = 22;
+this.length = 4;
+this.flags = GRID_ITEM_ALIGN_4 | GRID_ITEM_BRIDGE;
+this.type = 0;
+//this.storeMesh = true;
+this.vertexGeneration = true;
+
+this.displayName = "largeArch";
+
+this.offsetx = 0;
+this.offsetz = 0;
+

@@ -29,6 +29,13 @@ std::string Vfs::normalise(std::string_view path) {
     return out;
 }
 
+bool Vfs::isAddonFile(std::string_view key, std::string_view file) {
+    constexpr std::string_view prefix = "addons/";
+    if (!key.starts_with(prefix) || key.size() <= prefix.size() + file.size() + 1 || !key.ends_with(file)) return false;
+    const std::string_view name = key.substr(prefix.size(), key.size() - prefix.size() - file.size());
+    return name.size() > 1 && name.back() == '/' && name.find('/') == name.size() - 1;
+}
+
 void Vfs::mountArchive(const fs::path& path, std::string_view mountPoint) {
     auto archive = std::make_unique<GsArchive>(path);
     for (std::size_t i = 0; i < archive->entries().size(); ++i) {
@@ -62,8 +69,8 @@ void Vfs::mountDirectory(const fs::path& dir, std::string_view mountPoint) {
     }
 }
 
-std::size_t Vfs::mountGame(const fs::path& dataDir) {
-    const auto mountAll = [&](const fs::path& dir) {
+std::size_t Vfs::mountGame(const fs::path& dataDir, const fs::path& content) {
+    const auto mountAll = [&](const fs::path& dir, bool addons) {
         std::vector<fs::path> paths;
         std::error_code ec;
         for (fs::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec))
@@ -72,7 +79,9 @@ std::size_t Vfs::mountGame(const fs::path& dataDir) {
         std::size_t mounted = 0;
         for (const auto& p : paths) {
             try {
-                mountArchive(p);
+                // Read twice for an add-on that does not name its folder: cheap, only the directory.
+                if (addons && !GsArchive(p).located()) mountArchive(p, "addons/" + p.stem().string() + "/");
+                else mountArchive(p);
                 ++mounted;
             } catch (const std::exception& e) {
                 log::error("cannot mount " + p.filename().string() + ": " + e.what());
@@ -80,10 +89,34 @@ std::size_t Vfs::mountGame(const fs::path& dataDir) {
         }
         return mounted;
     };
-    std::size_t mounted = mountAll(dataDir);
-    if (fs::is_directory(dataDir / "addons")) {
-        mounted += mountAll(dataDir / "addons");
-        mountDirectory(dataDir / "addons", "addons/");
+    const auto mountAddons = [&](const fs::path& dir) {
+        if (!fs::is_directory(dir)) return std::size_t{0};
+        const std::size_t mounted = mountAll(dir, true);
+        mountDirectory(dir, "addons/");
+        return mounted;
+    };
+    std::size_t mounted = mountAll(dataDir, false);
+    mounted += mountAddons(dataDir / "addons");
+    if (!content.empty() && fs::is_directory(content)) {
+        const std::size_t archives = mountAll(content, true);
+        // Each folder goes to addons/<folder>/. One holding a patch.txt
+        // changes a game add-on of that name (Tokyo's monorail and trams in
+        // every city): left out when the add-on is not installed.
+        std::error_code ec;
+        for (fs::directory_iterator it(content, ec), end; !ec && it != end; it.increment(ec)) {
+            std::error_code dirEc;
+            if (!it->is_directory(dirEc)) continue;
+            const std::string name = it->path().filename().string();
+            const std::string prefix = "addons/" + toLower(name) + "/";
+            const auto there = files_.lower_bound(prefix);
+            if (fs::exists(it->path() / "patch.txt") && (there == files_.end() || !there->first.starts_with(prefix))) {
+                log::info("OpenCiM content: " + name + " left out, the add-on it changes is not installed");
+                continue;
+            }
+            mountDirectory(it->path(), prefix);
+        }
+        mounted += archives;
+        log::info("OpenCiM content: " + std::to_string(archives) + " archives and the folders of " + content.string());
     }
     log::info("mounted " + std::to_string(mounted) + " archives, " + std::to_string(files_.size()) + " files");
     return mounted;

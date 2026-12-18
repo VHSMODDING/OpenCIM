@@ -1,0 +1,24 @@
+this.width = 4;
+this.height = 5;
+this.length = 2;
+this.flags = GRID_ITEM_LOCK_GROUND;
+this.diagonals = 0x0000;
+this.vertexGeneration = true;
+this.type = GRID_ITEM_BUILDING;
+
+this.displayName = "Rychu Tower Bridge";
+
+this.addVisitPlaces(GRID_VISIT_DELIVERY, 5);
+this.addVisitPlaces(GRID_VISIT_EMERGENCY, 3);
+
+with ($querySound = new_sound(MAIN.$desktop)) {
+  .load("/metro/sounds/3. Office.wav");
+  .volume = 1.0;
+  .relative = true;
+}
+
+event this.onDestroy::() {
+  delete $querySound;
+}
+
+$price = 200000;

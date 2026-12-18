@@ -36,6 +36,7 @@ constexpr float kHalt = 5; // metres past the middle of the tile
 // their leading unit about 40.5 m past the middle of the station, which also
 // puts a train of about 80 m in the middle of the 96 m platform.
 constexpr float kMetroHalt = 40.5f;
+constexpr float kMonoHalt = 14.0f; ///< Tokyo's monorail, *assumed*: half a train of about 28 m past the middle
 
 float flatDistance(Vec3 a, Vec3 b) { return std::sqrt((a.x - b.x) * (a.x - b.x) + (a.z - b.z) * (a.z - b.z)); }
 
@@ -93,13 +94,18 @@ bool isCarRoad(const ObjectDef& def) {
            def.type == "GRID_ITEM_EXPRESS_ROAD" || def.type == "GRID_ITEM_GROUND_RAMP" || def.type == "GRID_ITEM_ELEVATED_RAMP";
 }
 
+bool isMonorail(const ObjectDef& def) {
+    return def.variation == 1 && (def.type == "GRID_ITEM_ELEVATED_METRO" || def.type == "GRID_ITEM_SMALL_TRAM");
+}
+
 bool isTramTrack(const ObjectDef& def) {
-    return def.type == "GRID_ITEM_SMALL_TRAM" || def.type == "GRID_ITEM_LARGE_TRAM" || def.type == "GRID_ITEM_AVENUE_TRAM";
+    return (def.type == "GRID_ITEM_SMALL_TRAM" || def.type == "GRID_ITEM_LARGE_TRAM" || def.type == "GRID_ITEM_AVENUE_TRAM") && !isMonorail(def);
 }
 
 bool isMetroTrack(const ObjectDef& def) {
-    return def.type == "GRID_ITEM_SUBWAY_METRO" || def.type == "GRID_ITEM_GROUND_METRO" || def.type == "GRID_ITEM_ELEVATED_METRO" ||
-           def.type == "GRID_ITEM_METRO_STATION";
+    return (def.type == "GRID_ITEM_SUBWAY_METRO" || def.type == "GRID_ITEM_GROUND_METRO" || def.type == "GRID_ITEM_ELEVATED_METRO" ||
+            def.type == "GRID_ITEM_METRO_STATION") &&
+           !isMonorail(def);
 }
 
 bool isDockPlatform(const ObjectDef& def) { return def.type == "GRID_ITEM_DOCK" && def.stop; }
@@ -221,7 +227,12 @@ void RoadNetwork::addPlatforms(std::size_t firstSegment, Way way, float halt0) {
     // A station has two tracks. On each, a lane flagged GRID_PATH_STOP ends in
     // the middle of the station, and one flagged GRID_PATH_ALTERNATIVE_STOP
     // comes the other way to the same point.
+    // Tokyo's monorail station flags the stretch each way along a track
+    // instead (GRID_PATH_STOP | GRID_PATH_FIND_ALTERNATIVE one way,
+    // GRID_PATH_ALTERNATIVE_STOP back over it): its trains turn round there,
+    // its dead ends having no lanes (*assumed* from those flags).
     const std::size_t firstSite = stopSites_.size();
+    std::vector<std::uint32_t> flagged; // the flagged segment of each site made here
     for (std::size_t i = firstSegment; i < segments_.size(); ++i) {
         const Segment& before = segments_[i];
         if (!before.stop) continue;
@@ -251,9 +262,20 @@ void RoadNetwork::addPlatforms(std::size_t firstSegment, Way way, float halt0) {
             at = n;
         }
         halt = std::min(halt, segments_[at].length - 0.2f);
-        const auto same = std::find_if(stopSites_.begin() + static_cast<std::ptrdiff_t>(firstSite), stopSites_.end(),
-                                       [&](const StopSite& s) { return flatDistance(s.position, before.to) < 1; });
+        auto same = std::find_if(stopSites_.begin() + static_cast<std::ptrdiff_t>(firstSite), stopSites_.end(),
+                                 [&](const StopSite& s) { return flatDistance(s.position, before.to) < 1; });
+        bool reversed = false;
+        if (same == stopSites_.end())
+            for (std::size_t k = 0; k < flagged.size(); ++k) {
+                const Segment& other = segments_[flagged[k]];
+                if (other.stop != before.stop && flatDistance(other.from, before.to) < 0.3f && flatDistance(other.to, before.from) < 0.3f) {
+                    same = stopSites_.begin() + static_cast<std::ptrdiff_t>(firstSite + k);
+                    reversed = true;
+                    break;
+                }
+            }
         if (same == stopSites_.end()) {
+            flagged.push_back(static_cast<std::uint32_t>(i));
             StopSite site;
             site.segment = static_cast<std::uint32_t>(at);
             site.halt = halt;
@@ -268,6 +290,10 @@ void RoadNetwork::addPlatforms(std::size_t firstSegment, Way way, float halt0) {
             if (before.stop == 1) {
                 std::swap(same->segment, same->alternative);
                 std::swap(same->halt, same->alternativeHalt);
+            }
+            if (reversed) {
+                turns_[same->segment] = same->alternative;
+                turns_[same->alternative] = same->segment;
             }
         }
     }
@@ -320,7 +346,7 @@ RoadNetwork RoadNetwork::build(const Vfs& vfs, const City& city) {
     RoadNetwork network;
     std::unordered_map<const ObjectDef*, std::vector<TileLane>> tiles;
     for (const Placement& p : city.placements) {
-        if ((!isCarRoad(*p.def) && !isTramTrack(*p.def) && !isMetroTrack(*p.def) && !isDockPlatform(*p.def) && !isHeliport(*p.def)) ||
+        if ((!isCarRoad(*p.def) && !isTramTrack(*p.def) && !isMetroTrack(*p.def) && !isMonorail(*p.def) && !isDockPlatform(*p.def) && !isHeliport(*p.def)) ||
             p.def->generatedDiagonal)
             continue;
         const auto [it, added] = tiles.try_emplace(p.def);
@@ -357,6 +383,17 @@ std::pair<std::uint32_t, std::uint32_t> RoadNetwork::addObject(const ObjectDef& 
         addTile(lanes, position, yaw, (dock ? kWaterSpeed : 3.0f) * cellSize, dock ? Water : Air);
         // A boat stands with its front at the end of the platform (*assumed*).
         addPlatforms(first, dock ? Water : Air, 5.8f);
+        return {firstLane, static_cast<std::uint32_t>(lanes_.size()) - firstLane};
+    }
+    if (isMonorail(def)) {
+        // Tokyo's monorail: tram lanes (GRID_PATH_TRAM_TRACK) on metro pieces.
+        // FUN_100ebb20 limits a lane by its kind of path, not by the item:
+        // 6 cells/s on tram track, as on small roads (10 on metro track). Its station is
+        // laid out as a metro station: GRID_PATH_STOP and _ALTERNATIVE_STOP
+        // lanes meeting in the middle; a train of four cars, about 28 m,
+        // stands across that middle (*assumed*).
+        addTile(lanes, position, yaw, 6.0f * cellSize, Tram);
+        addPlatforms(first, Tram, kMonoHalt);
         return {firstLane, static_cast<std::uint32_t>(lanes_.size()) - firstLane};
     }
     const bool tram = isTramTrack(def), metro = isMetroTrack(def);
@@ -552,18 +589,36 @@ std::vector<std::uint32_t> RoadNetwork::route(std::uint32_t from, std::uint32_t 
         return s.length / s.speedLimit * taste + (lanes_[s.lane].laneChange ? 1.5f : 0) +
                (queues ? 4.0f * static_cast<float>((*queues)[s.lane]) : 0);
     };
-    std::unordered_map<std::uint32_t, std::pair<float, std::uint32_t>> best; // cost so far, previous
+    // Cost so far and previous segment, kept between searches: an entry
+    // counts only when it carries the number of this search.
+    Search& s0 = search_;
+    if (s0.seen.size() != segments_.size()) {
+        s0.seen.assign(segments_.size(), 0);
+        s0.cost.resize(segments_.size());
+        s0.before.resize(segments_.size());
+        s0.round = 0;
+    }
+    if (++s0.round == 0) {
+        std::fill(s0.seen.begin(), s0.seen.end(), 0);
+        s0.round = 1;
+    }
+    const auto known = [&](std::uint32_t i) { return s0.seen[i] == s0.round; };
+    const auto set = [&](std::uint32_t i, float c, std::uint32_t b) {
+        s0.seen[i] = s0.round;
+        s0.cost[i] = c;
+        s0.before[i] = b;
+    };
     std::priority_queue<Open> open;
-    best[from] = {0, from};
-    open.push({remaining(from), from});
+    set(from, 0, from);
+    open.push({greed_ * remaining(from), from});
     while (!open.empty()) {
         const Open o = open.top();
         open.pop();
-        const float so_far = best[o.segment].first;
-        if (o.estimate > so_far + remaining(o.segment) + 1e-3f) continue; // outdated
+        const float so_far = s0.cost[o.segment];
+        if (o.estimate > so_far + greed_ * remaining(o.segment) + 1e-3f) continue; // outdated
         if (o.segment == to) {
             std::vector<std::uint32_t> way{to};
-            while (way.back() != from) way.push_back(best[way.back()].second);
+            while (way.back() != from) way.push_back(s0.before[way.back()]);
             std::reverse(way.begin(), way.end());
             return way;
         }
@@ -571,10 +626,9 @@ std::vector<std::uint32_t> RoadNetwork::route(std::uint32_t from, std::uint32_t 
         for (std::uint32_t k = 0; k < s.nextCount; ++k) {
             const std::uint32_t n = next(s, k);
             const float c = so_far + cost(n);
-            const auto it = best.find(n);
-            if (it != best.end() && it->second.first <= c) continue;
-            best[n] = {c, o.segment};
-            open.push({c + remaining(n), n});
+            if (known(n) && s0.cost[n] <= c) continue;
+            set(n, c, o.segment);
+            open.push({c + greed_ * remaining(n), n});
         }
     }
     return {};

@@ -1,0 +1,14 @@
+this.width = 3;
+this.height = 1;
+this.length = 3;
+this.flags = GRID_ITEM_OPTIONAL;
+this.diagonals = 0x1212;
+//this.storeMesh = true;
+this.vertexGeneration = true;
+this.minY = -1.18;
+
+this.displayName = MAIN.$strings.$prop_motorboatst01a;
+
+
+
+

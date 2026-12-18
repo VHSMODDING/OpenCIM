@@ -1,0 +1,23 @@
+this.width = 3;
+this.height = 1;
+this.length = 2;
+//this.connections = 0x04000000;
+//this.flags = GRID_ITEM_BRIDGE;
+//this.type = GRID_ITEM_ELEVATED_METRO;
+//this.storeMesh = true;
+this.displayName = "smElevatedBuffers";
+this.offsetx = 1;
+this.offsetz = 1;
+
+//event this.onLoaded::() {
+ // this.setPathFlags("t-a0", GRID_PATH_START);
+//  this.setPathFlags("t-b0", GRID_PATH_END);
+//}
+
+event this.onPlace::($c) {
+  $c[] = "metro_elevated_pillar"; $c[] = -1; $c[] = -1; $c[] = -1; $c[] = 0;
+  $c[] = "metro_elevated_pillar"; $c[] = -1; $c[] = -1; $c[] = 1; $c[] = 2;
+  $c[] = "metro_elevated_pillar"; $c[] = 2; $c[] = -1; $c[] = -1; $c[] = 0;
+  $c[] = "metro_elevated_pillar"; $c[] = 2; $c[] = -1; $c[] = 1; $c[] = 2;
+}
+

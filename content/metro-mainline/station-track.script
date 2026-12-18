@@ -1,0 +1,43 @@
+//SPANNER MONKEYS METRO STATIONS
+echo "Loading " +this.scriptFilename;
+this.width = 40;
+this.height = 1;
+this.length = 4;
+this.flags = GRID_ITEM_COVER | GRID_ITEM_LOCK_GROUND;
+this.type = GRID_ITEM_METRO_STATION;
+this.variation = 0;
+this.vertexGeneration = true;
+
+this.offsetx = 0;
+this.offsetz = 0;
+
+event this.onLoaded::() {
+  this.setPathFlags("t-a0", GRID_PATH_INTERSECTION);
+  this.setPathFlags("t-a1", GRID_PATH_INTERSECTION);
+  this.setPathFlags("t-b0", GRID_PATH_INTERSECTION);
+  this.setPathFlags("t-b1", GRID_PATH_INTERSECTION);
+  this.setPathFlags("t-c0", GRID_PATH_INTERSECTION);
+  this.setPathFlags("t-c1", GRID_PATH_INTERSECTION);
+  this.setPathFlags("t-d0", GRID_PATH_INTERSECTION);
+  this.setPathFlags("t-d1", GRID_PATH_INTERSECTION);
+  this.setPathFlags("t-e0", GRID_PATH_INTERSECTION);
+  this.setPathFlags("t-e1", GRID_PATH_INTERSECTION);
+  this.setPathFlags("t-f0", GRID_PATH_INTERSECTION);
+  this.setPathFlags("t-f1", GRID_PATH_INTERSECTION);
+  this.setPathFlags("t-g0", GRID_PATH_INTERSECTION);
+  this.setPathFlags("t-g1", GRID_PATH_INTERSECTION);
+  this.setPathFlags("t-h0", GRID_PATH_INTERSECTION);
+  this.setPathFlags("t-h1", GRID_PATH_INTERSECTION);
+  this.setPathFlags("t-i7", GRID_PATH_ALTERNATIVE_STOP);
+  this.setPathFlags("t-k7", GRID_PATH_ALTERNATIVE_STOP);
+  this.setPathFlags("t-m7", GRID_PATH_STOP);
+  this.setPathFlags("t-o7", GRID_PATH_STOP);
+}
+
+event this.onPlace::($c) {
+  $c[] = GRID_ITEM_GROUND_METRO; $c[] = -4; $c[] = 0; $c[] = 0; $c[] = 0x04000000;
+  $c[] = GRID_ITEM_GROUND_METRO; $c[] = 40; $c[] = 0; $c[] = 0; $c[] = 0x40000000;
+  $c[] = "terminalS-platform-a2"; $c[] = 0; $c[] = 0; $c[] = 0; $c[] = 0;
+  $c[] = "terminalS-platform-b2"; $c[] = 0; $c[] = 0; $c[] = 2; $c[] = 0;
+}
+

@@ -1,0 +1,48 @@
+this.width = 11;
+this.height = 10;
+this.length = 6;
+this.flags = GRID_ITEM_COVER | GRID_ITEM_LOCK_GROUND | GRID_ITEM_ENABLE_BASE;
+this.diagonals = 0x0000;
+this.vertexGeneration = true;
+this.type = GRID_ITEM_BUILDING;
+this.displayName = MAIN.$strings.$building_coastguard;
+
+this.addWorkPlaces(GRID_CITIZEN_BLUE_COLLAR, 5);
+this.addWorkPlaces(GRID_CITIZEN_WHITE_COLLAR, 25);
+this.addWorkPlaces(GRID_CITIZEN_BUSINESS, 5);
+
+$occupations = [];
+$occupations[GRID_CITIZEN_BLUE_COLLAR] = MAIN.$strings.$occupation_airport_bluecollar;
+$occupations[GRID_CITIZEN_WHITE_COLLAR] = MAIN.$strings.$occupation_airport_whitecollar;
+$occupations[GRID_CITIZEN_BUSINESS] = MAIN.$strings.$occupation_airport_business;
+$occupations[GRID_CITIZEN_STUDENT] = MAIN.$strings.$occupation_airport_student;
+
+$objectinfoPattern = MAIN.$strings.$objectinfo_lastMonth_pattern;
+$objectinfoText = MAIN.$strings.$objectinfo_coastguard;
+$objectinfoRange = [20, 40];
+
+$appearanceYear = 1955;
+
+//event this.onLoaded::() {
+ // if ($mat = this.getMaterial("tower")) {
+ //   $mat.setShader("/shaders/effects/rotation.shader");
+ //   $mat.setShaderParams(0, quat(7.758, 30.185, 2.286, 1.0));
+ //   $mat.setShaderParams(1, quat(0.0, 1.0, 0.0, 0.0));
+//  }
+ // if ($mat = this.getMaterial("towerLOD")) {
+  //  $mat.setShader("/shaders/effects/rotation.shader");
+ //   $mat.setShaderParams(0, quat(7.758, 30.185, 2.286, 1.0));
+ //   $mat.setShaderParams(1, quat(0.0, 1.0, 0.0, 0.0));
+  //}
+//}
+
+with ($querySound = new_sound(MAIN.$desktop)) {
+  .load("/metro/sounds/3. Airport.wav");
+  .volume = 1.0;
+  .relative = true;
+}
+
+event this.onDestroy::() {
+  delete $querySound;
+}
+

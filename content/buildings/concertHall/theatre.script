@@ -1,0 +1,51 @@
+this.width = 18;
+this.height = 10;
+this.length = 26;
+this.flags = GRID_ITEM_COVER | GRID_ITEM_LOCK_GROUND | GRID_ITEM_ENABLE_BASE;
+this.diagonals = 0x0000;
+this.vertexGeneration = true;
+this.type = GRID_ITEM_BUILDING;
+
+this.displayName = MAIN.$strings.$building_concertHall;
+
+this.addWorkPlaces(GRID_CITIZEN_BLUE_COLLAR, 25);
+this.addWorkPlaces(GRID_CITIZEN_WHITE_COLLAR, 10);
+this.addWorkPlaces(GRID_CITIZEN_BUSINESS, 10);
+this.addWorkPlaces(GRID_CITIZEN_STUDENT, 10);
+this.addVisitPlaces(GRID_VISIT_LEISURE, 300, 10, 50);
+this.addVisitPlaces(GRID_VISIT_DELIVERY, 3);
+this.addVisitPlaces(GRID_VISIT_EMERGENCY, 2);
+
+$occupations = [];
+$occupations[GRID_CITIZEN_BLUE_COLLAR] = MAIN.$strings.$occupation_theatre_bluecollar;
+$occupations[GRID_CITIZEN_WHITE_COLLAR] = MAIN.$strings.$occupation_theatre_whitecollar;
+$occupations[GRID_CITIZEN_BUSINESS] = MAIN.$strings.$occupation_theatre_business;
+$occupations[GRID_CITIZEN_STUDENT] = MAIN.$strings.$occupation_theatre_student;
+
+$objectinfoPattern = MAIN.$strings.$objectinfo_lastMonth_pattern;
+$objectinfoText = MAIN.$strings.$objectinfo_concertHall;
+$objectinfoRange = [10, 20];
+
+function customObjectInfo($seed) {
+  $items = MAIN.$strings.$objectinfo_theatre_shows;
+  return expandPattern(MAIN.$strings.$objectinfo_theatre_pattern, $items[$seed % #$items]);
+}
+
+event this.onCreateInstance::($instance) {
+  if (MAIN.$petitionbar : false) {
+    MAIN.$petitionbar.addTickerText(1, escapePattern(expandPattern(MAIN.$strings.$newsticker_theatre_text, MAIN.$scenario.getCityName())), $instance.position);
+  }
+}
+
+$price = 3500000;
+
+with ($querySound = new_sound(MAIN.$desktop)) {
+  .load("/metro/sounds/3. Theatre (short).wav");
+  .volume = 1.0;
+  .relative = true;
+}
+
+event this.onDestroy::() {
+  delete $querySound;
+}
+

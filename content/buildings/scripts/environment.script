@@ -1,0 +1,41 @@
+echo "Loading " +this.scriptFilename;
+$grid = MAIN.$grid;
+$level = MAIN.$level;
+
+$level.loadBuilding("workplace","officebuilding07a","/addons/buildings/officebuilding07a/apartmentbldg02", 7, 6);
+
+$level.loadBuilding("leisure","barpub2","/addons/buildings/barpub2/golfclub", 13, 10);
+
+$level.loadBuilding("leisure", "paramount-hotel", "/addons/buildings/paramount_hotel/office_building05");
+
+$level.loadBuilding("harbour", "coastguard1", "/addons/buildings/coastguard/tower", 11, 6);
+
+$level.loadBuilding("leisure", "Budget-hotel", "/addons/buildings/tiny_hotel/cityhouse02", 4, 5);
+
+$level.loadBuilding("leisure","cityBar","/addons/buildings/cityBar/cityhouse01", 4, 5);
+
+$level.loadBuilding("leisure", "concertHall", "/addons/buildings/concertHall/theatre");
+
+$level.loadBuilding("leisure", "barHotel", "/addons/buildings/barHotel/cornerhouse05", 6, 6);
+
+$level.loadBuilding("leisure", "bowlingAlley", "/addons/buildings/bowlingAlley/grocery", 18, 11);
+
+$level.loadBuilding("leisure", "plaza_hotel", "/addons/buildings/plazaHotel/officebuilding04", 14, 10);
+
+$level.loadBuilding("leisure", "grandHotel", "/addons/buildings/grandHotel/med_officebldg01", 8, 10, 5, 8);
+
+$level.loadBuilding("harbour", "boatShed", "/addons/buildings/boatShed/small-hangar");
+
+$level.loadBuilding("harbour", "Yacht Club", "/addons/buildings/yachtClub/small-terminal");
+
+$level.loadBuilding("harbour", "marinaOffice", "/addons/buildings/marinaOffice/grocery", 18, 11);
+
+$level.loadProp("harbour", "cruiserstatic", "/addons/buildings/harbor/cruiser/cruiser", true);
+
+$level.loadProp("harbour", "motorboatst01a", "/addons/buildings/harbor/motorboat/motorboat01a", true);
+
+$level.loadProp("harbour", "motorboatst01b", "/addons/buildings/harbor/motorboat/motorboat01b", true);
+
+$level.loadProp("harbour", "motorboatst02", "/addons/buildings/harbor/motorboat/motorboat02", true);
+
+echo "Done loading " + this.scriptFilename;

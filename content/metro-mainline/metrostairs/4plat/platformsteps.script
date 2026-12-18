@@ -1,0 +1,10 @@
+this.width = 6;
+this.height = 2;
+this.length = 12;
+this.flags = GRID_ITEM_LOCK_GROUND;
+this.diagonals = 0x0000;
+this.storeMesh = false;
+this.vertexGeneration = true;
+this.displayName = "6TrackBridge";
+
+//$level.loadProp("Randoms", "trackbridge1", "/addons/SM-Randomprops/platformsteps");

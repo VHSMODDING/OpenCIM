@@ -1,0 +1,12 @@
+this.width = 8;
+this.height = 1;
+this.length = 2;
+this.flags = GRID_ITEM_LOCK_GROUND ;
+this.diagonals = 0x0000;
+this.storeMesh = true;
+this.vertexGeneration = true;
+this.offsetx = 1;
+this.offsetz = 0;
+this.displayName = "universal short roof B";
+
+echo "Done loading " + this.scriptFilename;

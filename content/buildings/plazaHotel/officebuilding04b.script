@@ -1,0 +1,32 @@
+this.width = 17;
+this.height = 19;
+this.length = 17;
+this.flags = GRID_ITEM_COVER | GRID_ITEM_LOCK_GROUND | GRID_ITEM_ENABLE_BASE;
+this.diagonals = 0xA7A7;
+this.vertexGeneration = true;
+this.type = GRID_ITEM_BUILDING;
+
+this.displayName = MAIN.$strings.$building_plazaHotel;
+
+$occupations = [];
+$occupations[GRID_CITIZEN_BLUE_COLLAR] = MAIN.$strings.$occupation_hotel_bluecollar;
+$occupations[GRID_CITIZEN_WHITE_COLLAR] = MAIN.$strings.$occupation_hotel_whitecollar;
+$occupations[GRID_CITIZEN_BUSINESS] = MAIN.$strings.$occupation_hotel_business;
+$occupations[GRID_CITIZEN_STUDENT] = MAIN.$strings.$occupation_hotel_student;
+
+$objectinfoPattern = MAIN.$strings.$objectinfo_lastMonth_pattern;
+$objectinfoText = MAIN.$strings.$objectinfo_plazaHotel;
+$objectinfoRange = [40, 80];
+
+$appearanceYear = 1965;
+
+with ($querySound = new_sound(MAIN.$desktop)) {
+  .load("/metro/sounds/3. Office.wav");
+  .volume = 1.0;
+  .relative = true;
+}
+
+event this.onDestroy::() {
+  delete $querySound;
+}
+

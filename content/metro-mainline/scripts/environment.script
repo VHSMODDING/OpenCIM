@@ -1,0 +1,133 @@
+//version6a
+$grid = MAIN.$grid;
+$level = MAIN.$level;
+$grid.loadGridObject("terminalS-track2", "addons/metro-mainline/terminal-track.object");
+$grid.loadGridObject("terminalS-platform-a2", "addons/metro-mainline/terminal-platform-a.object");
+$grid.loadGridObject("terminalS-platform-b2", "addons/metro-mainline/terminal-platform-b.object");
+$grid.loadGridObject("stationS-track2", "addons/metro-mainline/station-track.object");
+//$grid.loadGridObject("terminalS-platform-a3", "addons/metro-mainline/terminal-platform-a.object");
+//$grid.loadGridObject("terminalS-platform-b3", "addons/metro-mainline/terminal-platform-b.object");
+//$grid.loadGridObject("mainlineS-track2", "addons/metro-mainline/terminal-track.object");
+//$grid.loadGridObject("mainlineS-platform-a2", "addons/metro-mainline/terminal-platform-a.object");
+//$//grid.loadGridObject("mainlineS-platform-b2", "addons/metro-mainline/terminal-platform-b.object");
+//$grid.loadGridObject("mainlineS-track5", "addons/metro-mainline/station-track.object");
+//$grid.loadGridObject("mainlineS-platform-a3", "addons/metro-mainline/terminal-platform-a.object");
+//$grid.loadGridObject("mainlineS-platform-b3", "addons/metro-mainline/terminal-platform-b.object");
+
+$level.loadBuilding("Metro", "sm Mainline City Station", "/addons/metro-mainline/metro_mainline7");
+$level.loadBuilding("Metro", "smMetro_Terminal", "/addons/metro-mainline/railway-terminal");
+$level.loadBuilding("Metro", "sm MetroMainline 6track", "/addons/metro-mainline/metro_mainline6t");
+$level.loadBuilding("Metro", "SMterminal3t canopies", "/addons/metro-mainline/SMterminal3tc");
+$level.loadBuilding("Metro", "SM Trad metro station", "/addons/metro-mainline/railway-station");
+$level.loadBuilding("Metro", "SM  metro 2 station", "/addons/metro-mainline/metro2station");
+$level.loadBuilding("Metro", "SM  metro 1 station", "/addons/metro-mainline/metro1station");
+$level.loadBuilding("Metro", "SM  meterm 1 station", "/addons/metro-mainline/terminal1station");
+$level.loadBuilding("Metro", "SM stackable metro station", "/addons/metro-mainline/stackastation");
+$level.loadBuilding("Metro", "SM stackable metro terminal", "/addons/metro-mainline/stackaterminal");
+//STATION ESSENTIALS STEPS AND ROOFING
+$grid.loadGridObject("termbuffer1", "addons/metro-mainline/bufferstop/double_deadend.object");
+//$grid.loadGridObject("platformsteps2", "addons/metro-mainline/metrostairs/platformsteps.object");
+//$grid.loadGridObject("platformsteps3", "addons/metro-mainline/metrostairs/platformsteps2t.object");
+$grid.loadGridObject("sidesteps3", "addons/metro-mainline/metrostairs/sidesteps1.object");
+$grid.loadGridObject("sidesteps4", "addons/metro-mainline/metrostairs/sidesteps2.object");
+$grid.loadGridObject("platformroof1", "addons/metro-mainline/metrostairs/platformroof1.object");
+$grid.loadGridObject("platformroof2", "addons/metro-mainline/metrostairs/platformroof2.object");
+$grid.loadGridObject("platformroof3", "addons/metro-mainline/metrostairs/platformroof3.object");
+$grid.loadGridObject("oldstreetlamp2", "metro/objects/city-props2/oldstreetlamp.object");
+$grid.loadGridObject("streetclock2", "metro/objects/city-props2/streetclock.object");
+$grid.loadGridObject("tracksteps2t", "addons/metro-mainline/metrostairs/platformsteps-r01.object");
+//custumroofing
+$level.loadProp("Metro-props","platformroof1p", "/addons/metro-mainline/metrostairs/platformroof1");
+$level.loadProp("Metro-props","platformroof2p", "/addons/metro-mainline/metrostairs/platformroof2");
+$level.loadProp("Metro-props","platformroof3p", "/addons/metro-mainline/metrostairs/platformroof3");
+$level.loadProp("Metro-props", "universal roof-stop", "/addons/metro-mainline/metrostairs/modroofs/unilid");
+$level.loadProp("Metro-props", "universal roof-stop B", "/addons/metro-mainline/metrostairs/modroofs/unilidB");
+$level.loadProp("Metro-props", "plaform roof ultra short", "/addons/metro-mainline/metrostairs/modroofs/lidXSS");
+$level.loadProp("Metro-props", "plaform roof ultra short B", "/addons/metro-mainline/metrostairs/modroofs/lidXSSB");
+$level.loadProp("Metro-props", "plaform roof std ", "/addons/metro-mainline/metrostairs/modroofs/platformroof00amod");
+$level.loadProp("Metro-props", "plaform roof std B", "/addons/metro-mainline/metrostairs/modroofs/platformroof00amodB");
+$level.loadProp("Metro-props", "platformSteps 1 track", "/addons/metro-mainline/metrostairs/platformsteps-r");
+$level.loadProp("Metro-props", "Steps 1 track shallow", "/addons/metro-mainline/metrostairs/platformsteps-r01");
+//green
+$level.loadProp("Metro-props","uniGREEN roof-stop", "/addons/metro-mainline/metrostairs/modroofGR/unilid");
+$level.loadProp("Metro-props","uniGREEN roof-stop B", "/addons/metro-mainline/metrostairs/modroofGR/unilidB");
+$level.loadProp("Metro-props","plafGREEN roof ultra short", "/addons/metro-mainline/metrostairs/modroofGR/lidXSS");
+$level.loadProp("Metro-props","plafGREEN roof ultra short B", "/addons/metro-mainline/metrostairs/modroofGR/lidXSSB");
+$level.loadProp("Metro-props","plafGREEN roof std ", "/addons/metro-mainline/metrostairs/modroofGR/platformroof00amod");
+$level.loadProp("Metro-props","plafGREEN roof std B", "/addons/metro-mainline/metrostairs/modroofGR/platformroof00amodB");
+//black
+$level.loadProp("Metro-props","uniBLACK roof-stop", "/addons/metro-mainline/metrostairs/modroofBL/unilid");
+$level.loadProp("Metro-props","uniBLACK roof-stop B", "/addons/metro-mainline/metrostairs/modroofBL/unilidB");
+$level.loadProp("Metro-props","plafBLACK roof ultra short", "/addons/metro-mainline/metrostairs/modroofBL/lidXSS");
+$level.loadProp("Metro-props","plafBLACK roof ultra short B", "/addons/metro-mainline/metrostairs/modroofBL/lidXSSB");
+$level.loadProp("Metro-props","plafBLACK roof std ", "/addons/metro-mainline/metrostairs/modroofBL/platformroof00amod");
+$level.loadProp("Metro-props","plafBLACK roof std B", "/addons/metro-mainline/metrostairs/modroofBL/platformroof00amodB");
+//blue
+$level.loadProp("Metro-props","uniBLU roof-stop", "/addons/metro-mainline/metrostairs/modroofBLU/unilid");
+$level.loadProp("Metro-props","uniBLU roof-stop B", "/addons/metro-mainline/metrostairs/modroofBLU/unilidB");
+$level.loadProp("Metro-props","uniBLU roof ultra short", "/addons/metro-mainline/metrostairs/modroofBLU/lidXSS");
+$level.loadProp("Metro-props","uniBLU roof ultra short B", "/addons/metro-mainline/metrostairs/modroofBLU/lidXSSB");
+$level.loadProp("Metro-props","uniBLU roof std ", "/addons/metro-mainline/metrostairs/modroofBLU/platformroof00amod");
+$level.loadProp("Metro-props","uniBLU roof std B", "/addons/metro-mainline/metrostairs/modroofBLU/platformroof00amodB");
+//ORANGE
+$level.loadProp("Metro-props","uniORNGE roof-stop", "/addons/metro-mainline/metrostairs/modroofOR/unilid");
+$level.loadProp("Metro-props","uniORNGE roof-stop B", "/addons/metro-mainline/metrostairs/modroofOR/unilidB");
+$level.loadProp("Metro-props","uniORNGE roof ultra short", "/addons/metro-mainline/metrostairs/modroofOR/lidXSS");
+$level.loadProp("Metro-props","uniORNGE roof ultra short B", "/addons/metro-mainline/metrostairs/modroofOR/lidXSSB");
+$level.loadProp("Metro-props","uniORNGE roof std ", "/addons/metro-mainline/metrostairs/modroofOR/platformroof00amod");
+$level.loadProp("Metro-props","uniORNGE roof std B", "/addons/metro-mainline/metrostairs/modroofOR/platformroof00amodB");
+//PURPLE
+$level.loadProp("Metro-props","uniPRPLE roof-stop", "/addons/metro-mainline/metrostairs/modroofprp/unilid");
+$level.loadProp("Metro-props","uniPRPLE roof-stop B", "/addons/metro-mainline/metrostairs/modroofprp/unilidB");
+$level.loadProp("Metro-props","uniPRPLE roof ultra short", "/addons/metro-mainline/metrostairs/modroofprp/lidXSS");
+$level.loadProp("Metro-props","uniPRPLE roof ultra short B", "/addons/metro-mainline/metrostairs/modroofprp/lidXSSB");
+$level.loadProp("Metro-props","uniPRPLE roof std ", "/addons/metro-mainline/metrostairs/modroofprp/platformroof00amod");
+$level.loadProp("Metro-props","uniPRPLE roof std B", "/addons/metro-mainline/metrostairs/modroofprp/platformroof00amodB");
+//RED
+$level.loadProp("Metro-props","uniRED roof-stop", "/addons/metro-mainline/metrostairs/modroofRED/unilid");
+$level.loadProp("Metro-props","uniRED  roof-stop B", "/addons/metro-mainline/metrostairs/modroofRED/unilidB");
+$level.loadProp("Metro-props","uniRED  roof ultra short", "/addons/metro-mainline/metrostairs/modroofRED/lidXSS");
+$level.loadProp("Metro-props","uniRED  roof ultra short B", "/addons/metro-mainline/metrostairs/modroofRED/lidXSSB");
+$level.loadProp("Metro-props","uniRED  roof std ", "/addons/metro-mainline/metrostairs/modroofRED/platformroof00amod");
+$level.loadProp("Metro-props","uniRED  roof std B", "/addons/metro-mainline/metrostairs/modroofRED/platformroof00amodB");
+//TEAL
+$level.loadProp("Metro-props","uniTEAL roof-stop", "/addons/metro-mainline/metrostairs/modroofTL/unilid");
+$level.loadProp("Metro-props","uniTEAL roof-stop B", "/addons/metro-mainline/metrostairs/modroofTL/unilidB");
+$level.loadProp("Metro-props","uniTEAL roof ultra short", "/addons/metro-mainline/metrostairs/modroofTL/lidXSS");
+$level.loadProp("Metro-props","uniTEAL roof ultra short B", "/addons/metro-mainline/metrostairs/modroofTL/lidXSSB");
+$level.loadProp("Metro-props","uniTEAL roof std ", "/addons/metro-mainline/metrostairs/modroofTL/platformroof00amod");
+$level.loadProp("Metro-props","uniTEAL roof std B", "/addons/metro-mainline/metrostairs/modroofTL/platformroof00amodB");
+//YELLOW
+$level.loadProp("Metro-props","uniYELL roof-stop", "/addons/metro-mainline/metrostairs/modroofYEL/unilid");
+$level.loadProp("Metro-props","uniYELL roof-stop B", "/addons/metro-mainline/metrostairs/modroofYEL/unilidB");
+$level.loadProp("Metro-props","uniYELL roof ultra short", "/addons/metro-mainline/metrostairs/modroofYEL/lidXSS");
+$level.loadProp("Metro-props","uniYELL roof ultra short B", "/addons/metro-mainline/metrostairs/modroofYEL/lidXSSB");
+$level.loadProp("Metro-props","uniYELL roof std ", "/addons/metro-mainline/metrostairs/modroofYEL/platformroof00amod");
+$level.loadProp("Metro-props","uniYELL roof std B", "/addons/metro-mainline/metrostairs/modroofYEL/platformroof00amodB");
+/*//METROBRIDGES
+$level.loadProp("Metro", "bridge_Mdouble_end", "/addons/metro-mainline/metrobridges/tdouble_end");
+$level.loadProp("Metro", "bridge_Mdouble_end2", "/addons/metro-mainline/metrobridges/tdouble_end2");
+$level.loadProp("Metro", "bridge_Mdouble_gap", "/addons/metro-mainline/metrobridges/tdouble_gap");
+$level.loadProp("Metro", "bridge_Mdouble2_end", "/addons/metro-mainline/metrobridges/tdouble2_end");
+$level.loadProp("Metro", "bridge_Mdouble2_end2", "/addons/metro-mainline/metrobridges/tdouble2_end2");
+$level.loadProp("Metro", "bridge_Mdouble2_gap", "/addons/metro-mainline/metrobridges/tdouble2_gap");
+
+$level.loadProp("Metro", "bridge_Mdouble3_end", "/addons/metro-mainline/metrobridges/tdouble3_end");
+$level.loadProp("Metro", "bridge_Mdouble3_end2", "/addons/metro-mainline/metrobridges/tdouble3_end2");
+$level.loadProp("Metro", "bridge_Mdouble3_gap", "/addons/metro-mainline/metrobridges/tdouble3_gap");
+$level.loadProp("Metro", "bridge_Mslope_slope", "/addons/metro-mainline/metrobridges/metroe_slope");
+$level.loadProp("Metro", "bridge_Mslope_slope2", "/addons/metro-mainline/metrobridges/metrog_slope");
+*/
+//FOOTBRIDGES
+$level.loadProp("Randoms", "small_footbridge1", "/addons/metro-mainline/footbridges/small_footbridge1");
+$level.loadProp("Randoms", "large_footbridge1", "/addons/metro-mainline/footbridges/large_footbridge1");
+$level.loadProp("Randoms", "footbridge_avenue", "/addons/metro-mainline/footbridges/footbridge_avenue");
+$level.loadProp("Randoms", "expressfootbridge1", "/addons/metro-mainline/footbridges/expressfootbridge1");
+//SINGLE ARCHES
+$level.loadProp("Randoms", "smallArchbridge", "/addons/metro-mainline/footbridges/smallarch");
+$level.loadProp("Randoms", "medArchbridge", "/addons/metro-mainline/footbridges/medarch");
+$level.loadProp("Randoms", "largeArchbridge", "/addons/metro-mainline/footbridges/largearch");
+//TERMINAL ROOFS
+//moved
+$level.loadProp("Randoms", "trackbridge1", "/addons/metro-mainline/metrostairs/4plat/platformsteps");
+echo "Done loading " + this.scriptFilename;

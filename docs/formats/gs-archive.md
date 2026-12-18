@@ -1,6 +1,6 @@
 # GS archive (`.gs`)
 
-Verified on 11 archives: all 13,708 entries decompress to their exact size.
+Verified on the installed Collection archives: all 20,698 mounted files passed the archive and format integrity check.
 
 | Offset | Type | Content |
 |---|---|---|
@@ -19,7 +19,9 @@ Verified on 11 archives: all 13,708 entries decompress to their exact size.
 | `0x01140000` | Optional. char[128] complete folder, empty for the root |
 | `0x01120000` | One entry |
 
-With neither location chunk, files appear in a folder named after the archive. `metro.gs` is the only case.
+With neither location chunk, files appear in a folder named after the archive. `metro.gs` is the only case among the
+game's archives. Add-ons made outside the studio do the same, and in the `addons` folder the engine puts them in
+`addons/<name>/`: Line Statistics Plus and Schwebebahn refer to their files there.
 
 Entry, 0x90 bytes:
 
@@ -33,7 +35,8 @@ Entry, 0x90 bytes:
 
 ## Data, chunk `0x01200000`
 
-One zlib stream per entry, aligned on 4 bytes. There is no encryption.
+One zlib stream per entry, aligned on 4 bytes. There is no encryption. In the game's archives the data chunk ends with
+the root. Line Statistics Plus declares it 16 bytes short; its entries still end within the root, and the game reads it.
 
 The first 4 bytes of an entry are not checked by OpenCiM.
 

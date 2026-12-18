@@ -1,0 +1,46 @@
+this.width = 9;
+this.height = 6;
+this.length = 9;
+this.flags = GRID_ITEM_COVER | GRID_ITEM_LOCK_GROUND | GRID_ITEM_ENABLE_BASE;
+this.diagonals = 0x5454;
+this.vertexGeneration = true;
+this.type = GRID_ITEM_BUILDING;
+
+
+this.displayName = MAIN.$strings.$building_officebuilding07a;
+
+
+
+
+this.addWorkPlaces(GRID_CITIZEN_WHITE_COLLAR, 85);
+this.addWorkPlaces(GRID_CITIZEN_STUDENT, 20);
+this.addWorkPlaces(GRID_CITIZEN_BLUE_COLLAR, 25);
+this.addWorkPlaces(GRID_CITIZEN_BUSINESS, 5);
+this.addVisitPlaces(GRID_VISIT_LEISURE, 1);
+this.addVisitPlaces(GRID_VISIT_DELIVERY, 3);
+this.addVisitPlaces(GRID_VISIT_EMERGENCY, 3);
+
+
+$occupations = [];
+$occupations[GRID_CITIZEN_BLUE_COLLAR] = MAIN.$strings.$occupation_office_bluecollar;
+$occupations[GRID_CITIZEN_WHITE_COLLAR] = MAIN.$strings.$occupation_office_whitecollar;
+$occupations[GRID_CITIZEN_BUSINESS] = MAIN.$strings.$occupation_office_business;
+$occupations[GRID_CITIZEN_STUDENT] = MAIN.$strings.$occupation_office_student;
+
+$objectinfoPattern = MAIN.$strings.$objectinfo_lastMonth_pattern;
+$objectinfoText = MAIN.$strings.$objectinfo_officebuilding07;
+$objectinfoRange = [3, 15];
+
+$appearanceYear = 1965;
+
+with ($querySound = new_sound(MAIN.$desktop)) {
+  .load("/metro/sounds/3. Office.wav");
+  .volume = 1.0;
+  .relative = true;
+}
+
+event this.onDestroy::() {
+  delete $querySound;
+}
+
+

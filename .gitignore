@@ -10,8 +10,14 @@ compile_commands.json
 *.gs
 *.grid
 *.dds
+!/src/ui/assets/kofi.dds
+!/src/ui/assets/open-logo.dds
 *.object
 *.material
 *.scenario
 *.timeline
 /extracted/
+
+# OpenCiM's built-in content (stations, buildings, panels) is part of the
+# project, whatever the extensions above.
+!/content/**

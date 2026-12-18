@@ -1,0 +1,12 @@
+this.width = 1;
+this.height = 5;
+this.length = 1;
+this.flags = GRID_ITEM_SHOW_CHARACTER;
+this.diagonals = 0x0000;
+//this.vertexGeneration = true;
+this.type = GRID_ITEM_MARKER;
+this.displayName = "Magnet";
+
+this.addVisitPlaces(GRID_VISIT_SHOPPING, 12);
+
+$price = 1337;

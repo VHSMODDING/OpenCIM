@@ -93,4 +93,27 @@ TEST_CASE("the last mount wins and loose add-ons are read") {
     CHECK_THROWS_AS(vfs.read("addons/mod/none.txt"), FormatError);
 }
 
+
+TEST_CASE("add-on archives without a folder go to addons, and OpenCiM's content comes last") {
+    synthetic::TempDir dir;
+    dir.write("data/addons/Schwebebahn.gs", synthetic::archive({{"scripts/environment.script", "game"}, {"track.object", "x"}}));
+    dir.write("data/addons/located.gs", synthetic::archive({{"a.txt", "a"}}, Mount::Parent, "addons/"));
+    dir.write("content/extra.gs", synthetic::archive({{"scripts/environment.script", "mod"}}));
+    dir.write("content/Schwebebahn/scripts/environment.script", "replaced");
+    Vfs vfs;
+    CHECK(vfs.mountGame(dir.path / "data", dir.path / "content") == 3);
+    CHECK(vfs.readText("addons/schwebebahn/track.object") == "x");
+    CHECK(vfs.readText("addons/located/a.txt") == "a");
+    CHECK(vfs.readText("addons/extra/scripts/environment.script") == "mod");
+    CHECK(vfs.readText("addons/Schwebebahn/scripts/environment.script") == "replaced");
+    CHECK_FALSE(vfs.exists("Schwebebahn/track.object"));
+}
+
+TEST_CASE("only the top scripts of an add-on are its own") {
+    CHECK(Vfs::isAddonFile("addons/tokyo/scripts/environment.script", "scripts/environment.script"));
+    CHECK_FALSE(Vfs::isAddonFile("addons/metro-mainline/footbridges/scripts/environment.script", "scripts/environment.script"));
+    CHECK_FALSE(Vfs::isAddonFile("addons/scripts/environment.script", "scripts/environment.script"));
+    CHECK_FALSE(Vfs::isAddonFile("metro/scripts/environment.script", "scripts/environment.script"));
+}
+
 }

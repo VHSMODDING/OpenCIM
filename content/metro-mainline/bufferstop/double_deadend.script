@@ -1,0 +1,15 @@
+this.width = 3;
+this.length = 2;
+//this.flags = GRID_ITEM_COVER | GRID_ITEM_LOCK_GROUND;
+//this.connections = 0x04000000;
+//this.type = GRID_ITEM_DOUBLE_TRACK;
+//this.storeMesh = true;
+
+this.offsetx = 1;
+this.offsetz = 1;
+this.displayName = "SM TerminalStop1";
+event this.onLoaded::() {
+ this.setPathFlags("t-a0", GRID_PATH_START | GRID_PATH_PARK);
+  this.setPathFlags("t-b0", GRID_PATH_END | GRID_PATH_PARK);
+}
+

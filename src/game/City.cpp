@@ -125,6 +125,9 @@ City City::load(const Vfs& vfs, std::string_view mapPath, std::uint32_t day) {
     }
     City city = build(std::move(map), std::move(catalog), vfs, mapPath);
     city.day = at;
+    // The timeline counts days from 1 January 1920 (day 701265 in the
+    // game's civil calendar). Start the inhabitants in the requested year.
+    city.location.year = yearOfDay(701265L + static_cast<long>(day));
     return city;
 }
 

@@ -1,0 +1,3 @@
+$grid = MAIN.$grid;
+$level = MAIN.$level;
+$level.loadProp("misc", "magnet", "/addons/besuchermagnet/objects/misc/magnet", true);

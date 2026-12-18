@@ -15,6 +15,9 @@ struct GraphicsSettings {
     bool vsync = true;
     bool lightModels = true; ///< the game's lighter meshes further than 300 m, as the original does
     int renderScale = 100;   ///< resolution of the city in percent of the window's, 50 to 100
+    /// How far vehicles and people stay drawn, in percent of the original's
+    /// distance (100: hidden once smaller than a few pixels), 100 to 400.
+    int agentDistance = 100;
 
     /// Reads the variables it finds in `script`, and limits them to valid values.
     void read(std::string_view script);

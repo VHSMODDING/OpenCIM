@@ -38,6 +38,11 @@ int yearOfDay(long day) { return dateOfDay(day).year; }
 
 int eraOfYear(int year) { return year < 1945 ? 1 : year < 1970 ? 2 : year < 1995 ? 3 : 4; }
 
+unsigned vehicleEraMask(int year) {
+    return (year <= 1947 ? 1u : 0u) | (year >= 1943 && year <= 1972 ? 2u : 0u) |
+           (year >= 1968 && year <= 1997 ? 4u : 0u) | (year >= 1993 ? 8u : 0u);
+}
+
 Vec3 sunDirection(float hour, float latitudeDegrees) {
     const float angle = (hour - 12) / 12 * kPi, latitude = latitudeDegrees / 180 * kPi;
     // x is east and z is south.
@@ -51,6 +56,7 @@ float Location::darkness() const {
 
 Location Location::load(const Vfs& vfs, std::string_view mapPath, const std::string& folder) {
     Location l;
+    l.region = folder.substr(folder.find_last_of('/') + 1);
     try {
         const std::string s = stripComments(vfs.readText(folder + "/location.script"));
         int h = 0, m = 0;

@@ -1,0 +1,110 @@
+$LCM_hint = "Gestionnaire des couleurs de lignes";
+$LCM_Title = "  Couleurs des lignes";
+$LCM_Button_RestoreColor_hint = "Rétablir la couleur de la ligne choisie.";
+$LCM_Button_ShowMixer_hint = "Afficher le mélangeur de couleurs";
+$LCM_Button_ShowOption_hint = "Afficher les options";
+$LCM_Button_Random_hint = "Couleur au hasard.";
+$LCM_Button_ToSlot_hint = "Mettre la couleur mélangée sur le bouton choisi.";
+$LCM_Button_ToLine_hint = "Mettre la couleur mélangée sur la ligne choisie.";
+$LCM_PageBar_hint = "Page 1 : couleurs prédéfinies (modifiables)\n
+    Clic gauche : couleur du bouton vers la ligne ;\n
+    Clic milieu : couleur de la ligne vers le bouton (si la ligne en a une) ;\n
+    Clic droit : couleur RVB mélangée vers le bouton.\n
+Page 2 : couleurs des compagnies (non modifiables)\n
+    Clic gauche : couleur du bouton vers la ligne.\n
+    Bouton \"C\" : rétablir la couleur de la ligne choisie.";
+$LCM_OptionArea_hint = "Faites glisser le panneau pour le déplacer.\nClic milieu pour le fermer.";
+$LCM_OptionFlag_hints = ["Couleur de peinture des véhicules", "Couleur du trajet sur la carte", "Couleur du nom de la ligne", "Couleur du préfixe du nom", "Couleur du nom dans la bulle"];
+$LCM_TracerNameColor_hint = "Colorer le nom de la ligne dans la bulle des véhicules, style 2\n(le style se choisit dans Statistiques des lignes)";
+$LCM_Button_ResetColor_hint = "Rétablir la couleur de toutes les lignes";
+$LCM_ResetAllColorConfirm = "Rétablir la couleur\nde toutes les lignes.\nConfirmer ?";
+$LCM_Button_ResetColorForType_hint = "Rétablir la couleur des lignes du type de véhicule choisi (dans le panneau des lignes)";
+$LCM_ResetAllColorForTypeConfirm = "Rétablir la couleur des\nlignes du type de véhicule\nchoisi (panneau des lignes).\nConfirmer ?";
+
+$LspHint = "Statistiques des lignes";
+$LspTitle = "Statistiques des lignes";
+
+$tableButton_hint = "Afficher le tableau.";
+$graphButton_hint = "Afficher les graphiques et changer leur disposition";
+$optionButton_hint = "Afficher les options.\nLes réglages sont enregistrés.";
+
+$manageVehicleButton_hint = "Afficher les véhicules de la ligne.";
+$cameraButton_hint = "Centrer la caméra sur la ligne quand vous cliquez sur son nom.\nUn clic milieu sur le nom fait de même.";
+
+$optionLayer_TitleBarText = "  Options";
+$categoryButtonText = ["Général", "Tableau", "Graphique", "Autres"];
+$hotKey_hint = "   Raccourci :";
+$hotKeyChanging_hint = "APPUYEZ SUR UNE TOUCHE !\nToutes les touches sauf celles de la souris.\nÉchap pour annuler.";
+$toggleColumnHint = "Clic droit pour afficher ou masquer la colonne.";
+
+$COLOR = "Couleur";
+$COLORON = "Couleur oui";
+$COLOROFF = "Couleur non";
+$DEFAULT = "Défaut";
+$ALLON = "Tout afficher";
+$ALLOFF = "Tout masquer";
+
+$ON = "Oui";
+$OFF = "Non";
+$optionFlag_hints = ["La caméra va d'elle-même sur la ligne choisie.",
+		"La caméra recule quand elle va sur une ligne.",
+		"Afficher ce panneau à la fin de chaque mois.",
+		"Masquer le tableau pendant l'affichage des graphiques.",
+		"Même échelle verticale des graphiques pour chaque type de véhicule.",
+		"Hauteur des lignes du tableau automatique.",
+		"Couleur du nom de ligne selon : (Oui : le type de véhicule ; Non : le gestionnaire des couleurs).",
+		"Boutons en plus dans le panneau des lignes et celui des véhicules.",
+		"Montrer le trajet sur la mini-carte au survol du bouton d'une ligne.",
+		"Bulle des véhicules personnalisée.",
+		"Clic gauche sur la bulle d'un véhicule pour choisir sa ligne.",
+		"Clic droit sur la bulle d'un véhicule pour ouvrir ses véhicules."];
+
+$optionSlider_hints = ["Hauteur du panneau.",
+						"Couleur du panneau.",
+						"Transparence du panneau.",
+						"Transparence des boutons de lignes.",
+						"Hauteur des lignes du tableau, à la main.",
+						"Transparence du fond des graphiques.",
+						"Zoom utilisé quand la caméra va sur une ligne."];
+
+$hint_prefix = "  Astuce :   ";
+$optionLayer_hints = ["Clic milieu sur le nom d'une ligne pour y amener la caméra.",
+						"Clic droit sur le nom d'une ligne pour afficher ou masquer son graphique.",
+						"Faites glisser n'importe où pour déplacer le panneau.",
+						"Clic milieu n'importe où pour masquer le panneau."];
+
+$sortButtons_hint = ["Trier par passagers (tous)",
+	"Trier par passagers normaux\n(ayant acheté un billet)",
+	"Trier par fraudeurs pris\n(recettes des amendes)",
+	"Trier par fraudeurs\n(sans recette)",
+	"Trier par passagers en correspondance\n(billet déjà payé)",
+	"Trier par passagers en attente en moyenne.\nLa couleur du texte donne leur humeur moyenne.",
+	"Trier par véhicules",
+	"Trier par arrêts",
+	"Trier par recettes (toutes)",
+	"Trier par recettes des billets",
+	"Trier par recettes des amendes",
+	"Trier par manque à gagner\n(correspondances et fraudeurs)",
+	"Trier par coût de l'énergie",
+	"Trier par entretien des véhicules",
+	"Trier par entretien des arrêts",
+	"Trier par salaires de tout le personnel",
+	"Trier par coûts (tous)",
+	"Trier par bénéfice",
+	"Trier par bénéfice par passager\n(bénéfice / tous les passagers)"];
+$sortResetButton_hint = "Revenir à l'ordre du panneau des lignes";
+
+$graphTitleText = ["Passagers en attente en moyenne", "Passagers (tous)", "Passagers normaux", "Fraudeurs pris", "Fraudeurs", "Passagers en correspondance", "Recettes", "Recettes des billets", "Recettes des amendes", "Manque à gagner", "Coûts (tous)", "Bénéfice", "Bénéfice par passager"];
+$graphTypeButtons_hint = ["Graphique des passagers en attente en moyenne",
+			"Graphique des passagers (tous)",
+			"Graphique des passagers normaux",
+			"Graphique des fraudeurs pris",
+			"Graphique des fraudeurs",
+			"Graphique des passagers en correspondance",
+			"Graphique des recettes (toutes)",
+			"Graphique des recettes des billets",
+			"Graphique des recettes des amendes",
+			"Graphique du manque à gagner",
+			"Graphique des coûts (tous)",
+			"Graphique du bénéfice",
+			"Graphique du bénéfice par passager"];

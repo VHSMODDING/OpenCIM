@@ -2,6 +2,7 @@
 // Controls of the game's interface, without the game's files.
 #include "game/GraphicsSettings.h"
 #include "ui/GraphicsMenu.h"
+#include "ui/MainMenu.h"
 #include "ui/UiEngine.h"
 
 #include <doctest/doctest.h>
@@ -59,10 +60,13 @@ TEST_CASE("graphics settings are read from the game's settings file and written 
     g.shadows = 1;
     g.lightModels = false;
     g.renderScale = 75;
+    g.agentDistance = 250;
     const std::string written = g.writeTo(file);
+    CHECK(written.find("$agentDistance = 250;") != std::string::npos);
     CHECK(written.find("$shadows = 1;\n$shadowsOfOthers = 5;") != std::string::npos);
     CHECK(written.find("$language = \"fr\";") != std::string::npos);
-    CHECK(written.ends_with("$lightModels = false;\n$renderScale = 75;\n"));
+    CHECK(written.find("$lightModels = false;\n") != std::string::npos);
+    CHECK(written.find("$renderScale = 75;\n") != std::string::npos);
     GraphicsSettings again;
     again.read(written);
     CHECK(again == g);
@@ -74,4 +78,29 @@ TEST_CASE("only the expected graphics menu is extended") {
     const std::string menu = extendGraphicsMenu("with ($okButton = 1) {}\nfunction save() { $settings.exportVariables(\"vsync\"); }");
     CHECK(menu.find("function setLightModels") < menu.find("with ($okButton"));
     CHECK(menu.find("exportVariables(\"lightModels\"") < menu.find("exportVariables(\"vsync\""));
+}
+
+TEST_CASE("the original main menu gets a localized Ko-fi support link") {
+    const std::string menu = R"(
+event this.enter::["MainMenu"]() {
+  $menu.createButton($strings.$menu_exit_button, "exit");
+}
+)";
+    const std::string extended = extendMainMenuActions(menu);
+    CHECK(extended.find("$menu.createButton($supportText, \"support\")") < extended.find("$menu.createButton($strings.$menu_exit_button"));
+    CHECK(extended.find("Soutenez-moi") != std::string::npos);
+    CHECK(extended.find("Unterstütze mich") != std::string::npos);
+    CHECK(extended.find("Apóyame") != std::string::npos);
+    CHECK(extended.find("Ko-fiで支援する") != std::string::npos);
+    CHECK(extendMainMenuActions(extended) == extended);
+    CHECK(extendMainMenuActions("not a main menu") == "not a main menu");
+    const auto button = extendMainMenuScript("function buttonClick($text, $actionName) {}\nif ($icon && file_exists(\"test\")) {}");
+    CHECK(button.find("https://ko-fi.com/vhsmodding") != std::string::npos);
+    CHECK(button.find("new_kofi_icon()") != std::string::npos);
+    CHECK(extendMainMenuScript(button) == button);
+    CHECK(extendMainMenuScript("not a main menu") == "not a main menu");
+    const auto texture = supportIcon();
+    CHECK(texture->width == 64);
+    CHECK(texture->height == 52);
+    CHECK(texture->pixels.size() == 64 * 52);
 }

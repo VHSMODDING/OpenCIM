@@ -1,0 +1,8 @@
+$grid = MAIN.$grid;
+$level = MAIN.$level;
+$level.loadBuilding("skyscrapers", "pcnt_tower", "/addons/rychu_skyscrapers/objects/misc/pcnt_tower/pcnt_tower", 9, 9);
+
+$level.loadBuilding("skyscrapers", "rychu_tower", "/addons/rychu_skyscrapers/objects/misc/rychu_tower/rychu_tower");
+$level.loadBuilding("skyscrapers", "rychu_tower_brigde", "/addons/rychu_skyscrapers/objects/misc/rychu_tower/rychu_tower_bridge");
+
+$level.loadBuilding("skyscrapers", "hotel_westin_warsaw", "/addons/rychu_skyscrapers/objects/misc/westin_warsaw/westin", 9, 14);

@@ -327,7 +327,10 @@ GridPlayer::Project GridPlayer::projectTracks() const {
     const auto at = pointed();
     if (!at || !start_) return p;
     const std::int64_t kind = whole(*this, "toolMode"), level = whole(*this, "toolSize");
-    const auto what = kind == 7 ? MetroLayout::Kind::Ground : kind == 9 ? MetroLayout::Kind::Elevated : MetroLayout::Kind::Subway; // GRIDMETRO_*
+    // GRIDMETRO_*; toolType is selectTool's variation, 1 for Tokyo's monorail.
+    const auto what = kind == 7   ? MetroLayout::Kind::Ground
+                      : kind == 9 ? (whole(*this, "toolType") == 1 ? MetroLayout::Kind::Mono : MetroLayout::Kind::Elevated)
+                                  : MetroLayout::Kind::Subway;
     show(p, engine.grid()->simulation()->planMetro(*start_, *at, what, level < 0 ? static_cast<int>(level) : MetroLayout::kDefaultLevel));
     return p;
 }

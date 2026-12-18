@@ -467,7 +467,8 @@ private:
         static constexpr std::array<std::pair<std::string_view, Kind>, 4> kWords = {
             std::pair{"load", Kind::Load}, {"defined", Kind::Defined}, {"keys", Kind::Keys}, {"values", Kind::Values}};
         for (const auto& [word, kind] : kWords)
-            if (isWord(word) && !is("(", 1) && (kind == Kind::Defined || !is(".", 1)) && !is(",", 1) && !is(")", 1) && !is(";", 1)) {
+            // `load ($path)` is the operator too (Line Statistics Plus): no function bears its name.
+            if (isWord(word) && (kind == Kind::Load || !is("(", 1)) && (kind == Kind::Defined || !is(".", 1)) && !is(",", 1) && !is(")", 1) && !is(";", 1)) {
                 NodePtr n = make(kind);
                 ++at_;
                 if (kind == Kind::Load && peek().type == Token::Type::String && is("::", 1)) {

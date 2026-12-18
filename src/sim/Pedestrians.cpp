@@ -73,28 +73,64 @@ std::int64_t Pavements::closest(Vec3 point, int reach) const {
 }
 
 std::vector<std::uint32_t> Pavements::path(std::uint32_t from, std::uint32_t to) const {
-    struct Node { float cost; std::uint32_t before; bool done; };
-    std::unordered_map<std::uint32_t, Node> nodes;
+    // The cells reached so far, kept from one search to the next: a cell
+    // counts only when it carries the number of this search.
+    Search& s = search_;
+    if (s.seen.size() != cost.size()) {
+        s.seen.assign(cost.size(), 0);
+        s.cost.resize(cost.size());
+        s.before.resize(cost.size());
+        s.done.resize(cost.size());
+        s.round = 0;
+    }
+    if (++s.round == 0) {
+        std::fill(s.seen.begin(), s.seen.end(), 0);
+        s.round = 1;
+    }
+    struct Node {
+        float& cost;
+        std::uint32_t& before;
+        std::uint8_t& done;
+    };
+    const auto known = [&](std::uint32_t k) { return s.seen[k] == s.round; };
+    const auto node = [&](std::uint32_t k) { return Node{s.cost[k], s.before[k], s.done[k]}; };
+    const auto reach = [&](std::uint32_t k, float c, std::uint32_t b) {
+        s.seen[k] = s.round;
+        s.cost[k] = c;
+        s.before[k] = b;
+        s.done[k] = 0;
+    };
     using Entry = std::pair<float, std::uint32_t>;
-    std::priority_queue<Entry, std::vector<Entry>, std::greater<>> open;
+    s.open.clear();
+    std::priority_queue<Entry, std::vector<Entry>, std::greater<>> open(std::greater<>(), std::move(s.open));
     const int tx = static_cast<int>(to % width), tz = static_cast<int>(to / width);
     const auto left = [&](int x, int z) {
         const auto dx = static_cast<float>(x - tx), dz = static_cast<float>(z - tz);
         return std::sqrt(dx * dx + dz * dz) * kPavement;
     };
-    const float limit = 3 * left(static_cast<int>(from % width), static_cast<int>(from / width)) + 40 * kPavement;
-    nodes[from] = {0, from, false};
+    const float straight = left(static_cast<int>(from % width), static_cast<int>(from / width));
+    // Beyond 250 m (walks that only the realistic city shows), the estimate
+    // weighs half as much again and the detour is shorter: the way found may
+    // be a little longer than the best, but far fewer cells are searched, and
+    // a search that finds nothing gives up sooner (the walker is then there at
+    // once, as in the original).
+    const bool longWalk = straight > 250.0f / cellSize * kPavement;
+    const float greed = longWalk ? 1.5f : 1.0f;
+    const float limit = (longWalk ? 1.6f : 3.0f) * straight + 40 * kPavement;
+    std::size_t budget = longWalk ? static_cast<std::size_t>(straight / kPavement) * 40 : static_cast<std::size_t>(-1);
+    reach(from, 0, from);
     open.push({0, from});
     while (!open.empty()) {
         const std::uint32_t i = open.top().second;
         open.pop();
-        Node& node = nodes[i];
-        if (node.done) continue;
-        node.done = true;
-        const float spent = node.cost;
+        Node n = node(i);
+        if (n.done) continue;
+        n.done = 1;
+        if (budget-- == 0) break;
+        const float spent = n.cost;
         if (i == to) {
             std::vector<std::uint32_t> way;
-            for (std::uint32_t k = to; k != from; k = nodes[k].before) way.push_back(k);
+            for (std::uint32_t k = to; k != from; k = s.before[k]) way.push_back(k);
             return way;
         }
         const int x = static_cast<int>(i % width), z = static_cast<int>(i / width);
@@ -107,14 +143,12 @@ std::vector<std::uint32_t> Pavements::path(std::uint32_t from, std::uint32_t to)
                 if ((!dx && !dz) || !e) continue;
                 if (dx && dz && (!effort(x + dx, z) || !effort(x, z + dz))) continue; // no cutting of corners
                 const float total = spent + static_cast<float>(e) * (dx && dz ? 1.414f : 1.0f);
-                const float guess = total + left(x + dx, z + dz);
-                if (guess > limit) continue;
+                const float rest = left(x + dx, z + dz);
+                if (total + rest > limit) continue;
+                const float guess = total + greed * rest;
                 const std::uint32_t k = static_cast<std::uint32_t>(z + dz) * width + static_cast<std::uint32_t>(x + dx);
-                const auto [it, added] = nodes.try_emplace(k, Node{total, i, false});
-                if (!added) {
-                    if (it->second.done || it->second.cost <= total) continue;
-                    it->second = {total, i, false};
-                }
+                if (known(k) && (s.done[k] || s.cost[k] <= total)) continue;
+                reach(k, total, i);
                 open.push({guess, k});
             }
     }
@@ -167,6 +201,7 @@ bool Pedestrians::depart(std::uint32_t citizen, std::uint8_t kind, Vec3 from, Ve
     p.path = pavements_.path(static_cast<std::uint32_t>(a), static_cast<std::uint32_t>(b));
     if (p.path.empty()) return false;
     p.citizen = citizen;
+    p.serial = ++serial_;
     p.model = static_cast<std::uint16_t>(model);
     p.x = static_cast<int>(a % pavements_.width);
     p.z = static_cast<int>(a / pavements_.width);
@@ -189,6 +224,7 @@ void Pedestrians::setStrollers(std::size_t count) {
         const float pick = random_.unit() * cumulative_.back();
         const auto i = std::min<std::size_t>(static_cast<std::size_t>(std::upper_bound(cumulative_.begin(), cumulative_.end(), pick) - cumulative_.begin()), cells_.size() - 1);
         Person p;
+        p.serial = ++serial_;
         p.model = looks[random_.below(static_cast<std::uint32_t>(looks.size()))];
         p.x = static_cast<int>(cells_[i] % pavements_.width);
         p.z = static_cast<int>(cells_[i] / pavements_.width);
@@ -247,12 +283,14 @@ void Pedestrians::step(float seconds, const std::function<bool(Vec3)>& danger) {
         return c == Pavements::kJunction || c == Pavements::kRoadway;
     };
     std::erase_if(people_, [&](const Person& p) {
-        if (p.citizen == kStroller || !p.path.empty() || length(goal(p) - p.position) > 0.3f) return false;
+        if (p.citizen == kStroller) return false;
+        if (p.age < longest_ && (!p.path.empty() || length(goal(p) - p.position) > 0.3f)) return false;
         arrivals_.push_back(p.citizen);
         return true;
     });
     for (Person& p : people_) {
         const Model& m = models_[p.model];
+        p.age += seconds;
         const Vec3 d = goal(p) - p.position;
         const float distance = length(d), move = m.speed * seconds;
         if (distance <= std::max(move, 0.05f)) {

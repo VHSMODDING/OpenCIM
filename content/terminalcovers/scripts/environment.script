@@ -1,0 +1,16 @@
+$grid = MAIN.$grid;
+$level = MAIN.$level;
+
+
+
+//TERMINAL ROOFS
+$level.loadProp("Terminal Addons", "terminal roof a1", "/addons/terminalcovers/terminalroofa");
+$level.loadProp("Terminal Addons", "terminal roof b1", "/addons/terminalcovers/terminalroofb");
+$level.loadProp("Terminal Addons", "terminal roof c1", "/addons/terminalcovers/terminalroofc");
+$level.loadProp("Terminal Addons", "terminal roof d1", "/addons/terminalcovers/terminalroofd");
+$level.loadBuilding("railway", "station building1", "/addons/terminalcovers/station_building");
+
+
+
+
+echo "Done loading " + this.scriptFilename;

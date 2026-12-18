@@ -14,6 +14,10 @@ std::filesystem::path homeDir();
 /// Per-user directory for OpenCiM's own files. Never inside the Steam install.
 std::filesystem::path userDataDir();
 
+/// OpenCiM's own content, part of every game as the add-ons are: the
+/// project's content/ folder, or OPENCIM_CONTENT when set. Empty when absent.
+std::filesystem::path contentDir();
+
 /// Game folder the user picked by hand, remembered between runs.
 std::optional<std::filesystem::path> loadSavedGamePath();
 void saveGamePath(const std::filesystem::path& path);

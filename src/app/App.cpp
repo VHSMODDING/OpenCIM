@@ -6,6 +6,8 @@
 #include "core/Log.h"
 #include "core/Paths.h"
 #include "core/Text.h"
+#include "game/VehicleCapacity.h"
+#include "game/RealisticCity.h"
 
 #include <backends/imgui_impl_opengl3.h>
 #include <backends/imgui_impl_sdl3.h>
@@ -21,6 +23,12 @@ namespace ocim {
 namespace {
 
 constexpr float kMinPitch = 0.12f, kMaxPitch = 1.55f;
+
+int dayIndex(CivilDate d) {
+    constexpr int before[] = {0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334};
+    const bool leap = d.year % 4 == 0 && (d.year % 100 != 0 || d.year % 400 == 0);
+    return before[std::clamp(d.month, 1, 12) - 1] + d.day - 1 + (leap && d.month > 2 ? 1 : 0);
+}
 
 [[noreturn]] void fail(const char* what) { throw std::runtime_error(std::string(what) + ": " + SDL_GetError()); }
 
@@ -158,7 +166,7 @@ void App::openGame(const std::optional<GameInstall>& install) {
     renderer_.reset();
     textures_.reset();
     vfs_ = std::make_unique<Vfs>();
-    vfs_->mountGame(install->dataDir);
+    vfs_->mountGame(install->dataDir, contentDir());
     textures_ = std::make_unique<TextureCache>(*vfs_);
     renderer_ = std::make_unique<CityRenderer>(*vfs_, *textures_);
     explorer_ = std::make_unique<AssetExplorer>(*vfs_, *textures_);
@@ -174,9 +182,14 @@ void App::loadGraphics() {
         std::replace(lines.begin(), lines.end(), ';', '\n');
         graphics_ = {};
         graphics_.read(lines);
+        remastered_ = {};
+        remastered_.read(lines);
     } else {
         std::ifstream file(userDataDir() / "userdata/settings.script", std::ios::binary);
-        graphics_.read(std::string(std::istreambuf_iterator<char>(file), {}));
+        const std::string text(std::istreambuf_iterator<char>(file), {});
+        graphics_.read(text);
+        remastered_ = {};
+        remastered_.read(text);
     }
     applyGraphics();
 }
@@ -204,6 +217,7 @@ void App::applyGraphics() {
     render_.samples = graphics_.antialiasing;
     render_.scale = static_cast<float>(graphics_.renderScale) / 100;
     render_.lightModels = graphics_.lightModels;
+    render_.agentDistance = static_cast<float>(graphics_.agentDistance) / 100;
     if (textures_) textures_->setAnisotropy(graphics_.anisotropy);
     if (!hidden()) SDL_GL_SetSwapInterval(graphics_.vsync ? 1 : 0);
 }
@@ -229,6 +243,7 @@ void App::drawGraphicsSettings() {
     const bool dragging = ImGui::IsItemActive();
     ImGui::SetItemTooltip("Of the city, the interface stays sharp");
     ImGui::Checkbox("Simplified models in the distance", &graphics_.lightModels);
+    ImGui::SliderInt("Vehicles and people drawn up to", &graphics_.agentDistance, 100, 400, "%d %%", ImGuiSliderFlags_AlwaysClamp);
     ImGui::SetItemTooltip("Beyond 300 m, as the original game does");
     ImGui::Checkbox("Vertical synchronisation", &graphics_.vsync);
     if (graphics_ != before) {
@@ -245,10 +260,18 @@ void App::openMap(const std::string& path) {
     try {
         problem_.clear();
         City loaded = City::load(*vfs_, path);
+        if (remastered_.realisticCapacity) RealisticCapacity::apply(loaded.catalog, *vfs_);
+        float populationScale = 1;
+        if (remastered_.realisticCity) populationScale = RealisticCity::apply(loaded, *vfs_).populationScale();
         simulation_.reset();
         renderer_->setCity(loaded);
         city_.emplace(std::move(loaded));
-        simulation_ = std::make_unique<Simulation>(*vfs_, *city_);
+        Simulation::Options options;
+        options.allDoors = remastered_.allDoors;
+        options.servicesTraffic = remastered_.servicesTraffic;
+        options.realisticCity = remastered_.realisticCity;
+        options.populationScale = populationScale;
+        simulation_ = std::make_unique<Simulation>(*vfs_, *city_, options);
         hiddenItems_ = changedCells_ = 0;
         std::vector<CityRenderer::AgentKind> kinds;
         for (const Simulation::Kind& k : simulation_->kinds()) kinds.push_back({k.def, k.walk ? &*k.walk : nullptr});
@@ -268,7 +291,7 @@ void App::openMap(const std::string& path) {
 void App::openMesh(const std::string& path) {
     simulation_.reset();
     city_.reset();
-    const float radius = renderer_->setSingleObject(path);
+    const float radius = renderer_->setSingleObject(path, remastered_.servicesTraffic);
     problem_ = radius > 0 ? std::string() : "This object has no mesh that can be shown.";
     title_ = path;
     camera_ = Camera{};
@@ -293,6 +316,10 @@ void App::clampCamera() {
         const bool classic = mode_ == Mode::Classic; // limits from the game's engine.script
         camera_.distance = std::clamp(camera_.distance, classic ? 30.0f : 8.0f, classic ? 310.0f : 3000.0f);
         camera_.farPlane = classic ? 600.0f : std::max(4000.0f, camera_.distance * 3);
+        if (!classic && camera_.distance > 300.0f) {
+            const float diagonal = std::hypot(static_cast<float>(city_->map.width), static_cast<float>(city_->map.depth)) * city_->map.cellSize;
+            camera_.farPlane = std::max(camera_.farPlane, camera_.distance + diagonal + 100.0f);
+        }
         camera_.target.x = std::clamp(camera_.target.x, 0.0f, static_cast<float>(city_->map.width) * city_->map.cellSize);
         camera_.target.z = std::clamp(camera_.target.z, 0.0f, static_cast<float>(city_->map.depth) * city_->map.cellSize);
         camera_.target.y = std::max(city_->groundHeight(camera_.target.x, camera_.target.z), GridMap::kWaterLevel * GridMap::kHeightUnit);
@@ -326,9 +353,25 @@ void App::drawOverlay() {
     lines_.drawOverlay(*simulation_, *city_, camera_, io.DisplaySize.x, io.DisplaySize.y, {io.MousePos.x, io.MousePos.y}, !io.WantCaptureMouse);
 }
 
-void App::updateLight() {
-    if (!city_) render_.light = {};
-    else if (dayAndNight_ && mode_ == Mode::Enhanced) render_.light = lightingAt(city_->location, simulation_->hour());
+void App::updateLight(double elapsed) {
+    render_.atmosphere = {};
+    render_.overview = city_ && mode_ == Mode::Enhanced;
+    render_.weatherFog = false;
+    render_.fogStrength = render_.overview ? 0.0f : 1.0f;
+    if (!city_) {
+        // Asset previews support the same day/night lighting when an hour is
+        // explicitly requested (for inspecting DLC vehicle materials).
+        if (remastered_.dayNight && options_.hour >= 0) {
+            render_.light = lightingAt(Location{}, options_.hour);
+            render_.atmosphere.headlights = true;
+        } else render_.light = {};
+    }
+    else if (simulation_ && remastered_.changesSky()) {
+        year_ = simulation_->company().date().year;
+        advanceRemastered(*city_, dayIndex(simulation_->company().date()), speed_ > 0, elapsed);
+        applyRemasteredLighting(city_->location);
+        render_.overview = mode_ == Mode::Enhanced;
+    } else if (dayAndNight_ && mode_ == Mode::Enhanced) render_.light = lightingAt(city_->location, simulation_->hour());
     else render_.light = classicLighting(city_->location);
 }
 
@@ -437,15 +480,124 @@ bool App::drawUiScene(int pixelsW, int pixelsH, float seconds) {
     Camera camera;
     camera.target = view->target;
     camera.pitch = view->tilt;
-    camera.yaw = view->direction; // assumed: the engine turns the same way
+    camera.yaw = view->direction;
     camera.distance = view->distance;
     camera.fovY = view->fovDegrees * kPi / 180.0f;
-    render_.light = classicLighting(grid->city()->location);
+    const Location& location = grid->city()->location;
+    applyRemasteredLighting(location);
+    render_.overview = remastered_.freeCamera;
+    if (remastered_.freeCamera) {
+        const City& city = *grid->city();
+        const float diagonal = std::hypot(static_cast<float>(city.map.width), static_cast<float>(city.map.depth)) * city.map.cellSize;
+        camera.farPlane = std::max(camera.farPlane, camera.distance + diagonal + 100.0f);
+    }
     render_.underground = grid->underground();
     stats_ = renderer_->draw(camera, pixelsW, pixelsH, seconds, render_);
     render_.underground = false;
     uiCityDrawn_ = true;
     return true;
+}
+
+namespace {
+
+/// Realistic time: the share of windows lit, as people come home, go to bed
+/// and get up (OpenCiM's own; 0.62 otherwise, the share of the enhanced picture).
+float windowShare(float hour, const DayInfo& day) {
+    constexpr float kHours[] = {0, 1, 3, 5, 6, 7, 8, 9, 16, 18, 20, 22, 23, 24};
+    constexpr float kShare[] = {0.30f, 0.18f, 0.08f, 0.08f, 0.22f, 0.45f, 0.40f, 0.25f, 0.30f, 0.60f, 0.78f, 0.62f, 0.42f, 0.30f};
+    std::size_t i = 1;
+    while (i + 1 < std::size(kHours) && hour > kHours[i]) ++i;
+    const float t = std::clamp((hour - kHours[i - 1]) / (kHours[i] - kHours[i - 1]), 0.0f, 1.0f);
+    float share = kShare[i - 1] + (kShare[i] - kShare[i - 1]) * t;
+    if (day.dayOff() && hour >= 6 && hour < 10) share *= 0.7f;           // a lie-in
+    if (day.holiday == "newYearsEve" && (hour >= 20 || hour < 2)) share = 0.85f;
+    if (day.holiday == "christmasEve" && hour >= 17) share = std::min(0.9f, share + 0.15f);
+    return share;
+}
+
+} // namespace
+
+void App::applyRemasteredLighting(const Location& location) {
+    render_.light = dayNightOn() ? lightingAt(location, dayHour_, dayOfYear_) : classicLighting(location);
+    render_.fogStart = 300; // the game's engine.script
+    render_.fogLength = 1500;
+    render_.fogStrength = 1.0f;
+    render_.weatherFog = false;
+    render_.atmosphere = {};
+    if (remastered_.changesSky() || clockHour_) {
+        const Sky& sky = weather_.sky();
+        render_.light = weather_.apply(render_.light);
+        Atmosphere& a = render_.atmosphere;
+        a.sky = true;
+        a.clouds = sky.clouds;
+        a.rain = sky.rain;
+        a.snow = sky.snow;
+        a.mist = sky.mist;
+        a.wind = sky.wind;
+        a.wetness = sky.wetness;
+        a.snowCover = sky.snowCover;
+        a.flash = sky.flash;
+        a.spring = sky.season.spring;
+        a.autumn = sky.season.autumn;
+        a.bare = sky.season.bare;
+        a.dry = sky.season.dry;
+        // A free camera or seasonal foliage alone must keep vanilla lighting.
+        a.windows = a.headlights = dayNightOn() || remastered_.weather != RemasteredSettings::WeatherOff;
+        if (clockHour_) a.windowShare = windowShare(dayHour_, day_);
+        // The Eiffel Tower at night: floodlights, the golden lighting from 1985,
+        // the beacon from 1999 and five minutes of sparkling every hour from 2000.
+        const bool lit = dayHour_ >= 17 || dayHour_ < 1;
+        a.landmarkLight = !lit ? 0 : year_ >= 1985 ? 2 : year_ >= 1937 ? 1 : 0;
+        a.landmarkBeacon = lit && year_ >= 1999;
+        const float minutes = (dayHour_ - std::floor(dayHour_)) * 60;
+        a.sparkle = lit && year_ >= 2000 && minutes < 5 && render_.light.darkness > 0.3f ? 1.0f : 0.0f;
+        // Deep blue overhead by day, dark at night, grey under clouds and in the mist.
+        const float day = 1 - render_.light.darkness;
+        const Vec3 blue = Vec3{0.26f, 0.43f, 0.78f} * day + Vec3{0.012f, 0.018f, 0.045f} * (1 - day);
+        const float grey = std::clamp(0.85f * sky.clouds + sky.mist, 0.0f, 1.0f);
+        a.zenith = blue * (1 - grey) + render_.light.fogColor * (0.85f * grey);
+        // Darkness and camera distance alone never create atmospheric fog.
+        const float haze = std::clamp(sky.mist * 0.95f + sky.rain * 0.30f + sky.snow * 0.42f, 0.0f, 0.92f);
+        render_.fogStrength = haze;
+        render_.weatherFog = true;
+        render_.fogStart = 100.0f + 500.0f * (1.0f - haze);
+        render_.fogLength = 400.0f + 2400.0f * (1.0f - haze);
+    }
+}
+
+int App::gameDayOfYear() {
+    const long day = static_cast<long>(ui_->interpreter().evaluate("return MAIN.$mainClock.date;", "opencim#date", nullptr).toInt());
+    if (day <= 0) return dayOfYear_;
+    return dayIndex(dateOfDay(day));
+}
+
+void App::updateRemastered(double elapsed) {
+    const auto grid = ui_ ? ui_->grid() : nullptr;
+    if (!grid || !grid->city()) return;
+    clockHour_.reset();
+    if (grid->realisticTime()) {
+        clockHour_ = grid->clockHour();
+        day_ = grid->day();
+    }
+    if (grid->clockDate() > 0) year_ = dateOfDay(grid->clockDate()).year;
+    advanceRemastered(*grid->city(), gameDayOfYear(), grid->timeSpeed() > 0, elapsed);
+}
+
+void App::advanceRemastered(const City& city, int dayOfYear, bool running, double elapsed) {
+    const Location& location = city.location;
+    dayOfYear_ = dayOfYear;
+    if (weatherCity_ != city.serial) {
+        weatherCity_ = city.serial;
+        dayHour_ = options_.hour >= 0 ? options_.hour : location.sunHour; // --hour for screenshots
+        climate_ = Climate::of(location.region);
+        weather_.reset(remastered_, climate_, dayOfYear_, dayHour_);
+    }
+    // Both stand still while the game is paused.
+    if (clockHour_) dayHour_ = *clockHour_; // realistic time: the game's clock
+    else if (!remastered_.dayNight) dayHour_ = location.sunHour;
+    else if (options_.hour >= 0 && !options_.screenshot.empty()) dayHour_ = options_.hour;
+    else if (running) dayHour_ = std::fmod(dayHour_ + static_cast<float>(elapsed) * 24 / (static_cast<float>(remastered_.dayMinutes) * 60), 24.0f);
+    weather_.update(running ? static_cast<float>(elapsed) : 0, remastered_, climate_, dayOfYear_, dayHour_);
 }
 
 GLuint App::drawTargetScene(const ui::Viewport& viewport, int width, int height) {
@@ -893,6 +1045,7 @@ int App::takeScreenshot() {
         double due = 1;
         for (double t = 0; t < options_.uiSeconds && ui_; t += 1.0 / 30) {
             ui_->update(1.0 / 30);
+            updateRemastered(1.0 / 30);
             if (next >= options_.uiActions.size() || t < due) continue;
             const std::string& a = options_.uiActions[next++];
             due = t + 1;
@@ -984,6 +1137,7 @@ int App::run() {
                 uiSettingsWrites_ = ui_->settingsWrites();
                 loadGraphics();
             }
+            updateRemastered(elapsed);
             if (const auto url = ui_->takeUrl()) SDL_OpenURL(url->c_str());
             if (ui_->quitting()) {
                 // Started on its own, the game's interface is the program;
@@ -1026,7 +1180,7 @@ int App::run() {
             simulation_->update(elapsed * static_cast<float>(speed_));
         }
         if (simulation_) showAgents(); // also while paused: the player may build
-        updateLight();
+        updateLight(elapsed);
         if (sound_) sound_->update(city_ ? &*city_ : nullptr, speed_ > 0 ? simulation_.get() : nullptr, camera_.target, camera_.yaw, camera_.distance);
 
         ImGui_ImplOpenGL3_NewFrame();

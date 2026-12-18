@@ -1,0 +1,12 @@
+//SPANNER MONKEYS METRO STATIONS
+echo "Loading " +this.scriptFilename;
+this.width = 40;
+this.height = 2;
+this.length = 2;
+this.flags = GRID_ITEM_LOCK_GROUND | GRID_ITEM_ENABLE_BASE | GRID_ITEM_COVER;
+this.type = 0;
+this.variation = 0;
+
+this.offsetx = 0;
+this.offsetz = 0;
+

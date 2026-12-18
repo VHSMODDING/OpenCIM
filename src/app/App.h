@@ -4,8 +4,10 @@
 #include "app/CompanyPanel.h"
 #include "app/LinePanel.h"
 #include "app/Soundscape.h"
+#include "game/Calendar.h"
 #include "game/City.h"
 #include "game/GraphicsSettings.h"
+#include "game/Weather.h"
 #include "game/MapList.h"
 #include "render/CityRenderer.h"
 #include "render/UiRenderer.h"
@@ -79,7 +81,7 @@ private:
     void applyGraphics();
     void drawGraphicsSettings();
     void clampCamera();
-    void updateLight();
+    void updateLight(double elapsed = 0);
     void showAgents();
     /// Brings what was built and demolished to the renderer.
     void showChanges(const City& city, const Simulation& simulation);
@@ -100,6 +102,23 @@ private:
     /// Draws the pictures the scripts asked for with renderViewport (the vehicles of the shop).
     void drawSceneShots();
     float uiSeconds_ = 0;    ///< time of the city's last frame
+    /// The Remastered settings: day and night, weather. `elapsed`: real seconds.
+    void updateRemastered(double elapsed);
+    void advanceRemastered(const City& city, int dayOfYear, bool running, double elapsed);
+    void applyRemasteredLighting(const Location& location);
+    /// The game's date, as a day of its year (0: 1 January).
+    int gameDayOfYear();
+    RemasteredSettings remastered_;
+    Weather weather_;
+    Climate climate_;
+    std::uint64_t weatherCity_ = 0; ///< City::serial the weather and the clock belong to
+    float dayHour_ = 8.5f;          ///< the clock of the day and night, 0 to 24
+    int dayOfYear_ = 180;
+    int year_ = 2000;               ///< of the game's date
+    /// Realistic time: the hour of the game's own clock, which the light then follows.
+    std::optional<float> clockHour_;
+    DayInfo day_;                   ///< realistic time: the kind of day
+    bool dayNightOn() const { return remastered_.dayNight || clockHour_.has_value(); }
     bool uiCityDrawn_ = false; ///< the city was drawn in this frame
 
     AppOptions options_;

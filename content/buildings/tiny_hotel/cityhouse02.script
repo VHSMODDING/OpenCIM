@@ -1,0 +1,38 @@
+this.width = 4;
+this.height = 9;
+this.length = 5;
+this.flags = GRID_ITEM_COVER | GRID_ITEM_LOCK_GROUND | GRID_ITEM_ENABLE_BASE;
+this.diagonals = 0x0000;
+this.type = GRID_ITEM_BUILDING;
+
+this.displayName = MAIN.$strings.$building_tiny_hotel;
+
+
+this.addHomePlaces(GRID_CITIZEN_TOURIST, 40);
+this.addWorkPlaces(GRID_CITIZEN_WHITE_COLLAR, 4);
+this.addWorkPlaces(GRID_CITIZEN_STUDENT, 6);
+this.addWorkPlaces(GRID_CITIZEN_BLUE_COLLAR, 8);
+this.addWorkPlaces(GRID_CITIZEN_BUSINESS, 5);
+this.addVisitPlaces(GRID_VISIT_LEISURE, 4);
+this.addVisitPlaces(GRID_VISIT_DELIVERY, 3);
+this.addVisitPlaces(GRID_VISIT_EMERGENCY, 3);
+
+$occupations = [];
+$occupations[GRID_CITIZEN_BLUE_COLLAR] = MAIN.$strings.$occupation_hotel_bluecollar;
+$occupations[GRID_CITIZEN_WHITE_COLLAR] = MAIN.$strings.$occupation_hotel_whitecollar;
+$occupations[GRID_CITIZEN_BUSINESS] = MAIN.$strings.$occupation_hotel_business;
+$occupations[GRID_CITIZEN_STUDENT] = MAIN.$strings.$occupation_hotel_student;
+$objectinfoPattern = MAIN.$strings.$objectinfo_lastMonth_pattern;
+$objectinfoText = MAIN.$strings.$objectinfo_tiny_hotel;
+$objectinfoRange = [3, 15];
+
+with ($querySound = new_sound(MAIN.$desktop)) {
+  .load("/metro/sounds/3. Shopping1 (restaurant).wav");
+  .volume = 1.0;
+  .relative = true;
+}
+
+event this.onDestroy::() {
+  delete $querySound;
+}
+

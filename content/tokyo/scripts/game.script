@@ -1,0 +1,112 @@
+// OpenCiM: Tokyo's game script, built in after the Combined Mod. The monorail
+// gets a tab of its own in the build menu in every city, beside the trams
+// instead of in their place. The engine knows four kinds of line: monorail
+// trains run as trams (type 1), as Tokyo already has them, on their own
+// tracks. Tokyo's lights, sounds and music stay in Tokyo.
+$viewport = MAIN.$viewport;
+$desktop = MAIN.$desktop;
+$grid = MAIN.$grid;
+$player = MAIN.$player;
+$strings = MAIN.$strings;
+
+function updateERA($year) {
+}
+
+if ($grid.getGridObject("mono_basic")) {
+  // The tab, made as the build menu's addTypeButton makes one, with the add-on's icon.
+  $menu = MAIN.$buildMenu;
+  $count = #$menu.$typeButtons;
+  $monoButton = MAIN.$ui.createChoiceButton($menu.$typeButtonArea, $menu.$typeButtonArea, $count % 5 * 56, $count / 5 * 56, 46, 46, "", macro :: MAIN.$buildMenu.selectTab("mono"), "/addons/tokyo/ui/monorail.dds", "/addons/tokyo/ui/monorail_se.dds", "/addons/tokyo/ui/monorail_ho.dds");
+  $monoButton.setCropRect(9.0 / 64.0, 9.0 / 64.0, 46.0 / 64.0, 46.0 / 64.0);
+  MAIN.$ui.setTooltip($monoButton, $strings.$tool_mono_hint, 0, 1);
+  $menu.$typeButtons[$count] = $monoButton;
+  $menu.$border.top = 70 + $count / 5 * 56;
+  $menu.$tabArea.top = 92 + $count / 5 * 56;
+  with ($menu.$tabs["mono"] = new_control($menu.$tabArea)) {
+    .setRect(0, 0, $menu.$tabArea.width, $menu.$tabArea.height);
+    .visible = false;
+    .canActivate = false;
+  }
+
+  foreach (keys MAIN.$gameData.$availableVehicles) {
+    $object = MAIN.$grid.getGridObject(current);
+    if ($object.$type == 6) {
+      $object.$type = 1;
+    }
+  }
+
+  MAIN.$buildMenu.addButton("mono", "track", macro :: MAIN.$toolbar.selectTool(GRIDMODE_LAY_TRACK, GRIDMETRO_ELEVATED, 1), 2000, 0, false, "addons/tokyo/ui/");
+  MAIN.$buildMenu.addButton("mono", "station", macro :: MAIN.$toolbar.selectObject("station_mono"), 50000, macro :: (MAIN.$gameData.$maintenanceLevel2[1] * 40), false, "addons/tokyo/ui/");
+  MAIN.$buildMenu.addButton("mono", "passing", macro :: MAIN.$toolbar.selectObject("mono_passing"), 15000, 0, false, "addons/tokyo/ui/");
+}
+
+// Tokyo itself: its landmark is loaded by its own buildings only.
+if ($grid.getGridObject("tokyo-tower")) {
+  injectIllumination("bus05", "bus05", "bus05_i.dds");
+  injectIllumination("bus05b", "bus05b", "bus05b_i.dds");
+  injectIllumination("bus06", "bus06", "bus06_i.dds");
+  injectIllumination("bus07", "bus07", "bus07_i.dds");
+  injectIllumination("bus08", "bus08", "bus08_i.dds");
+  injectIllumination("bus09", "double-decker", "double-decker_i.dds");
+  injectIllumination("bus10", "bus10", "bus10_i.dds");
+  injectIllumination("bus10b", "bus10", "bus10_i.dds");
+  injectIllumination("bus11", "bus80", "bus11_i.dds");
+  injectIllumination("bus12", "01 - Default", "bus12_i.dds");
+  injectIllumination("bus13", "bus13", "bus13_i.dds");
+  injectIllumination("bus13b", "bus13", "bus13_i.dds");
+  injectIllumination("bus13c", "bus13", "bus13_i.dds");
+  injectIllumination("bus14", "bus14", "bus14_i.dds");
+  injectIllumination("bus15", "bus15", "bus15_i.dds");
+  injectIllumination("metro-03", "01 - Default", "metro03_i.dds");
+  injectIllumination("metro-03b", "01 - Default", "metro03_i.dds");
+  injectIllumination("metro-04", "metro_04", "metro_04_i.dds");
+  injectIllumination("metro-04b", "Standard_2", "metro_04b_i.dds");
+  injectIllumination("metro-05", "metro05", "metro05_i.dds");
+  injectIllumination("metro-05b", "metro05", "metro05_i.dds");
+  injectIllumination("metro-06", "20 - Default", "metro06_i.dds");
+  injectIllumination("metro-06b", "20 - Default", "metro06_i.dds");
+  injectIllumination("waterbus-02", "waterbus", "waterbus02_i.dds");
+  injectIllumination("waterbus-03", "waterbus03", "waterbus03_i.dds");
+  injectIllumination("x01-bus01", "01 - Default", "bus_dlc01_i.dds");
+  injectIllumination("x01-metro01", "01 - Default", "metro_dlc01_i.dds");
+  injectIllumination("x01-metro01b", "01 - Default", "metro_dlc01_i.dds");
+  injectIllumination("x01-waterbus01", "01 - Default", "waterbus_dlc01_i.dds");
+  injectIllumination("x02-bus01", "bus17", "bus17_dlc02_i.dds");
+  injectIllumination("x02-bus01b", "bus17", "bus17_dlc02_i.dds");
+  injectIllumination("x02-bus02", "bus17_blueprint", "bus18_dlc02_i.dds");
+  injectIllumination("x02-metro01", "01 - Default", "metro_dcl02_i.dds");
+  injectIllumination("x02-metro01b", "01 - Default", "metro_dcl02_i.dds");
+  injectIllumination("x02-heli01", "01 - Default", "helicopter05_i.dds");
+  injectIllumination("x03-bus01", "03 - Default", "bus19_dlc02_i.dds");
+  injectIllumination("x03-metro01", "metro09", "metro09_i.dds");
+  injectIllumination("x03-metro01b", "metro09", "metro09_i.dds");
+  injectIllumination("x03-waterbus01", "01 - Default", "waterbus05_i.dds");
+  injectIllumination("x03-heli01", "helicopter06", "helicopter06_i.dds");
+
+  MAIN.$ambience.$ambiences[0].load("addons/tokyo/sounds/Tokyo- Ambience2 (close -light).mp3");
+  MAIN.$ambience.$ambiences[5].load("addons/tokyo/sounds/Tokyo- Ambience3 (distant).mp3");
+  MAIN.$ambience.$musicFileNames = [
+    "addons/tokyo/music/era3.mp3",
+    "addons/tokyo/music/era3.mp3",
+    "addons/tokyo/music/era3.mp3",
+    "addons/tokyo/music/era4.mp3"
+  ];
+  if (MAIN.$ambience.$music) {
+    delete MAIN.$ambience.$music;
+    MAIN.$ambience.$music = null;
+  }
+
+  $grid.citizens.addCar(GRID_VISIT_HEAVY_INDUSTRIAL, GRID_CITIZEN_BLUE_COLLAR, 0x8, 20, "era4-lorry");
+}
+
+function injectIllumination($id, $m, $texture) {
+  if ($object = MAIN.$grid.getGridObject($id)) {
+    if ($material = $object.getMaterial($m)) {
+      $material.setTexture(4, "textures/envmap.dds");
+      $material.setTexture(3, "addons/tokyo/illumination/"+$texture);
+      $material.illumination = 0xFFFFFFFF;
+      $material.brightness = 3.0;
+      $material.flags |= MATERIAL_ILLUMINATIONMAP;
+    }
+  }
+}

@@ -10,7 +10,7 @@ namespace ocim {
 
 /// Walk of a character, computed once as a series of still meshes.
 struct WalkCycle {
-    static constexpr std::size_t kFrames = 12;
+    static constexpr std::size_t kFrames = 30; // poses a step: about 27 a second, smooth to the eye (12 looked jerky)
     ObjectMesh mesh;
     std::vector<std::vector<Vertex>> frames; ///< kFrames sets of vertices for mesh
     float seconds = 1;                       ///< length of one cycle

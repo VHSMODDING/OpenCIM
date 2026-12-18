@@ -72,7 +72,7 @@ Version **0.3.0** is under active development. See [COMPATIBILITY.md](COMPATIBIL
 3. On first launch, confirm the game folder. OpenCiM looks for a Steam installation automatically and asks for the folder when needed.
 4. Choose a city and explore it, or open the *Lines* window to create your first bus line.
 
-The *View* window provides pause, simulation speed, sound volume, the number of drivers and an optional day and night cycle. The cycle is an OpenCiM addition and is disabled by default.
+The *View* window provides pause, simulation speed, sound volume and the number of drivers. In the original interface, *Settings > General* offers, in three sections, the language and the optional free camera (Interface), day and night cycle, seasons and weather (World), and realistic capacities, boarding by every door, services traffic, the realistic city and realistic time, where a sandbox day follows hours, weekdays and holidays (Simulation). These additions are disabled by default and work with the installed Collection cities and vehicle packs.
 
 ## Game files
 

@@ -1,0 +1,24 @@
+this.width = 40;
+this.height = 2;
+this.length = 2;
+this.flags = GRID_ITEM_LOCK_GROUND | GRID_ITEM_STOP | GRID_ITEM_ENABLE_BASE | GRID_ITEM_COVER;
+this.type = GRID_ITEM_GROUND_METRO;
+this.variation = 0;
+
+this.offsetx = 0;
+this.offsetz = 0;
+
+this.displayName = "terminalS-platform-b";
+
+$price = 100000;
+$attractiveness = 0.80;
+$maintenanceCost = 2500;
+//$icon = MAIN.$window.video.new_texture("/metro/objects/stations/metrostation01_small.dds");
+
+with (this.bellSound = new_sound(this)) {
+  .load("/metro/sounds/7. Subway announcement1.wav");
+  .volume = 1.0;
+  .minDistance = 50.0;
+  .maxDistance = 350.0;
+}
+

@@ -1,0 +1,80 @@
+//SPANNER MONKEYS METRO STATIONS fixed
+echo "Loading " +this.scriptFilename;
+this.width = 14;
+this.height = 5;
+this.length = 1;
+this.flags = GRID_ITEM_COVER | GRID_ITEM_LOCK_GROUND | GRID_ITEM_ENABLE_BASE | GRID_ITEM_ALIGN_4;
+this.diagonals = 0x0000;
+//this.vertexGeneration = true;
+this.type = GRID_ITEM_BUILDING;
+
+this.offsetx = 1;
+this.offsetz = 0;
+
+this.displayName = "stackable metro terminal";
+this.displayName = "Metro-single terminal";
+event this.onLoaded::() {
+  this.setPathFlags("t-a0", GRID_PATH_INTERSECTION);
+  this.setPathFlags("t-a1", GRID_PATH_INTERSECTION);
+  this.setPathFlags("t-b0", GRID_PATH_INTERSECTION);
+  this.setPathFlags("t-b1", GRID_PATH_INTERSECTION);
+  this.setPathFlags("t-c0", GRID_PATH_INTERSECTION);
+  this.setPathFlags("t-c1", GRID_PATH_INTERSECTION);
+  this.setPathFlags("t-d0", GRID_PATH_INTERSECTION);
+  this.setPathFlags("t-d1", GRID_PATH_INTERSECTION);
+  this.setPathFlags("t-e0", GRID_PATH_INTERSECTION);
+  this.setPathFlags("t-e1", GRID_PATH_INTERSECTION);
+  this.setPathFlags("t-f0", GRID_PATH_INTERSECTION);
+  this.setPathFlags("t-f1", GRID_PATH_INTERSECTION);
+  this.setPathFlags("t-g0", GRID_PATH_INTERSECTION);
+  this.setPathFlags("t-g1", GRID_PATH_INTERSECTION);
+  this.setPathFlags("t-h0", GRID_PATH_INTERSECTION);
+  this.setPathFlags("t-h1", GRID_PATH_INTERSECTION);
+  this.setPathFlags("t-i7", GRID_PATH_ALTERNATIVE_STOP);
+  this.setPathFlags("t-k7", GRID_PATH_ALTERNATIVE_STOP);
+  this.setPathFlags("t-m7", GRID_PATH_STOP);
+  this.setPathFlags("t-o7", GRID_PATH_STOP);
+}
+this.addWorkPlaces(GRID_CITIZEN_BLUE_COLLAR, 10);
+this.addWorkPlaces(GRID_CITIZEN_WHITE_COLLAR, 10);
+this.addWorkPlaces(GRID_CITIZEN_BUSINESS, 5);
+this.addWorkPlaces(GRID_CITIZEN_STUDENT, 10);
+this.addVisitPlaces(GRID_VISIT_SHOPPING, 20);
+this.addVisitPlaces(GRID_VISIT_LEISURE, 100);
+
+$occupations = [];
+$occupations[GRID_CITIZEN_BLUE_COLLAR] = MAIN.$strings.$occupation_railway_bluecollar;
+$occupations[GRID_CITIZEN_WHITE_COLLAR] = MAIN.$strings.$occupation_railway_whitecollar;
+$occupations[GRID_CITIZEN_BUSINESS] = MAIN.$strings.$occupation_railway_business;
+$occupations[GRID_CITIZEN_STUDENT] = MAIN.$strings.$occupation_railway_student;
+
+$objectinfoPattern = MAIN.$strings.$objectinfo_lastMonth_pattern;
+$objectinfoText = MAIN.$strings.$objectinfo_railwayStation;
+$objectinfoRange = [10, 20];
+
+event this.onPlace::($c) {
+  $c[] = "terminalS-track2"; $c[] = -13; $c[] = 0; $c[] = 0; $c[] = 0;
+  
+  $c[] = "tracksteps2t"; $c[] = -13; $c[] = 0.1; $c[] = 0; $c[] = 0;
+    $c[] = "termbuffer1"; $c[] = 26; $c[] = 0; $c[] = 1; $c[] = 0;
+// $c[] = "sidesteps3"; $c[] = 0; $c[] = 0; $c[] = -1; $c[] = 0;
+ //$c[] = "sidesteps4"; $c[] = 0; $c[] = 0; $c[] = 4; $c[] = 0;
+ 
+// $c[] = "platformroof3"; $c[] = 5; $c[] = 0.2; $c[] = 3; $c[] = 0;
+ //$c[] = "platformroof3"; $c[] = 5; $c[] = 0.2; $c[] = -1; $c[] = 0;
+  
+}
+
+$price = 200000;
+
+with ($querySound = new_sound(MAIN.$desktop)) {
+  .load("/metro/sounds/3. Railway structures 4.wav");
+  .volume = 1.0;
+  .relative = true;
+}
+
+event this.onDestroy::() {
+  delete $querySound;
+}
+
+echo "Done loading " + this.scriptFilename;

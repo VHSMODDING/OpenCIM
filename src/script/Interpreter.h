@@ -15,6 +15,7 @@
 namespace ocim::script {
 
 struct ThreadState;
+struct MachineDef;
 
 /// A thread made by `thread :: ...`, as scripts see it: `delete` stops it.
 class ThreadObject : public Object {
@@ -51,6 +52,8 @@ public:
     std::function<bool(const std::string& path, const std::string& text, bool append)> writer;
     /// Where `echo` and script errors go.
     std::function<void(const std::string&)> log;
+    /// May change a `.states` file once read (by its path), before it runs.
+    std::function<void(const std::string&, MachineDef&)> machineExtender;
 
     void define(const std::string& name, Native fn);
     /// Asked for a function no script and no define() has; may return none.

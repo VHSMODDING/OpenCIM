@@ -22,6 +22,16 @@ fs::path homeDir() {
 #endif
 }
 
+fs::path contentDir() {
+    const std::string chosen = envVar("OPENCIM_CONTENT");
+    std::error_code ec;
+    if (!chosen.empty()) return fs::is_directory(utf8Path(chosen), ec) ? utf8Path(chosen) : fs::path();
+#ifdef OPENCIM_CONTENT_DIR
+    if (fs::is_directory(utf8Path(OPENCIM_CONTENT_DIR), ec)) return utf8Path(OPENCIM_CONTENT_DIR);
+#endif
+    return {};
+}
+
 fs::path userDataDir() {
 #if defined(_WIN32)
     return fs::path(envVar("APPDATA")) / "OpenCiM";

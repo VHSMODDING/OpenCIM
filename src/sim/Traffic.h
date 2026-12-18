@@ -47,12 +47,18 @@ public:
         Vec3 tint{1, 1, 1};
         bool service = false;            ///< stays at the end of its route until proceed()
         bool halted = false;
+        bool emergencyService = false;   ///< an ambulance, police car or fire engine on a call
+        bool emergency = false;          ///< responding with priority and warning lights
+        float passingCooldown = 0;
         float halt = 0;                  ///< where to stop on the last segment, in metres
         float stalled = 0;               ///< seconds it cannot move, broken down
+        float age = 0;                   ///< seconds since it set out
     };
     struct Stats { std::size_t cars = 0, standing = 0, stuck = 0; float meanSpeed = 0; };
 
     Traffic(const RoadNetwork& network, std::vector<Model> models, std::uint64_t seed);
+    /// The fastest a model can go anywhere, m/s.
+    float topSpeed(std::uint16_t model) const { return network_.fastest() * (model < models_.size() ? models_[model].speed : 1.0f); }
 
     /// Puts a car on the road. False if there is no room or no way there.
     bool depart(std::uint32_t driver, std::uint16_t model, std::uint32_t from, std::uint32_t to, Vec3 tint);
@@ -70,11 +76,19 @@ public:
     void grow();
     /// Puts a vehicle of a line on the road, standing with its front `halt`
     /// metres along a segment. Returns its id, or kNone while there is no room.
-    std::uint32_t launch(std::uint16_t model, std::uint32_t segment, float halt, Vec3 tint);
+    std::uint32_t launch(std::uint16_t model, std::uint32_t segment, float halt, Vec3 tint, bool emergency = false);
     /// Sends a halted vehicle on. False if there is no way. With an
     /// alternative, it takes the nearer of the two places.
     bool proceed(std::uint32_t id, std::uint32_t segment, float halt, std::uint32_t alternative = kNone, float alternativeHalt = 0);
     void remove(std::uint32_t id);
+    /// A driver leaves the car after standing `giveUp` seconds (150 by
+    /// default), and is there at once after `longest` seconds on the road
+    /// (never by default): realistic time, where a second is a minute.
+    void setLimits(float giveUp, float longest) {
+        giveUp_ = giveUp;
+        longest_ = longest;
+    }
+    void setEmergency(std::uint32_t id, bool on);
     /// The vehicle stops where it is, and those behind wait.
     void stall(std::uint32_t id, float seconds);
     const Car* find(std::uint32_t id) const;
@@ -96,6 +110,7 @@ private:
     struct Claim { std::uint32_t car = 0; float since = 0, seen = -10; };
 
     void plan(Car& car);
+    void tryPass(Car& car, float gap);
     void index();
     float distanceTo(const Car& car, std::size_t pathIndex) const;
     enum class Reservation { Granted, Busy, NoRoom };
@@ -115,6 +130,8 @@ private:
     std::vector<std::uint16_t> queues_;  ///< standing cars per lane
     std::vector<Claim> claims_;          ///< per lane, oldest waiting car
     std::vector<std::uint32_t> arrivals_, halts_;
+    float giveUp_ = 150;    ///< seconds without moving: the driver leaves the car
+    float longest_ = 1e30f; ///< seconds on the road
     Random random_;
     float time_ = 0;
     std::uint32_t nextId_ = 0;

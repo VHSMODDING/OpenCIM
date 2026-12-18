@@ -24,8 +24,11 @@ namespace ocim {
 class MetroLayout {
 public:
     /// The kinds of track: the engine's item types, and the build menu's
-    /// modes GRIDMETRO_GROUND, _SUBWAY and _ELEVATED (7, 8 and 9).
-    enum class Kind : std::uint8_t { Ground = 13, Subway = 14, Elevated = 15 };
+    /// modes GRIDMETRO_GROUND, _SUBWAY and _ELEVATED (7, 8 and 9). Mono is
+    /// Tokyo's monorail: elevated tracks of variation 1 (toolbar.script,
+    /// selectTool(GRIDMODE_LAY_TRACK, GRIDMETRO_ELEVATED, 1)), never joined to
+    /// the metro's.
+    enum class Kind : std::uint8_t { Ground = 13, Subway = 14, Elevated = 15, Mono = 16 };
     static constexpr int kStep = 4;     ///< cells between two nodes
     static constexpr int kRise = 128;   ///< most a track climbs from one piece to the next, in height units
     static constexpr int kLevel = 512;  ///< height units between two underground levels
@@ -156,7 +159,7 @@ private:
     std::uint32_t laid_ = 0;
 };
 
-/// Kind of a metro track type ("GRID_ITEM_SUBWAY_METRO"), or none.
-std::optional<MetroLayout::Kind> metroKind(const std::string& type);
+/// Kind of a metro track type ("GRID_ITEM_SUBWAY_METRO") and variation, or none.
+std::optional<MetroLayout::Kind> metroKind(const std::string& type, int variation = 0);
 
 } // namespace ocim

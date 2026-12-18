@@ -900,7 +900,11 @@ void Interpreter::step(ThreadState& t) {
         const std::shared_ptr<Unit> unit = compileFile(path);
         if (unit->parent.expired()) unit->parent = f.unit;
         auto self = std::make_shared<ScriptObject>();
-        st.push_back(Value(std::static_pointer_cast<Object>(load("/" + path, self, names(in.a).empty() ? t.group : names(in.a)))));
+        // Without a group of its own the script is in none, not in its loader's:
+        // Line Statistics Plus, loaded by an add-on's game.script while the
+        // "loading" group runs, waits with skip_frame for the desktop after
+        // loading.script has paused that group, and goes on in the game.
+        st.push_back(Value(std::static_pointer_cast<Object>(load("/" + path, self, names(in.a)))));
         return;
     }
     case Opcode::Keys:

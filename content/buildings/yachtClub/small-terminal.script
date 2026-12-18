@@ -1,0 +1,68 @@
+this.width = 18;
+this.height = 7;
+this.length = 8;
+this.flags = GRID_ITEM_COVER | GRID_ITEM_LOCK_GROUND | GRID_ITEM_ENABLE_BASE;
+this.diagonals = 0x0000;
+this.vertexGeneration = true;
+this.type = GRID_ITEM_BUILDING;
+
+this.displayName = MAIN.$strings.$building_yachtClub;
+
+this.addWorkPlaces(GRID_CITIZEN_BLUE_COLLAR, 5);
+this.addWorkPlaces(GRID_CITIZEN_WHITE_COLLAR, 10);
+this.addWorkPlaces(GRID_CITIZEN_BUSINESS, 7);
+this.addWorkPlaces(GRID_CITIZEN_STUDENT, 5);
+this.addVisitPlaces(GRID_VISIT_SHOPPING, 20);
+this.addVisitPlaces(GRID_VISIT_LEISURE, 100);
+
+$occupations = [];
+$occupations[GRID_CITIZEN_BLUE_COLLAR] = MAIN.$strings.$occupation_airport_bluecollar;
+$occupations[GRID_CITIZEN_WHITE_COLLAR] = MAIN.$strings.$occupation_airport_whitecollar;
+$occupations[GRID_CITIZEN_BUSINESS] = MAIN.$strings.$occupation_airport_business;
+$occupations[GRID_CITIZEN_STUDENT] = MAIN.$strings.$occupation_airport_student;
+
+$objectinfoPattern = MAIN.$strings.$objectinfo_lastMonth_pattern;
+$objectinfoText = MAIN.$strings.$objectinfo_yachtclub;
+$objectinfoRange = [100, 200];
+
+event this.onConstructInstance::($instance) {
+  if (MAIN.$petitionbar : false) {
+    MAIN.$petitionbar.addTickerText(1, escapePattern(expandPattern(MAIN.$strings.$newsticker_airport_text, MAIN.$scenario.getCityName())), $instance.position);
+  }
+  /*$cityName = MAIN.$scenario.getCityName();
+  $line1 = expandPattern(MAIN.$strings.$newspaper_airport_line1, $cityName);
+  $line2 = expandPattern(MAIN.$strings.$newspaper_airport_line2, $cityName);
+  $line3 = expandPattern(MAIN.$strings.$newspaper_airport_line3, $cityName);
+  MAIN.$newspaper.displayNews($line1, $line2, $line3, "metro/objects/buildings/airport/airport_underconstr.dds", $instance.position);*/
+}
+
+event this.onCreateInstance::($instance) {
+  if (MAIN.$petitionbar : false) {
+    MAIN.$petitionbar.addTickerText(1, escapePattern(expandPattern(MAIN.$strings.$newsticker_airport2_text, MAIN.$scenario.getCityName())), $instance.position);
+  }
+  /*$cityName = MAIN.$scenario.getCityName();
+  $line1 = expandPattern(MAIN.$strings.$newspaper_airport2_line1, $cityName);
+  $line2 = expandPattern(MAIN.$strings.$newspaper_airport2_line2, $cityName);
+  $line3 = expandPattern(MAIN.$strings.$newspaper_airport2_line3, $cityName);
+  MAIN.$newspaper.displayNews($line1, $line2, $line3, "metro/objects/buildings/airport/airport.dds", $instance.position);*/
+}
+
+with ($querySound = new_sound(MAIN.$desktop)) {
+  .load("/metro/sounds/3. Airport.wav");
+  .volume = 1.0;
+  .relative = true;
+}
+
+event this.onLoaded::() {
+  if ($mat = this.getMaterial("small-terminal")) {
+    $mat.setShader("metro/shaders/effects/wave.shader");
+    //$mat.shaderParams = quat(0.0, -0.3, 0.0, 0.0);
+  }
+}
+
+event this.onDestroy::() {
+  delete $querySound;
+}
+
+$price = 2000000000;
+

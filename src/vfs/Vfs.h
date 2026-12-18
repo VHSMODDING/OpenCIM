@@ -28,9 +28,15 @@ public:
     void mountArchive(const std::filesystem::path& path, std::string_view mountPoint = {});
     void mountDirectory(const std::filesystem::path& dir, std::string_view mountPoint = {});
 
-    /// Mounts every archive of a data folder, then its loose "addons" folder.
+    /// Mounts every archive of a data folder, then its "addons" folder: its
+    /// archives, then its loose files. An add-on archive that does not name its
+    /// folder goes to "addons/<its name>/", where add-ons made outside the
+    /// studio expect their files. `content`, when given, is OpenCiM's own
+    /// content (contentDir()), laid out as that folder and mounted last; a
+    /// folder of it with a patch.txt changes the game add-on of its name and
+    /// is left out when that add-on is not installed.
     /// Unreadable archives are logged and skipped. Returns how many were mounted.
-    std::size_t mountGame(const std::filesystem::path& dataDir);
+    std::size_t mountGame(const std::filesystem::path& dataDir, const std::filesystem::path& content = {});
 
     const File* find(std::string_view path) const;
     bool exists(std::string_view path) const { return find(path) != nullptr; }
@@ -46,6 +52,10 @@ public:
     /// Forward slashes, no leading slash, lower case. Empty when the path
     /// tries to climb out with "..".
     static std::string normalise(std::string_view path);
+    /// "addons/<name>/<file>" for one add-on's file such as
+    /// "scripts/environment.script", as addons.script reads them: only at the
+    /// top of each add-on. `key` is normalised.
+    static bool isAddonFile(std::string_view key, std::string_view file);
 
 private:
     std::vector<std::unique_ptr<GsArchive>> archives_;

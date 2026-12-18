@@ -30,6 +30,7 @@
     X(PFNGLDELETEPROGRAMPROC, DeleteProgram)                   \
     X(PFNGLDELETESHADERPROC, DeleteShader)                     \
     X(PFNGLDELETEVERTEXARRAYSPROC, DeleteVertexArrays)         \
+    X(PFNGLDRAWARRAYSINSTANCEDPROC, DrawArraysInstanced)       \
     X(PFNGLDRAWELEMENTSINSTANCEDPROC, DrawElementsInstanced)   \
     X(PFNGLENABLEVERTEXATTRIBARRAYPROC, EnableVertexAttribArray) \
     X(PFNGLGENBUFFERSPROC, GenBuffers)                         \
@@ -47,6 +48,7 @@
     X(PFNGLUNIFORM1IPROC, Uniform1i)                           \
     X(PFNGLUNIFORM2FPROC, Uniform2f)                           \
     X(PFNGLUNIFORM3FPROC, Uniform3f)                           \
+    X(PFNGLUNIFORM4FPROC, Uniform4f)                           \
     X(PFNGLUNIFORMMATRIX4FVPROC, UniformMatrix4fv)             \
     X(PFNGLUSEPROGRAMPROC, UseProgram)                         \
     X(PFNGLVERTEXATTRIBDIVISORPROC, VertexAttribDivisor)       \

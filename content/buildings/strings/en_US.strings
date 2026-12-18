@@ -1,0 +1,64 @@
+
+$building_officebuilding07a = "Office building";
+
+$building_barpub2 = "local bar";
+
+$building_paramount_hotel = "paramount hotel and conference center";
+
+$building_coastguard = "coastguard station";
+
+$building_cityBar = "inner city bar";
+
+$building_tiny_hotel = "Budget hotel";
+
+$building_concertHall = "Concert hall and nightclub";
+
+$building_barHotel = "City Bar and  hotel";
+
+$building_bowlingAlley = "Bowling alley";
+
+$building_plazaHotel = "Plaza hotel and conference center";
+
+$building_grandHotel = "Grand Hotel and wedding venue";
+
+$building_boatShed = "boatshed and marine engineers";
+
+$building_marinaOffice = "marina office and brokerage";
+
+$building_yachtClub = "Yacht club and bar";
+
+$prop_cruiserstatic = "Static cruise ship";
+
+$prop_motorboatst01a = "Static Motor boat";
+
+$prop_motorboatst01b = "Static Motor boat";
+
+$prop_motorboatst02 = "Static Yacht";
+
+$objectinfo_officebuilding07a = ["liters of ink used", "cases solved", "pens snapped in half", "liters of coffee drunk"];
+
+$objectinfo_barpub2 = ["pints of beer drunk", "drunks thrown out", "under age drinkers discovered", "birthdays celebrated"];
+
+$objectinfo_paramount_hotel = ["beds made", "reservations taken", "weddings held", "liters of coffee drunk", "conferences held"];
+
+$objectinfo_coastguard1 =["sailors rescued", "ships piloted", "lifeboats launched", "tours given", "drugs siezed"];
+
+$objectinfo_tiny_hotel = ["beds made", "reservations taken", "runaways acommodated", "liters of coffee drunk", "meals served"];
+
+$objectinfo_cityBar = ["pints of beer drunk", "drunks thrown out", "under age drinkers discovered", "birthdays celebrated"];
+
+$objectinfo_concertHall = ["pints of beer drunk", "bands played", "tickets sold", "teenagers made deaf"];
+
+$objectinfo_barHotel = ["beds made", "reservations taken", "salesmen acommodated", "liters of coffee drunk", "meals served"];
+
+$objectinfo_bowlingAlley = ["pins knocked over", "balls dropped", "tickets sold", "shoes rented"];
+
+$objectinfo_plazaHotel = ["holidaymakers arrived", "beds made", "tips received", "tvs thrown out of windows", "adulteries commited"];
+
+$objectinfo_grandHotel = ["beds made", "reservations taken", "salesmen acommodated", "meetings held", "meals served"];
+
+$objectinfo_boatShed = ["boats repaired", "engines fitted", "propellors removed", "boats in storage"];
+
+$objectinfo_yachtClub = ["glasses of pims drunk", "members enrolled", "races held", "meals served"];
+
+$objectinfo_marinaOffice = ["boats sold", "moorings rented", "boats chatered", "boats in storage"];

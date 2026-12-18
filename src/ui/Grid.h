@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
+#include "game/Calendar.h"
 #include "game/City.h"
 #include "sim/Simulation.h"
 #include "ui/Scene.h"
@@ -37,9 +38,19 @@ public:
     /// where the plans of the next days meet a stop of the player, or undefined.
     script::Value applyTimeline(script::Interpreter& in, const Timeline& timeline, std::uint32_t to, std::uint32_t ahead);
     bool running() const { return ran_; }
+    /// The speed of the game: 0 while paused.
+    double timeSpeed() const { return timeSpeed_; }
     /// Simulates `seconds` of the scene, times the speed of the game
     /// (`timeSpeed`: 0, 1, 4 or 10).
     void advance(double seconds);
+    /// Realistic time (sandbox games with the option): the date runs with the
+    /// day and night cycle, and the citizens keep hours (Citizens::setClock).
+    bool realisticTime() const { return realisticTime_; }
+    /// The main clock as last read: hour of the day (0 to 24) and date.
+    float clockHour() const { return clockHour_; }
+    long clockDate() const { return clockDate_; }
+    const DayInfo& day() const { return day_; }
+
     /// The eras of cars and people, kept until the map is loaded.
     void setModelMask(unsigned mask);
     unsigned modelMask() const { return modelMask_; }
@@ -158,6 +169,14 @@ private:
     std::map<std::string, ObjectType> types_;
     int width_ = 0, length_ = 0;
     double timeSpeed_ = 1;
+    bool realisticTime_ = false;
+    float dayLength_ = 8.64f; ///< seconds a day lasts at normal speed
+    float clockHour_ = 8.5f;
+    long clockDate_ = 0;
+    long dayOf_ = -1; ///< the date day_ is for
+    DayInfo day_;
+    /// Reads MAIN.$mainClock (the clock of `citizens`) and passes it on.
+    void readClock(script::Interpreter& in);
     bool disableEvents_ = false;
     unsigned modelMask_ = 0;
     std::uint32_t draw_ = 1; ///< random draws of getRandomItem

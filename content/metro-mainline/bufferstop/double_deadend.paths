@@ -1,0 +1,23 @@
+# path file created by gs_export 24.12.2011 (eis_os)
+version 1
+
+name t-a0
+pos 1.5 0.4 -1.5
+quat -0.707107 0 0 0.707107
+#rotation -90 0 0
+
+name t-a1
+pos -4.5 0.4 -1.5
+quat -0.707107 0 0 0.707107
+#rotation -90 0 0
+
+name t-b0
+pos -4.5 0.4 1.5
+quat 5.33851e-008 -0.707107 0.707107 -5.33851e-008
+#rotation -90 2.11112e-013 -180
+
+name t-b1
+pos 1.5 0.4 1.5
+quat 5.33851e-008 -0.707107 0.707107 -5.33851e-008
+#rotation -90 2.11112e-013 -180
+

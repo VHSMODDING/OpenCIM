@@ -102,6 +102,10 @@ public:
     void removeLanes(std::uint32_t first, std::uint32_t count);
 
     const std::vector<Segment>& segments() const { return segments_; }
+    float fastest() const { return fastest_; } ///< highest speed limit, m/s
+    /// Weight of the estimate in route searches: 1 finds the best way; more
+    /// searches far less and may take a slightly longer one (realistic city).
+    void setRouteGreed(float greed) { greed_ = greed; }
     const std::vector<Lane>& lanes() const { return lanes_; }
     std::uint32_t next(const Segment& s, std::uint32_t i) const { return next_[s.firstNext + i]; }
     std::uint32_t previous(const Segment& s, std::uint32_t i) const { return previous_[s.firstPrevious + i]; }
@@ -129,6 +133,14 @@ private:
     std::vector<Segment> segments_;
     std::vector<Lane> lanes_;
     std::vector<std::uint32_t> next_, previous_, conflicts_;
+    /// What a route search keeps between calls (no allocation for the segments reached).
+    struct Search {
+        std::vector<std::uint32_t> seen, before;
+        std::vector<float> cost;
+        std::uint32_t round = 0;
+    };
+    mutable Search search_;
+    float greed_ = 1;
     std::unordered_map<std::uint32_t, std::uint32_t> turns_; ///< last segment in, first segment out, at the end of a metro line
     std::vector<StopSite> stopSites_;
     std::unordered_map<std::uint32_t, std::pair<std::uint32_t, std::uint32_t>> itemLanes_;
@@ -142,7 +154,10 @@ private:
 
 /// True for the road tiles that cars use.
 bool isCarRoad(const ObjectDef& def);
-/// Tram rails: laid on a road, or alone (GRID_ITEM_SMALL_TRAM, _LARGE_TRAM, _AVENUE_TRAM).
+/// Tokyo's monorail: its tracks (GRID_ITEM_ELEVATED_METRO), station and
+/// passing place (GRID_ITEM_SMALL_TRAM), all of variation 1. Tram lanes.
+bool isMonorail(const ObjectDef& def);
+/// Tram rails: laid on a road, or alone (GRID_ITEM_SMALL_TRAM, _LARGE_TRAM, _AVENUE_TRAM), not the monorail.
 bool isTramTrack(const ObjectDef& def);
 /// Metro tracks, underground, at ground level or elevated, and the stations they run through.
 bool isMetroTrack(const ObjectDef& def);

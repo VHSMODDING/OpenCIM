@@ -1,0 +1,41 @@
+this.width = 31;
+this.height = 25;
+this.length = 20;
+this.flags = GRID_ITEM_COVER | GRID_ITEM_LOCK_GROUND | GRID_ITEM_ENABLE_BASE;
+this.diagonals = 0x0000;
+this.vertexGeneration = true;
+this.type = GRID_ITEM_BUILDING;
+
+this.displayName = MAIN.$strings.$building_paramount_hotel;
+
+this.addHomePlaces(GRID_CITIZEN_TOURIST, 200);
+this.addWorkPlaces(GRID_CITIZEN_WHITE_COLLAR, 25);
+this.addWorkPlaces(GRID_CITIZEN_STUDENT, 20);
+this.addWorkPlaces(GRID_CITIZEN_BLUE_COLLAR, 25);
+this.addWorkPlaces(GRID_CITIZEN_BUSINESS, 5);
+this.addVisitPlaces(GRID_VISIT_LEISURE, 1);
+this.addVisitPlaces(GRID_VISIT_DELIVERY, 3);
+this.addVisitPlaces(GRID_VISIT_EMERGENCY, 3);
+
+$occupations = [];
+$occupations[GRID_CITIZEN_BLUE_COLLAR] = MAIN.$strings.$occupation_hotel_bluecollar;
+$occupations[GRID_CITIZEN_WHITE_COLLAR] = MAIN.$strings.$occupation_hotel_whitecollar;
+$occupations[GRID_CITIZEN_BUSINESS] = MAIN.$strings.$occupation_hotel_business;
+$occupations[GRID_CITIZEN_STUDENT] = MAIN.$strings.$occupation_hotel_student;
+              
+$objectinfoPattern = MAIN.$strings.$objectinfo_lastMonth_pattern;
+$objectinfoText = MAIN.$strings.$objectinfo_paramount_hotel;
+$objectinfoRange = [40, 80];
+
+$appearanceYear = 1970;
+
+with ($querySound = new_sound(MAIN.$desktop)) {
+  .load("/metro/sounds/3. Office.wav");
+  .volume = 1.0;
+  .relative = true;
+}
+
+event this.onDestroy::() {
+  delete $querySound;
+}
+

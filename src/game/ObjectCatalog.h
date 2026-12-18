@@ -35,6 +35,10 @@ struct Places {
     std::array<std::uint16_t, kVisitKinds> visits{};
     /// Kinds of citizens who never come as visitors, a bit each (preventVisitors, FUN_100e8610).
     std::uint8_t barred = 0;
+    /// addVisitPlaces(kind, count, open, period): the building takes shoppers,
+    /// visitors and people on errands only `open` days in every `period`, each
+    /// building at its own phase (FUN_100d18f0, FUN_100ce5d0, `+0x3c0`). 0: always.
+    std::uint16_t open = 0, period = 0;
     std::uint16_t visitors(Visit v) const { return visits[static_cast<std::size_t>(v)]; }
 
     bool any() const;
@@ -59,6 +63,9 @@ struct ObjectDef {
     /// Cells from the item's corner to the node where the engine lays a track
     /// piece (offsetx, offsetz). Not used to place what the maps store.
     int offsetX = 0, offsetZ = 0;
+    /// this.variation: models of one type told apart, such as Tokyo's monorail
+    /// (GRID_ITEM_ELEVATED_METRO and GRID_ITEM_SMALL_TRAM, variation 1).
+    int variation = 0;
     /// GRID_ITEM_SLOPE_1p16 to 1p2 as the engine numbers them: 0x10, 0x20, 0x40, 0x80.
     std::uint32_t slope = 0;
     bool tunnel = false, bridge = false; ///< GRID_ITEM_TUNNEL, GRID_ITEM_BRIDGE
@@ -73,6 +80,7 @@ struct ObjectDef {
         bool track = false;
         float x = 0, y = 0, z = 0;
         std::uint32_t value = 0; ///< quarter turns, or connections for a track
+        int variation = 0;       ///< a track's variation, `type | (variation << 16)`
     };
     std::vector<Child> children;
     std::array<std::string, 3> variationMaterials;
@@ -98,6 +106,9 @@ struct ObjectDef {
 
     // What a vehicle of the player has besides.
     int capacity = 0;                  ///< passengers, without the trailers
+    /// Doors of the unit, from its paths "doorR0-enter", "doorR1-exit"...:
+    /// each door counted once, and those that people may enter by.
+    int doors = 0, entrances = 0;
     int price = 0;                     ///< in cents, before inflation; also for stops
     bool priced = false;               ///< the script sets $price, even to 0
     int transport = -1;                ///< $type: 0 bus, 1 tram, 2 metro, 3 boat, 4 helicopter, 7 trolleybus
@@ -138,6 +149,8 @@ public:
     static ObjectCatalog forMap(const Vfs& vfs, std::string_view mapPath);
 
     const ObjectDef* find(const std::string& name) const;
+    /// The same, to change: what the options of the game alter (capacities).
+    ObjectDef* edit(const std::string& name);
     /// Objects of a GRID_ITEM_* type, by name.
     std::vector<const ObjectDef*> ofType(std::string_view type) const;
     /// Names given to loadAIVehicle, such as "era3-sedan-01".

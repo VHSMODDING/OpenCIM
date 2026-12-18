@@ -2,6 +2,8 @@
 #include "sim/Citizens.h"
 
 #include <algorithm>
+#include <cmath>
+#include <limits>
 #include <unordered_map>
 
 namespace ocim {
@@ -75,6 +77,9 @@ Citizens::Citizens(const City& city, const CitizenRules& rules, const RoadNetwor
         b.barred = p.def->places.barred;
         const GridMap::Item& item = city.map.items[p.item];
         b.cell = std::uint32_t(item.z) * city.map.width + item.x;
+        b.open = p.def->places.open;
+        b.period = p.def->places.period;
+        b.phase = std::uint32_t(item.x) + item.z;
         byPlacement_[b.placement] = index;
         for (std::uint8_t k = 0; k < kCitizenKinds; ++k) {
             homes.insert(homes.end(), p.def->places.homes[k], {index, k});
@@ -143,13 +148,19 @@ bool Citizens::closeEnough(std::uint32_t home, std::uint32_t place) {
     return random_.unit() <= kNear2 / (kNear2 + cells2);
 }
 
-std::uint32_t Citizens::near(const Pool& pool, std::uint32_t home, std::uint8_t kind) {
+std::uint32_t Citizens::near(const Pool& pool, std::uint32_t home, std::uint8_t kind, Visit visit) {
     for (int i = 0; i < kDraws; ++i) {
         const std::uint32_t b = pool.pick(random_);
-        // FUN_100d18f0: a building may keep some kinds of visitors away.
-        if (b == kNone || (closeEnough(home, b) && !(buildings_[b].barred >> kind & 1))) return b;
+        // FUN_100ce5d0: a building may keep some kinds of visitors away, and
+        // take shoppers, visitors and errands only on its opening days.
+        if (b == kNone || (closeEnough(home, b) && !(buildings_[b].barred >> kind & 1) && opened(buildings_[b], visit))) return b;
     }
     return kNone;
+}
+
+bool Citizens::opened(const Building& b, Visit visit) const {
+    if (b.period == 0 || (visit != Visit::Shopping && visit != Visit::Leisure && visit != Visit::Government)) return true;
+    return (static_cast<std::uint32_t>(date_) + b.phase) % b.period < b.open;
 }
 
 void Citizens::countTrip(std::uint32_t building, bool byLine) {
@@ -176,6 +187,11 @@ void Citizens::countTrip(std::uint32_t building, bool byLine) {
 unsigned Citizens::popularity(std::uint32_t placement) const {
     const auto it = byPlacement_.find(placement);
     return it == byPlacement_.end() ? 0 : buildings_[it->second].popularity;
+}
+
+std::uint32_t Citizens::roadAccess(std::uint32_t placement) const {
+    const auto it = byPlacement_.find(placement);
+    return it == byPlacement_.end() ? RoadNetwork::kNone : buildings_[it->second].segment;
 }
 
 void Citizens::findWork(Citizen& c) {
@@ -263,7 +279,7 @@ void Citizens::makePlan(Citizen& c) {
 }
 
 std::uint32_t Citizens::destination(const Citizen& c, Stop stop) {
-    const auto visit = [&](Visit v) { return near(visits_[static_cast<std::size_t>(v)], c.home, c.kind); };
+    const auto visit = [&](Visit v) { return near(visits_[static_cast<std::size_t>(v)], c.home, c.kind, v); };
     switch (stop) {
     case Stop::Home: return c.home;
     case Stop::Work: return c.work;
@@ -301,6 +317,8 @@ void Citizens::unpark(Citizen& c) {
 void Citizens::arrive(Citizen& c) {
     c.place = c.target;
     c.state = State::Idle;
+    // Realistic time: the stay counts from the arrival, however long the way was.
+    if (realistic_) c.timer = stay(static_cast<std::uint32_t>(&c - citizens_.data()), c);
 }
 
 void Citizens::endRide(std::uint32_t id) {
@@ -347,16 +365,25 @@ std::size_t Citizens::joblessOf(std::size_t kind) const {
 void Citizens::leave(std::uint32_t id, Traffic& traffic, Pedestrians& pedestrians, Transit& transit) {
     Citizen& c = citizens_[id];
     if (c.planned == 0) {
+        // Realistic time: nobody sets out at night.
+        if (realistic_ && hour_ < 5.5f) {
+            c.timer = hoursFrom(5.5f - hour_ + random_.unit() * 2.5f);
+            return;
+        }
         // FUN_100d18f0: before each plan, a job may be lost or found.
         if (random_.below(100) < joblessRate_) {
             if (c.work != kNone) dismiss(c);
         } else if (c.work == kNone) {
             findWork(c);
         }
-        makePlan(c);
+        if (realistic_) planDay(id, c);
+        else makePlan(c);
+        if (c.planned == 0) return;
     }
+    if (realistic_ && c.tries == 0 && !onTime(id, c)) return;
     const Stop stop = c.plan[c.planned - 1u];
-    const float cycle = random_.range(rules_.minCycle, rules_.maxCycle);
+    c.going = stop;
+    float cycle = random_.range(rules_.minCycle, rules_.maxCycle);
     if (c.tries == 0) c.target = destination(c, stop);
     const auto skip = [&] {
         // FUN_100d18f0 then FUN_100cc6c0: nowhere to go, or already there.
@@ -367,9 +394,15 @@ void Citizens::leave(std::uint32_t id, Traffic& traffic, Pedestrians& pedestrian
         --c.planned;
     };
     if (c.target == kNone || c.target == c.place) return skip();
+    // FUN_100d18f0: a visit to a building with opening times lasts until
+    // the end of its days (counted in days, 10 s at least).
+    if (const Building& b = buildings_[c.target]; b.period > 0 && (stop == Stop::Shopping || stop == Stop::Leisure || stop == Stop::Government)) {
+        const std::uint32_t days = b.period - (static_cast<std::uint32_t>(date_) + b.phase) % b.period;
+        cycle = std::max(10.0f, (static_cast<float>(days) - static_cast<float>(b.open)) * dayLength_);
+    }
 
     const Building &from = buildings_[c.place], &to = buildings_[c.target];
-    const bool close = flat2(from.position, to.position) <= kWalk * kWalk;
+    const bool close = flat2(from.position, to.position) <= walkShown_ * walkShown_;
     bool left = false, able = false;
     if (stop == Stop::Duty || (c.planned > 1 && c.plan[c.planned - 1u] == Stop::Work && c.vehicle != c.car)) {
         // Out with a vehicle of the employer, and back with the same.
@@ -402,8 +435,21 @@ void Citizens::leave(std::uint32_t id, Traffic& traffic, Pedestrians& pedestrian
         std::optional<float> car;
         float carFare = 0;
         std::vector<std::uint32_t> route;
-        if (c.car >= 0 && c.eagerness < share_ && walk >= kCarFrom && from.segment != kNone && to.segment != kNone && from.segment != to.segment) {
-            route = traffic.way(from.segment, to.segment);
+        // No way is looked for when even the fastest roads in a straight line
+        // could not beat walking: the choice would be the same.
+        const auto carCannotWin = [&] {
+            const float roads = std::max(0.0f, std::sqrt(flat2(from.position, to.position)) - from.kerb - to.kerb - 60.0f);
+            return roads / std::max(0.1f, traffic.topSpeed(static_cast<std::uint16_t>(c.car))) + (from.kerb + to.kerb) / speed >= walk;
+        };
+        if (c.car >= 0 && c.eagerness < share_ && walk >= kCarFrom && from.segment != kNone && to.segment != kNone && from.segment != to.segment &&
+            !carCannotWin()) {
+            // A retry (the road was full) takes the way found the first time.
+            if (const auto kept = waitingRoutes_.find(id); kept != waitingRoutes_.end()) {
+                route = std::move(kept->second);
+                waitingRoutes_.erase(kept);
+            } else {
+                route = traffic.way(from.segment, to.segment);
+            }
             if (!route.empty()) {
                 const float drive = traffic.seconds(static_cast<std::uint16_t>(c.vehicle), route);
                 carFare = drive * 0.1f * rider.significance;
@@ -426,13 +472,14 @@ void Citizens::leave(std::uint32_t id, Traffic& traffic, Pedestrians& pedestrian
             left = ride(id, line->journey, pedestrians, transit);
         } else if (car && *car < walk) {
             const auto model = static_cast<std::uint16_t>(c.vehicle);
-            left = traffic.depart(id, model, std::move(route), tint_(model, id));
+            left = traffic.depart(id, model, route, tint_(model, id));
             if (left || c.tries + 1 >= kMaxTries) { // once per trip, not per try
                 ++trips_.drive[c.kind];
                 keptAway(*car - carFare);
             }
             if (!left && ++c.tries < kMaxTries) {
                 c.timer = kRetry;
+                waitingRoutes_[id] = std::move(route);
                 return;
             }
             if (left) {
@@ -468,7 +515,10 @@ void Citizens::leave(std::uint32_t id, Traffic& traffic, Pedestrians& pedestrian
     }
     if (!left) return skip();
     c.tries = 0;
-    c.timer = cycle; // runs during the trip
+    // Runs during the trip. Realistic time: set on arrival (already done
+    // for those who are there at once).
+    if (!realistic_) c.timer = cycle;
+    else if (c.state != State::Idle) c.timer = std::numeric_limits<float>::max();
     --c.planned;
 }
 
@@ -514,7 +564,7 @@ void Citizens::step(float seconds, Traffic& traffic, Pedestrians& pedestrians, T
         // Back to where they came from, until the next cycle.
         Citizen& c = citizens_[i];
         c.state = State::Idle;
-        c.timer = std::max(c.timer, rules_.minCycle / 2);
+        c.timer = realistic_ ? hoursFrom(0.25f + random_.unit() * 0.5f) : std::max(c.timer, rules_.minCycle / 2);
         ++deserted_;
     }
     for (std::uint32_t i = 0; i < citizens_.size(); ++i) {
@@ -522,6 +572,129 @@ void Citizens::step(float seconds, Traffic& traffic, Pedestrians& pedestrians, T
         c.timer -= seconds;
         if (c.timer <= 0 && c.state == State::Idle) leave(i, traffic, pedestrians, transit);
     }
+}
+
+// Realistic time (OpenCiM's own, docs/formats/grid.md "Realistic time"). The
+// hours are those people keep; the original's reasons and places stay.
+namespace {
+
+/// A share of the citizen's own, the same every day: who starts early.
+float personal(std::uint32_t id, std::uint32_t salt) {
+    std::uint32_t h = id * 2654435761u ^ salt * 2246822519u;
+    h ^= h >> 15;
+    h *= 2246822519u;
+    h ^= h >> 13;
+    return static_cast<float>(h & 0xFFFFFF) / static_cast<float>(0x1000000);
+}
+
+// By kind: BLUE_COLLAR, WHITE_COLLAR, BUSINESS, STUDENT, TOURIST, PENSIONER, UNEMPLOYED.
+constexpr float kStart[kCitizenKinds] = {6.0f, 7.5f, 8.0f, 7.5f, 9.0f, 9.0f, 9.0f}; ///< earliest start of work or school
+constexpr float kSpread[kCitizenKinds] = {1.5f, 1.5f, 1.5f, 1.0f, 1.0f, 1.0f, 1.0f}; ///< hours over which the starts spread
+constexpr float kShift[kCitizenKinds] = {8.5f, 8.5f, 9.5f, 6.5f, 8.0f, 8.0f, 8.0f};  ///< hours at work or school
+constexpr float kWeekend[kCitizenKinds] = {0.25f, 0.08f, 0.12f, 0.0f, 0.0f, 0.0f, 0.0f}; ///< who works on days off
+
+} // namespace
+
+void Citizens::setClock(float hour, const DayInfo& day) {
+    if (!realistic_) {
+        // From the original's cycle: everyone looks at the clock soon.
+        for (Citizen& c : citizens_)
+            if (c.state == State::Idle) c.timer = random_.unit() * hoursFrom(1);
+    }
+    realistic_ = true;
+    hour_ = hour;
+    day_ = day;
+}
+
+void Citizens::clearClock() {
+    if (!realistic_) return;
+    realistic_ = false;
+    for (Citizen& c : citizens_)
+        if (c.timer > rules_.maxCycle) c.timer = random_.range(rules_.minCycle, rules_.maxCycle);
+}
+
+void Citizens::planDay(std::uint32_t id, Citizen& c) {
+    makePlan(c); // the original's reasons, in its proportions
+    std::array<Stop, kMaxPlan> drawn{};
+    std::size_t n = 0;
+    for (std::uint8_t i = c.planned; i > 1; --i) drawn[n++] = c.plan[i - 1u]; // in the order drawn, home left out
+    const bool school = c.kind == 3;
+    const bool working = school ? day_.school : !day_.dayOff() || personal(id, 7) < kWeekend[c.kind];
+    std::array<Stop, kMaxPlan> day{};
+    std::size_t m = 0;
+    const auto has = [&](Stop s) { return std::find(drawn.begin(), drawn.begin() + static_cast<long>(n), s) != drawn.begin() + static_cast<long>(n); };
+    // Work first (with its trips for work), then errands, the shops, going out.
+    if (working)
+        for (std::size_t i = 0; i < n; ++i)
+            if (drawn[i] == Stop::Work || drawn[i] == Stop::Duty) day[m++] = drawn[i];
+    // After a day's work fewer go on to the shops, and fewer still go out (assumed shares).
+    const bool worked = m > 0;
+    const float afterWork = worked ? 0.5f : 1.0f, evening = worked ? 0.35f : 1.0f;
+    if (has(Stop::Government) && !day_.dayOff()) day[m++] = Stop::Government;
+    if (day_.shopsOpen && ((has(Stop::Shopping) && random_.unit() < afterWork) || random_.unit() < day_.shopping - 1)) day[m++] = Stop::Shopping;
+    if ((has(Stop::Leisure) && random_.unit() < day_.leisure * evening) || random_.unit() < day_.leisure - 1) day[m++] = Stop::Leisure;
+    c.planned = 0;
+    c.plan[c.planned++] = Stop::Home;
+    while (m > 0 && c.planned < kMaxPlan) c.plan[c.planned++] = day[--m];
+}
+
+bool Citizens::onTime(std::uint32_t id, Citizen& c) {
+    const Stop stop = c.plan[c.planned - 1u];
+    const auto wait = [&](float from, float spread) {
+        c.timer = hoursFrom(from - hour_ + random_.unit() * spread);
+        return false;
+    };
+    const auto giveUp = [&] {
+        --c.planned;
+        c.timer = 0;
+        return false;
+    };
+    switch (stop) {
+    case Stop::Home:
+    case Stop::Duty: return true;
+    case Stop::Work: {
+        const float start = kStart[c.kind] + kSpread[c.kind] * personal(id, 1);
+        if (hour_ < start - 1) return wait(start - 1, 0.25f); // leaves about an hour before
+        if (hour_ > start + 3) return giveUp();               // too late today
+        return true;
+    }
+    case Stop::Shopping: {
+        const float close = day_.shopsClose - 0.5f;
+        if (!day_.shopsOpen || hour_ > close) return giveUp();
+        if (hour_ < 9) return wait(9, std::max(0.5f, close - 9) * 0.6f);
+        return true;
+    }
+    case Stop::Government:
+        if (day_.dayOff() || hour_ > 15.5f) return giveUp();
+        if (hour_ < 8) return wait(8, 4);
+        return true;
+    case Stop::Leisure: {
+        if (hour_ > 23) return giveUp();
+        // On working days those with a job or lessons go out in the evening.
+        const bool busy = !day_.dayOff() && (c.work != kNone || c.kind == 3);
+        if (busy && hour_ < 17) return wait(17.5f, 2.5f);
+        if (hour_ < 10) return wait(10, 6);
+        return true;
+    }
+    }
+    return true;
+}
+
+float Citizens::stay(std::uint32_t id, const Citizen& c) {
+    switch (c.going) {
+    case Stop::Work: return hoursFrom(kShift[c.kind] - 0.5f + random_.unit());
+    case Stop::Duty: return random_.range(rules_.minCycle, rules_.maxCycle) * 0.25f;
+    case Stop::Shopping: return hoursFrom(0.4f + random_.unit());
+    case Stop::Government: return hoursFrom(0.3f + random_.unit() * 0.7f);
+    case Stop::Leisure: return hoursFrom((day_.holiday == "newYearsEve" ? 3.0f : 1.5f) + random_.unit() * 2);
+    case Stop::Home: break;
+    }
+    // Home: for the night after the evening, until the next morning.
+    if (c.planned == 0 && (hour_ >= 19 || hour_ < 5.5f)) {
+        const float morning = 5.5f + personal(id, 3) * 3.5f;
+        return hoursFrom(morning - hour_ + (hour_ >= 19 ? 24 : 0));
+    }
+    return hoursFrom(1 + random_.unit() * 2.5f);
 }
 
 void Citizens::appendParked(const Traffic& traffic, std::vector<Agent>& out) const {

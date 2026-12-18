@@ -56,8 +56,10 @@ GsArchive::GsArchive(const std::filesystem::path& path) : path_(path), file_(pat
         ByteReader body(d.view(size));
         if (type == kParentChunk) {
             mountPoint_ = body.fixedString(size) + path.stem().string() + "/";
+            located_ = true;
         } else if (type == kMountChunk) {
             mountPoint_ = body.fixedString(size);
+            located_ = true;
         } else if (type == kEntryChunk) {
             if (size < kMinEntryBody) throw FormatError("GS archive: short directory entry");
             Entry e;
@@ -75,8 +77,11 @@ GsArchive::GsArchive(const std::filesystem::path& path) : path_(path), file_(pat
     }
     if (entries_.size() != count) throw FormatError("GS archive: entry count mismatch");
 
+    // The game's archives end their data with the root. Some of the community's
+    // declare a data chunk a little short (Line Statistics Plus: 16 bytes); the
+    // entries, checked above, stay within the root, which is what reading needs.
     ByteReader tail(ByteView(dir).subspan(dirSize));
-    if (tail.u32() != kDataChunk || dataBegin + tail.u32() != rootEnd)
+    if (tail.u32() != kDataChunk || dataBegin + tail.u32() > rootEnd)
         throw FormatError("GS archive: data chunk does not match the directory");
 }
 

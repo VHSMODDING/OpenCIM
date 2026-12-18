@@ -1,6 +1,6 @@
 # Compatibility
 
-Reference: Steam build 302439 for macOS, with add-ons, tested on macOS (Apple M1 Pro).
+Reference: Steam build 302439 for macOS, with installed Collection DLC archives, tested on macOS (Apple M1 Pro).
 
 - **Operational**: tested, works
 - **Partial**: works with known gaps
@@ -13,15 +13,15 @@ Reference: Steam build 302439 for macOS, with add-ons, tested on macOS (Apple M1
 |---|---|---|
 | Steam detection | Operational | Tested on macOS only |
 | Asking for the game folder | Operational | The system's own folder dialog has not been tested |
-| GS archives | Operational | 13,708 of 13,708 files |
-| Maps (`.grid`) | Partial | Ground and objects on all 29 maps; saved traffic partly decoded, bus lines run |
-| Meshes (`.object`) | Partial | 1,829 files; role of the second mesh unknown |
+| GS archives | Operational | All 20,698 files in 22 mounted archives |
+| Maps (`.grid`) | Partial | 48 maps available; all 19 additional maps from London, Paris, St Petersburg, Tokyo and Ulm loaded without missing objects or meshes |
+| Meshes (`.object`) | Partial | 2,736 files read; secondary meshes used for distant objects |
 | Materials | Partial | Colour, transparency, occlusion, relief, reflections and lit windows; some flags unknown |
 | Textures (`.dds`, `.bmp`) | Operational | All files of the installation |
 | Terrain and water | Partial | Surface blending is approximate |
 | Buildings, roads, trees | Partial | Colour tints are picked differently from the original |
 | Classic camera limits | Partial | Values from the game's script, not compared side by side |
-| Free camera | Operational | Addition of OpenCiM, off by default: Settings, Controls. Right mouse button to turn to any angle and tilt. Tested with simulated clicks and a game in the window |
+| Free camera | Operational | Addition of OpenCiM, off by default: Settings, General. Right mouse button to turn to any angle and tilt. Tested with simulated clicks and a game in the window |
 | Secondary view | Operational | The selected building or vehicle filmed by the game's floating camera, through its mask. Shadows are those of the main view. People on foot cannot be selected yet |
 | Small map | Operational | Picture of the map, pins, outline of the view, blinking routes of the lines and the data modes (homes, jobs, popularity...), which also colour the main view |
 | Mouse control | Operational | Tested with simulated events |
@@ -29,9 +29,12 @@ Reference: Steam build 302439 for macOS, with add-ons, tested on macOS (Apple M1
 | Pause, speed, sound and light settings | Operational | Tested with simulated clicks |
 | Asset explorer | Partial | Texture preview tested; other previews hardly tested |
 | Shadows | Operational | Own method, the look was not compared with the original |
-| Graphics settings | Operational | Shadows, antialiasing, anisotropic filtering and vertical synchronisation, from the game's menu or OpenCiM's; HDR lighting and saturation have no effect yet |
+| Graphics settings | Operational | Shadows, antialiasing, anisotropic filtering and vertical synchronisation, from the game's menu or OpenCiM's; HDR lighting and saturation have no effect yet; OpenCiM adds the distance up to which vehicles and pedestrians are drawn (100 % as the original, up to 400 %) |
 | Light of each place | Partial | Hour, colours and fog from the game; overall brightness chosen by eye |
-| Day and night cycle | Operational | Addition of OpenCiM, off at start. Few buildings outside New York have lit windows |
+| Day and night cycle | Partial | Optional in Settings, General. Seasonal solar angles by geographic latitude; original night atlases in New York and Tokyo; inferred window, vehicle and streetlamp lighting elsewhere. All 19 new maps rendered at noon and 23:00 |
+| Realistic time | Partial | OpenCiM's option, sandbox only: one clock for the date and the light, weekday and hour shown, rush hours, weekends, holidays and opening days by country and year. Schedule hours and shares are OpenCiM's; vehicles still move in real time, so evening jams last into the night |
+| Eiffel Tower at night | Partial | Golden lighting from 1985 (floodlights from 1937), beacon from 1999, sparkle for five minutes each hour from 2000, with the day and night cycle. Drawn by OpenCiM; the original has no night in Paris |
+| Seasons and weather | Partial | Temperature and precipitation profiles for the Collection cities; 3D precipitation, snow cover and wet surfaces. Lighting and weather remain approximations |
 | Skeletons and animations | Partial | Only the walk of pedestrians is used |
 | Music and background sound | Partial | Choice by era and area as in the game; areas are estimated. Samples checked, not listened to |
 | Sounds of vehicles and buildings | Not implemented | |
@@ -64,8 +67,10 @@ Only add-ons that are installed are used.
 | USA | Viewable, with its music |
 | Munich | Viewable |
 | Map pack (Bucharest, Kapalla, Rivercity) | Viewable |
-| Vehicle pack 04 | Files read, vehicles not used |
-| Any other | Not tested |
+| London, Paris, St Petersburg, Tokyo, Ulm | Sandbox games and all 14 additional scenario maps load; day/night rendering checked |
+| Tokyo's monorail | Tracks, stations and passing places built and run as tram lines; in every city with a tab of its own beside the trams, and trams in Tokyo (after the Combined Mod) |
+| Vehicle packs 01–05 | All 25 vehicle types and their mesh units available in the simulation; Remastered lighting supported |
+| Station pack 01 | Files read; placement not tested |
 
 ## Systems
 

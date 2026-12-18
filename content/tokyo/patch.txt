@@ -1,0 +1,9 @@
+OpenCiM changes to the Tokyo add-on, mounted only when Tokyo is installed.
+
+- scripts/environment.script: the monorail (tracks, stations, trains) and
+  Tokyo's buildings and props in every city, the buildings renamed tokyo_*.
+- scripts/game.script: a monorail tab in the build menu beside the trams;
+  monorail trains run as trams; Tokyo's lights, sounds and music only in Tokyo.
+- locations/japan/location.script and envsets/trams.script: trams in Tokyo.
+
+These follow the community's Combined Mod 1.3, rewritten for OpenCiM.

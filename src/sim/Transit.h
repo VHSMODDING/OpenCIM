@@ -56,6 +56,9 @@ public:
         int transport = 0;           ///< 0 bus, 1 tram, 2 metro, 3 boat, 4 helicopter
         float fuel = 0, electricity = 0, reliability = 0.5f;
         float attractiveness = 1; ///< the model's $attractiveness
+        /// People who get on, and as many off, each kBoarding: 1 as in the
+        /// original, or every door with the Remastered option.
+        int doors = 1;
     };
     /// Part of a journey on one line.
     struct Leg { std::uint32_t line = kNone, from = kNone, to = kNone; };

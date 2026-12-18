@@ -17,6 +17,6 @@ struct Lighting {
 /// The fixed light of the original game for a location.
 Lighting classicLighting(const Location& location);
 /// Light at an hour of the day, for the extended mode. Not in the original.
-Lighting lightingAt(const Location& location, float hour);
+Lighting lightingAt(const Location& location, float hour, int dayOfYear = 79);
 
 } // namespace ocim

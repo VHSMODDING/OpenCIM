@@ -45,6 +45,12 @@ public:
         std::uint64_t seed = 1;
         unsigned modelMask = 0;
         bool presimulate = true;
+        bool allDoors = false; ///< Remastered: people use every door of a vehicle at once
+        bool servicesTraffic = false; ///< occasional emergency responses
+        bool realisticCity = false;   ///< Remastered: real numbers of people, cars and walkers (RealisticCity.h)
+        /// Homes of the realistic city over the original's: the number of
+        /// citizens a map saved grows as much.
+        float populationScale = 1;
     };
     Simulation(const Vfs& vfs, const City& city) : Simulation(vfs, city, Options{1, 0, true}) {}
     Simulation(const Vfs& vfs, const City& city, const Options& options);
@@ -53,6 +59,9 @@ public:
     void update(float seconds);
     /// Number of citizens who drive. Only some are on the road at a time.
     void setDrivers(std::size_t count);
+    /// Share of the car owners who drive for economy.script's carMultiplier.
+    float driverShare(float carMultiplier) const;
+    static constexpr float kRealisticWalk = 800; ///< metres walked in view, realistic city
 
     const std::vector<Kind>& kinds() const { return kinds_; }
     /// Moving objects, as of the last update.
@@ -63,6 +72,7 @@ public:
     void setModelMask(unsigned mask) {
         citizens_->setModelMask(mask);
         pedestrians_->setModelMask(mask);
+        serviceEraMask_ = mask;
     }
     /// Off while the game fills the streets: tickets and repairs cost nothing.
     void setPaying(bool on) { paying_ = on; }
@@ -245,8 +255,11 @@ public:
     Surroundings surroundings(Vec3 point, float radius) const;
 
 private:
+    bool realistic_ = false;
     void step(float seconds);
-    void createTransit(std::uint64_t seed);
+    void createTransit(std::uint64_t seed, bool allDoors);
+    void createServices(unsigned mask);
+    void stepServices(float seconds);
     void loadLines();
     void closeMonth();
     void collectAgents();
@@ -261,6 +274,20 @@ private:
     std::unique_ptr<Citizens> citizens_;
     std::unique_ptr<Pedestrians> pedestrians_;
     std::unique_ptr<Transit> transit_;
+    struct ServiceModel { std::uint16_t model; Visit duty; unsigned eras; };
+    struct ServiceBase { std::uint32_t placement, segment; Visit duty; };
+    struct ServiceCall {
+        std::uint32_t car, base, target;
+        float age = 0, stopTime = 0;
+        bool returning = false;
+    };
+    std::vector<ServiceModel> serviceModels_;
+    std::vector<ServiceBase> serviceBases_;
+    std::vector<std::uint32_t> serviceTargets_;
+    std::vector<ServiceCall> serviceCalls_;
+    Random serviceRandom_{1};
+    unsigned serviceEraMask_ = 0;
+    float nextServiceCall_ = 0;
     std::array<int, 2 * kStopLooks * 6> stopKinds_{}; ///< by bus or tram, look, road and diagonal; -1: no model
     std::array<int, 2 * kStopLooks> stopPrices_{}, stopUpkeep_{}; ///< by bus or tram, and look
     std::unordered_map<std::uint32_t, int> platformUpkeep_; ///< metro platforms of the map, by stop: their $maintenanceCost

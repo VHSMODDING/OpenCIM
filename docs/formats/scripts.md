@@ -3,9 +3,8 @@
 Plain text in a C-like language: `//` and `/* */` comments, `$name` variables, `this.name` members. Texts use a
 single-byte Western encoding.
 
-OpenCiM reads all 2,134 scripts of the game and its add-ons into syntax trees (`src/script/Parser.cpp`,
-`opencim-cli scripts`). It does not run them yet: for objects and maps it still looks for assignments and calls with
-literal arguments.
+OpenCiM parses all 3,253 scripts in the tested Collection installation (`src/script/Parser.cpp`,
+`opencim-cli scripts`). Its interpreter runs the menus and gameplay interface; for object metadata and maps it also reads assignments and literal arguments.
 
 ## The language
 
@@ -33,7 +32,10 @@ keywords as text.
 - **Threads**: `thread "group" :: statement` runs beside the rest. In a thread, `wait 0.5` pauses half a second,
   `wait_until condition` until it holds, and `skip_frame` until the next frame (its value is the time elapsed).
   `pause "group"` and `resume "group"` stop and restart a group. `load "group" :: file` loads a script whose threads
-  join the group.
+  join the group; a plain `load file` puts them in no group, not in the loader's. `loading.script` loads the game's
+  scripts in "loading" and pauses it after each one: Line Statistics Plus, loaded by an add-on's `game.script`, waits
+  with `skip_frame` for the desktop and only goes on in the game, as it did in the original. `load (file)`, with
+  parentheses, is the same operator.
 
 ## Which objects a map can use
 
@@ -50,7 +52,8 @@ keywords as text.
 | `loadAIVehicle`, `loadPlayerVehicle` | name, model |
 
 Models are relative to `metro/objects/`, unless they start with `/`. `metro/scripts/environment.script` and
-`addons/*/scripts/environment.script` add objects to every map.
+`addons/*/scripts/environment.script` add objects to every map: only the `scripts` folder at the top of each add-on,
+as `addons.script` reads them (`metro-mainline/footbridges/scripts` is not one).
 
 ## Object scripts
 
@@ -85,7 +88,21 @@ on the -z side.
 
 `loadPlayerVehicle(name, model, from, to)` also has the two dates between which a vehicle is on sale. Its script sets
 `this.capacity`, `$price`, `$type` (0 bus, 7 trolleybus), `this.displayName`, and `$trailers` with the other units of an
-articulated vehicle. Their places add up.
+articulated vehicle. Their places add up. Its paths `doorR0-enter`, `doorR1-exit`... are its doors, each counted once.
+
+People get on and off one at a time in OpenCiM, as before. Two options of OpenCiM's General settings (Simulation section) change that, from
+the next city loaded: realistic capacities (`src/game/VehicleCapacity.h`: the floor of each unit, from its offsets and
+mesh, times 2.8 places per m2 for a bus, 3.5 for a double-decker, 2.9 for a tram or monorail, 3.2 for a metro, 1.6 of
+deck for a boat; helicopters keep their seats), and boarding through every door of the units at once.
+`opencim-cli vehicles MAP` lists both.
+
+A third option, the realistic city, gives buildings the homes and jobs their floors would hold and lets the cars and
+pedestrians follow; see grid.md, "How citizens behave". `opencim-cli simulate MAP SEC realistic` shows its counts.
+
+A fourth option, realistic time (sandbox only), slows `mainClock` by `timeScale` so that a day lasts the length of the
+day and night cycle. `player.script` and `annualreport.script` are served with `onMonth` and `onYear` renamed
+`onAccountsMonth` and `onAccountsYear`, which the clock fires every month of the original's time, and `minimap.script`
+shows the weekday and the hour. See grid.md, "How citizens behave".
 
 ## Citizens
 
@@ -106,7 +123,9 @@ drive, from the population and the "private cars" setting.
 ## Light and sound
 
 `location.script` gives each place one fixed hour, sun colour and fog colour. The light of the original never moves.
-New York is the only night city, and nearly all illumination maps are in its add-on.
+New York and Tokyo are the original night cities, and their add-ons contain many authored illumination maps.
+The optional Remastered cycle uses these maps at night and adapts their glazing in daylight; for other cities,
+window and vehicle lighting can be inferred from the original material textures.
 
 `ambience.script` picks the music by era, and one of seven background sounds by the area around the camera.
 

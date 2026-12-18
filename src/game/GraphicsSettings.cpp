@@ -65,6 +65,7 @@ void GraphicsSettings::read(std::string_view script) {
     flag("vsync", vsync);
     flag("lightModels", lightModels);
     number("renderScale", renderScale, 50, 100);
+    number("agentDistance", agentDistance, 100, 400);
 }
 
 std::string GraphicsSettings::writeTo(std::string script) const {
@@ -74,6 +75,7 @@ std::string GraphicsSettings::writeTo(std::string script) const {
     write(script, "vsync", vsync ? "true" : "false");
     write(script, "lightModels", lightModels ? "true" : "false");
     write(script, "renderScale", std::to_string(renderScale));
+    write(script, "agentDistance", std::to_string(agentDistance));
     return script;
 }
 

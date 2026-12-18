@@ -1,0 +1,95 @@
+//SPANNER MONKEYS METRO STATIONS
+echo "Loading " +this.scriptFilename;
+this.width = 40;
+this.height = 8;
+this.length = 36;
+this.flags = GRID_ITEM_COVER | GRID_ITEM_LOCK_GROUND | GRID_ITEM_ENABLE_BASE | GRID_ITEM_ALIGN_4;
+this.diagonals = 0x0066;
+this.vertexGeneration = true;
+this.type = GRID_ITEM_BUILDING;
+
+this.offsetx = 0;
+this.offsetz = 0;
+
+this.displayName = "Metro-mainlineT1";
+
+this.addWorkPlaces(GRID_CITIZEN_BLUE_COLLAR, 20);
+this.addWorkPlaces(GRID_CITIZEN_WHITE_COLLAR, 20);
+this.addWorkPlaces(GRID_CITIZEN_BUSINESS, 10);
+this.addWorkPlaces(GRID_CITIZEN_STUDENT, 20);
+this.addVisitPlaces(GRID_VISIT_SHOPPING, 40);
+this.addVisitPlaces(GRID_VISIT_LEISURE, 200);
+
+$occupations = [];
+$occupations[GRID_CITIZEN_BLUE_COLLAR] = MAIN.$strings.$occupation_railway_bluecollar;
+$occupations[GRID_CITIZEN_WHITE_COLLAR] = MAIN.$strings.$occupation_railway_whitecollar;
+$occupations[GRID_CITIZEN_BUSINESS] = MAIN.$strings.$occupation_railway_business;
+$occupations[GRID_CITIZEN_STUDENT] = MAIN.$strings.$occupation_railway_student;
+
+$objectinfoPattern = MAIN.$strings.$objectinfo_lastMonth_pattern;
+$objectinfoText = MAIN.$strings.$objectinfo_railwayTerminal;
+$objectinfoRange = [100, 200];
+
+event this.onPlace::($c) {
+  $c[] = "terminalS-track2"; $c[] = -12; $c[] = 0; $c[] = 4; $c[] = 0;
+  $c[] = "terminalS-track2"; $c[] = -12; $c[] = 0; $c[] = 8; $c[] = 0;
+  $c[] = "terminalS-track2"; $c[] = -12; $c[] = 0; $c[] = 12; $c[] = 0;
+  $c[] = "terminalS-track2"; $c[] = -12; $c[] = 0; $c[] = 16; $c[] = 0;
+  $c[] = "terminalS-track2"; $c[] = -12; $c[] = 0; $c[] = 20; $c[] = 0;
+  $c[] = "terminalS-track2"; $c[] = -12; $c[] = 0; $c[] = 24; $c[] = 0;
+  $c[] = "terminalS-track2"; $c[] = -12; $c[] = 0; $c[] = 28; $c[] = 0;
+// $c[] = "tracksteps2t"; $c[] = -5; $c[] = 0; $c[] = 4; $c[] = 0;
+   $c[] = "tracksteps2t"; $c[] = 9; $c[] = 0; $c[] = 8; $c[] = 0;
+// $c[] = "tracksteps2t"; $c[] = -5; $c[] = 0; $c[] = 12; $c[] = 0;
+   $c[] = "tracksteps2t"; $c[] = 9; $c[] = 0; $c[] = 16; $c[] = 0;
+// $c[] = "tracksteps2t"; $c[] = -5; $c[] = 0; $c[] = 20; $c[] = 0;
+   $c[] = "tracksteps2t"; $c[] = 9; $c[] = 0; $c[] = 24; $c[] = 0;
+// $c[] = "tracksteps2t"; $c[] = -5; $c[] = 0; $c[] = 28; $c[] = 0;
+  $c[] = "oldstreetlamp2"; $c[] = -9; $c[] = 0; $c[] = 4; $c[] = 0;
+  $c[] = "oldstreetlamp2"; $c[] = -9; $c[] = 0; $c[] = 7; $c[] = 0;
+  $c[] = "oldstreetlamp2"; $c[] = -9; $c[] = 0; $c[] = 11; $c[] = 0;
+  $c[] = "oldstreetlamp2"; $c[] = -9; $c[] = 0; $c[] = 15; $c[] = 0;
+  $c[] = "oldstreetlamp2"; $c[] = -9; $c[] = 0; $c[] = 20; $c[] = 0;
+  $c[] = "oldstreetlamp2"; $c[] = -9; $c[] = 0; $c[] = 24; $c[] = 0;
+  $c[] = "oldstreetlamp2"; $c[] = -9; $c[] = 0; $c[] = 28; $c[] = 0;
+  $c[] = "oldstreetlamp2"; $c[] = -9; $c[] = 0; $c[] = 31; $c[] = 0;
+  $c[] = "streetclock2"; $c[] = 12; $c[] = 0; $c[] = 19; $c[] = 0;
+  $c[] = "streetclock2"; $c[] = 7; $c[] = 0; $c[] = 7; $c[] = 0;
+  $c[] = "streetclock2"; $c[] = 7; $c[] = 0; $c[] = 28; $c[] = 0;
+}
+
+event this.onConstructInstance::($instance) {
+  if (MAIN.$petitionbar : false) {
+    MAIN.$petitionbar.addTickerText(1, escapePattern(expandPattern(MAIN.$strings.$newsticker_railwayStation_text, MAIN.$scenario.getCityName())), $instance.position);
+  }
+  /*$cityName = MAIN.$scenario.getCityName();
+  $line1 = expandPattern(MAIN.$strings.$newspaper_railwayStation_line1, $cityName);
+  $line2 = expandPattern(MAIN.$strings.$newspaper_railwayStation_line2, $cityName);
+  $line3 = expandPattern(MAIN.$strings.$newspaper_railwayStation_line3, $cityName);
+  MAIN.$newspaper.displayNews($line1, $line2, $line3, "metro/objects/buildings/railway-terminal/railwaystation.dds", $instance.position);*/
+}
+
+event this.onCreateInstance::($instance) {
+  if (MAIN.$petitionbar : false) {
+    MAIN.$petitionbar.addTickerText(1, escapePattern(expandPattern(MAIN.$strings.$newsticker_railwayStation2_text, MAIN.$scenario.getCityName())), $instance.position);
+  }
+  /*$cityName = MAIN.$scenario.getCityName();
+  $line1 = expandPattern(MAIN.$strings.$newspaper_railwayStation2_line1, $cityName);
+  $line2 = expandPattern(MAIN.$strings.$newspaper_railwayStation2_line2, $cityName);
+  $line3 = expandPattern(MAIN.$strings.$newspaper_railwayStation2_line3, $cityName);
+  MAIN.$newspaper.displayNews($line1, $line2, $line3, "metro/objects/buildings/railway-terminal/railwaystat_opening.dds", $instance.position);*/
+}
+
+$price = 250000;
+
+with ($querySound = new_sound(MAIN.$desktop)) {
+  .load("/metro/sounds/3. Railway structures 4.wav");
+  .volume = 1.0;
+  .relative = true;
+}
+
+event this.onDestroy::() {
+  delete $querySound;
+}
+
+echo "Done loading " + this.scriptFilename;

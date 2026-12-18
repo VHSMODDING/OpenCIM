@@ -1,0 +1,42 @@
+this.width = 18;
+this.height = 3;
+this.length = 11;
+this.flags = GRID_ITEM_COVER | GRID_ITEM_LOCK_GROUND | GRID_ITEM_ENABLE_BASE;
+this.diagonals = 0x0000;
+this.type = GRID_ITEM_BUILDING;
+
+this.displayName = MAIN.$strings.$building_marinaOffice;
+
+this.addWorkPlaces(GRID_CITIZEN_BLUE_COLLAR, 2);
+this.addWorkPlaces(GRID_CITIZEN_WHITE_COLLAR, 4);
+this.addWorkPlaces(GRID_CITIZEN_BUSINESS, 1);
+this.addWorkPlaces(GRID_CITIZEN_STUDENT, 8);
+this.addVisitPlaces(GRID_VISIT_SHOPPING, 10);
+this.addVisitPlaces(GRID_VISIT_DELIVERY, 5);
+this.addVisitPlaces(GRID_VISIT_EMERGENCY, 2);
+this.addVisitPlaces(GRID_VISIT_LEISURE, 500, 10, 60);
+this.addVisitPlaces(GRID_VISIT_DELIVERY, 3);
+this.addVisitPlaces(GRID_VISIT_EMERGENCY, 3);
+//this.preventVisitors(GRID_CITIZEN_UNEMPLOYED);
+$occupations = [];
+$occupations[GRID_CITIZEN_BLUE_COLLAR] = MAIN.$strings.$occupation_office_bluecollar;
+$occupations[GRID_CITIZEN_WHITE_COLLAR] = MAIN.$strings.$occupation_office_whitecollar;
+$occupations[GRID_CITIZEN_BUSINESS] = MAIN.$strings.$occupation_office_business;
+$occupations[GRID_CITIZEN_STUDENT] = MAIN.$strings.$occupation_office_student;
+
+$objectinfoPattern = MAIN.$strings.$objectinfo_lastMonth_pattern;
+$objectinfoText = MAIN.$strings.$objectinfo_marinaOffice;
+$objectinfoRange = [100, 200];
+
+$appearanceYear = 1965;
+
+with ($querySound = new_sound(MAIN.$desktop)) {
+  .load("/metro/sounds/3. Shopping3 (shop).wav");
+  .volume = 1.0;
+  .relative = true;
+}
+
+event this.onDestroy::() {
+  delete $querySound;
+}
+

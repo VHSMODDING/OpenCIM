@@ -51,8 +51,13 @@ std::vector<ObjectDef::Child> parseChildren(std::string_view src) {
             std::size_t i = 0;
             c.name = stringLiteral(values[0], i);
         } else if (values[0].starts_with("GRID_ITEM_")) {
-            c.name = values[0];
+            // GRID_ITEM_ELEVATED_METRO | (1 << 16): the variation in the bits from 16 (the monorail).
+            c.name = values[0].substr(0, values[0].find_first_of(" |"));
             c.track = true;
+            if (const std::size_t shift = values[0].find("<< 16"); shift != std::string::npos) {
+                const std::size_t open = values[0].rfind('(', shift);
+                if (open != std::string::npos) c.variation = std::atoi(values[0].c_str() + open + 1);
+            }
         } else {
             ok = false;
         }
@@ -139,6 +144,22 @@ void readMetadata(const Vfs& vfs, const std::string& scriptPath, ObjectDef& def)
     if (src.find("Places(") != std::string::npos) def.places = Places::parse(src);
     def.parking = src.find("GRID_PATH_PARK") != std::string::npos;
     def.capacity = number("this.capacity", 0);
+    {
+        // addPath("doorR0-enter", ...): a door, its side and number, and what it is for.
+        std::vector<std::string> doors, entrances;
+        for (std::size_t at = src.find("\"door"); at != std::string::npos; at = src.find("\"door", at + 1)) {
+            const std::size_t end = src.find('"', at + 1);
+            if (end == std::string::npos) break;
+            const std::string path = src.substr(at + 1, end - at - 1);
+            const std::size_t dash = path.find('-');
+            if (dash == std::string::npos) continue;
+            const std::string door = path.substr(0, dash);
+            if (std::find(doors.begin(), doors.end(), door) == doors.end()) doors.push_back(door);
+            if (path.substr(dash + 1) == "enter" && std::find(entrances.begin(), entrances.end(), door) == entrances.end()) entrances.push_back(door);
+        }
+        def.doors = static_cast<int>(doors.size());
+        def.entrances = static_cast<int>(entrances.size());
+    }
     def.price = number("$price", 0);
     def.priced = !scanAssignment(src, "$price").empty();
     def.transport = number("$type", -1);
@@ -170,6 +191,7 @@ void readMetadata(const Vfs& vfs, const std::string& scriptPath, ObjectDef& def)
     def.height = number("this.height", 0);
     def.negHeight = number("this.negHeight", 0);
     def.children = parseChildren(src);
+    def.variation = number("this.variation", 0);
     def.offsetX = number("this.offsetx", 0);
     def.offsetZ = number("this.offsetz", 0);
 
@@ -241,7 +263,14 @@ Places Places::parse(std::string_view script) {
                 p.duties[k].visit = v;
                 add(p.duties[k].jobs, count);
             }
-        } else if (const Visit v = visitKind(call.raw[0]); call.function == "addVisitPlaces" && v != Visit::None) add(p.visits[static_cast<std::size_t>(v)], count);
+        } else if (const Visit v = visitKind(call.raw[0]); call.function == "addVisitPlaces" && v != Visit::None) {
+            add(p.visits[static_cast<std::size_t>(v)], count);
+            // addVisitPlaces (FUN_100e8500) with four arguments: the opening times.
+            if (call.raw.size() > 3) {
+                p.open = static_cast<std::uint16_t>(std::clamp(intArg(call, 2), 0, 65535));
+                p.period = static_cast<std::uint16_t>(std::clamp(intArg(call, 3), 0, 65535));
+            }
+        }
     }
     return p;
 }
@@ -419,7 +448,7 @@ ObjectCatalog ObjectCatalog::forMap(const Vfs& vfs, std::string_view mapPath) {
     scripts.emplace_back("metro/scripts/environment.script"); // markers, crash and fire effects
     // Add-ons may extend every environment, see addons.script.
     for (const auto& [key, file] : vfs.files())
-        if (key.starts_with("addons/") && key.ends_with("/scripts/environment.script")) scripts.push_back(file.path);
+        if (Vfs::isAddonFile(key, "scripts/environment.script")) scripts.push_back(file.path);
 
     for (const std::string& script : scripts) {
         try {
@@ -441,6 +470,11 @@ std::vector<const ObjectDef*> ObjectCatalog::ofType(std::string_view type) const
 }
 
 const ObjectDef* ObjectCatalog::find(const std::string& name) const {
+    const auto it = defs_.find(name);
+    return it == defs_.end() ? nullptr : &it->second;
+}
+
+ObjectDef* ObjectCatalog::edit(const std::string& name) {
     const auto it = defs_.find(name);
     return it == defs_.end() ? nullptr : &it->second;
 }

@@ -11,20 +11,25 @@ constexpr std::string_view kControls = R"(
 // Added by OpenCiM.
 $lightModels = $settings.$lightModels : true;
 $renderScale = $settings.$renderScale : 100;
+$agentDistance = $settings.$agentDistance : 100;
 
 $lightModelsText = "Simplified models in the distance";
 $renderScaleText = "City resolution: ";
+$agentDistanceText = "Vehicles and people up to: ";
 if (MAIN.$language == "fr") {
   $lightModelsText = "Modèles simplifiés au loin";
   $renderScaleText = "Résolution de la ville : ";
+  $agentDistanceText = "Véhicules et piétons jusqu'à : ";
 }
 if (MAIN.$language == "de") {
   $lightModelsText = "Vereinfachte Modelle in der Ferne";
   $renderScaleText = "Auflösung der Stadt: ";
+  $agentDistanceText = "Fahrzeuge und Fußgänger bis: ";
 }
 if (MAIN.$language == "es") {
   $lightModelsText = "Modelos simplificados a lo lejos";
   $renderScaleText = "Resolución de la ciudad: ";
+  $agentDistanceText = "Vehículos y peatones hasta: ";
 }
 
 $lightModelsButton = MAIN.$ui.createChoiceButton($box.$content, "self", 40, 461, 16, 16, "", macro :: setLightModels(!$lightModels), "/metro/ui/menus/checkbox.dds", "/metro/ui/menus/checkbox_se.dds", "/metro/ui/menus/checkbox.dds");
@@ -57,11 +62,28 @@ function setRenderScale() {
   $renderScaleItem.text = $renderScaleText + $renderScale + " %";
 }
 
+// In the middle column, beside the shadows: 100 % is the original's distance.
+with ($agentDistanceItem = new_control($box.$content)) {
+  .setRect(316, 280, 230, 18);
+  MAIN.$ui.setTextFont(current);
+  .textAlign = ALIGN_MIDDLE | ALIGN_LEFT;
+  .text = $agentDistanceText + $agentDistance + " %";
+  .visible = true;
+  .canActivate = false;
+}
+$agentDistanceSlider = MAIN.$ui.createSlider($box.$content, $agentDistance * 1.0, 100.0, 400.0, 316, 300, 215, 27);
+$agentDistanceSlider.$action = setAgentDistance;
+function setAgentDistance() {
+  $agentDistance = int($agentDistanceSlider.$value / 25.0 + 0.5) * 25;
+  $agentDistanceItem.text = $agentDistanceText + $agentDistance + " %";
+}
+
 )";
 
 constexpr std::string_view kSave = R"($settings.$lightModels = $lightModels;
   $settings.$renderScale = $renderScale;
-  $settings.exportVariables("lightModels", "renderScale");
+  $settings.$agentDistance = $agentDistance;
+  $settings.exportVariables("lightModels", "renderScale", "agentDistance");
   )";
 
 } // namespace

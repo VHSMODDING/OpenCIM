@@ -53,7 +53,7 @@ std::uint32_t rgba(std::uint32_t argb, float opacity) {
 /// Scroll areas (ui.script's createScrollArea, which gives them a scroll
 /// bar) keep their content inside; other controls let children overflow, as
 /// the menu buttons' icons do (assumed rule).
-bool clipsChildren(const ui::Control& c) { return c.variables.contains("scrollBar"); }
+bool clipsChildren(const ui::Control& c) { return c.variables.contains("scrollBar") || c.variables.contains("clipChildren"); }
 
 } // namespace
 

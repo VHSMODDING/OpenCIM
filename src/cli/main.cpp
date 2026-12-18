@@ -6,12 +6,18 @@
 #include "formats/Material.h"
 #include "formats/ObjectMesh.h"
 #include "formats/Dds.h"
+#include "game/Calendar.h"
 #include "game/City.h"
 #include "game/IntegrityCheck.h"
 #include "game/MapList.h"
+#include "game/VehicleCapacity.h"
+#include "game/RealisticCity.h"
+
+#include <chrono>
 #include "core/Paths.h"
 #include "script/Parser.h"
 #include "ui/UiEngine.h"
+#include "ui/Clock.h"
 #include "formats/Timeline.h"
 #include "sim/MapPicture.h"
 #include "sim/Metro.h"
@@ -26,6 +32,7 @@
 #include <fstream>
 #include <iostream>
 #include <map>
+#include <numeric>
 #include <optional>
 #include <set>
 #include <string>
@@ -48,7 +55,19 @@ Usage: opencim-cli [--game DIR] [--verbose] COMMAND
   maps               list the available maps
   city MAP           load a map and report what could be placed
   near MAP X Z R     list the objects within R metres of a point
-  simulate MAP SEC   run the traffic of a map and report how it flows
+  vehicles MAP       list the vehicles on sale on a map: units, length, places
+                     (and with the realistic capacities option), doors
+  buildings MAP      list the buildings of a map with homes and jobs: lot, mesh
+                     size, storeys, floor area, original and realistic places
+  rhythm MAP [YYYY-MM-DD] [MINUTES] [realistic]
+                     a day of the city in realistic time (a day lasting MINUTES,
+                     24), hour by hour: traffic, walkers, riders, trips
+  simulate MAP SEC [realistic]
+                     run the traffic of a map and report how it flows (with the
+                     realistic city option)
+  frames MAP SEC [realistic]
+                     the work of each frame at 60 frames a second: mean, worst
+                     and frames over 16 ms, every 10 s
   line MAP SEC X,Z X,Z ...
                      build a bus line through the stops closest to these points,
                      and report how people use it
@@ -130,6 +149,45 @@ int cityReport(const Vfs& vfs, const std::string& path) {
     std::cout << "Location:       " << city.catalog.location() << "\nItems:          " << city.map.items.size()
               << "\nPlaced:         " << city.placements.size() << "\nUnknown name:   " << city.unresolved
               << "\nMissing mesh:   " << noMesh << "\n";
+    return 0;
+}
+
+int vehicleList(const Vfs& vfs, const std::string& path) {
+    const ObjectCatalog catalog = ObjectCatalog::forMap(vfs, path);
+    for (const PlayerVehicle& v : catalog.playerVehicles()) {
+        const ObjectDef* def = catalog.find(v.name);
+        if (!def) {
+            std::printf("%-22s (no object)\n", v.name.c_str());
+            continue;
+        }
+        std::printf("%-22s type %2d  %4d-%-4d  price %8d", v.name.c_str(), def->transport, v.from, v.to, def->price);
+        int places = 0, realistic = 0;
+        float length = 0;
+        std::vector<const ObjectDef*> units{def};
+        for (const std::string& t : def->trailers)
+            if (const ObjectDef* unit = catalog.find(t)) units.push_back(unit);
+        std::vector<Vec3> sizes;
+        for (const ObjectDef* unit : units) {
+            Vec3 size{};
+            try {
+                const ObjectMesh mesh = ObjectMesh::parse(vfs.read(unit->meshPath));
+                size = mesh.boundsMax - mesh.boundsMin;
+            } catch (const std::exception&) {
+            }
+            sizes.push_back(size);
+            places += unit->capacity;
+            realistic += RealisticCapacity::of(*unit, def->transport, size);
+            length += unit->frontOffset + unit->rearOffset;
+        }
+        std::printf("  %zu unit(s), %5.1f m, %3d places, realistic %3d\n", units.size(), static_cast<double>(length), places, realistic);
+        for (std::size_t i = 0; i < units.size(); ++i) {
+            const ObjectDef* unit = units[i];
+            const Vec3 size = sizes[i];
+            std::printf("    %-20s %5.1f m  mesh %5.1f x %4.1f x %4.1f m  %3d places, realistic %3d  %d door(s), %d to enter\n", unit->name.c_str(),
+                        static_cast<double>(unit->frontOffset + unit->rearOffset), static_cast<double>(size.z), static_cast<double>(size.x),
+                        static_cast<double>(size.y), unit->capacity, RealisticCapacity::of(*unit, def->transport, size), unit->doors, unit->entrances);
+        }
+    }
     return 0;
 }
 
@@ -345,14 +403,14 @@ int metroStudy(const Vfs& vfs, const std::vector<std::string>& maps) {
         std::map<std::tuple<int, int, int>, std::size_t> byNode;
         for (std::size_t i = 0; i < items.size(); ++i) {
             const ObjectDef* def = city.catalog.find(city.map.names[items[i].name]);
-            if (!def || !metroKind(def->type) || def->stop || !def->connections) continue;
+            if (!def || !metroKind(def->type, def->variation) || def->stop || !def->connections) continue;
             const auto [nx, nz] = MetroLayout::nodeOf(*def, items[i].rotation, items[i].x, items[i].z);
             byNode[{nx, nz, def->tunnel}] = i;
         }
         for (const auto& [where, i] : byNode) {
             const GridMap::Item& item = items[i];
             const ObjectDef* def = city.catalog.find(city.map.names[item.name]);
-            const auto kind = *metroKind(def->type);
+            const auto kind = *metroKind(def->type, def->variation);
             const std::uint8_t c = MetroLayout::turn(static_cast<std::uint8_t>(def->connections >> 24), item.rotation);
             int up = 0;
             if (def->slope) {
@@ -467,16 +525,117 @@ int check(const Vfs& vfs) {
     return r.errors.empty() ? 0 : 1;
 }
 
+int buildingList(const Vfs& vfs, const std::string& path) {
+    const City city = City::load(vfs, path);
+    struct Row { const ObjectDef* def; int count = 0; Vec3 at; };
+    std::map<std::string, Row> rows;
+    for (const Placement& p : city.placements) {
+        if (!p.def || !p.def->places.any()) continue;
+        Row& r = rows[p.def->name];
+        if (!r.count) r = {p.def, 0, p.position};
+        ++r.count;
+    }
+    std::vector<Row> sorted;
+    for (const auto& [name, r] : rows) sorted.push_back(r);
+    std::sort(sorted.begin(), sorted.end(), [](const Row& a, const Row& b) { return a.count > b.count; });
+    const float cell = city.map.cellSize;
+    std::printf("%-28s %4s %9s %22s %3s %7s %10s %10s  at\n", "building", "n", "lot m", "mesh x*y*z m", "fl", "area", "homes", "jobs");
+    for (const Row& r : sorted) {
+        Vec3 size{};
+        float area = 0, ground = 0;
+        const bool hall = RealisticCity::isHall(*r.def);
+        try {
+            if (vfs.exists(r.def->meshPath)) {
+                const ObjectMesh mesh = ObjectMesh::parse(vfs.read(r.def->meshPath));
+                size = mesh.boundsMax - mesh.boundsMin;
+                area = RealisticCity::floorArea(mesh.mesh, hall);
+                ground = RealisticCity::floorArea(mesh.mesh, true) / RealisticCity::kUsable;
+            }
+        } catch (const std::exception&) {}
+        const Places real = RealisticCity::of(r.def->places, area);
+        int h0 = 0, h1 = 0, j0 = 0, j1 = 0;
+        for (std::size_t k = 0; k < kCitizenKinds; ++k) {
+            h0 += r.def->places.homes[k]; h1 += real.homes[k];
+            j0 += r.def->places.works[k]; j1 += real.works[k];
+        }
+        std::printf("%-28s %4d %4.0fx%-4.0f %6.1fx%5.1fx%6.1f %3.1f %7.0f %4d->%-5d %4d->%-5d %.0f,%.0f\n", r.def->name.substr(0, 28).c_str(), r.count,
+                    static_cast<double>(r.def->width * cell), static_cast<double>(r.def->length * cell), static_cast<double>(size.x),
+                    static_cast<double>(size.y), static_cast<double>(size.z), static_cast<double>(hall ? 1.0f : (ground > 0 ? area / RealisticCity::kUsable / ground : 0)),
+                    static_cast<double>(area), h0, h1, j0, j1, static_cast<double>(r.at.x), static_cast<double>(r.at.z));
+        std::printf("    %s%s  built %.0f m2  homes", r.def->category.c_str(), hall ? " (hall)" : "", static_cast<double>(ground));
+        for (std::size_t k = 0; k < kCitizenKinds; ++k) std::printf(" %d", r.def->places.homes[k]);
+        std::printf("  works");
+        for (std::size_t k = 0; k < kCitizenKinds; ++k) std::printf(" %d", r.def->places.works[k]);
+        std::printf("  visits");
+        for (std::size_t v = 0; v < kVisitKinds; ++v) std::printf(" %d", r.def->places.visits[v]);
+        std::printf("\n");
+    }
+    return 0;
+}
+
+/// A day of a city in realistic time, hour by hour.
+int rhythm(const Vfs& vfs, const std::string& path, const std::string& date, int minutes, bool realisticCity) {
+    int year = 1980, month = 1, day = 15;
+    std::sscanf(date.c_str(), "%d-%d-%d", &year, &month, &day);
+    City city = City::load(vfs, path);
+    Simulation::Options options;
+    if (realisticCity) {
+        options.realisticCity = true;
+        options.populationScale = RealisticCity::apply(city, vfs).populationScale();
+    }
+    Simulation sim(vfs, city, options);
+    const long gameDay = ui::dayOfDate(year, month, day);
+    const DayInfo info = dayInfo(gameDay, city.location.region);
+    const char* kinds[] = {"working day", "Saturday", "Sunday", "holiday"};
+    std::printf("%s, %04d-%02d-%02d: %s%s%s, a day lasting %d min; %zu citizens\n", path.c_str(), year, month, day, kinds[static_cast<int>(info.kind)],
+                info.holiday.empty() ? "" : ", ", holidayName(info.holiday, "en").c_str(), minutes, sim.citizens().count());
+    const float dayLength = static_cast<float>(minutes) * 60;
+    const float secondsPerHour = dayLength / 24;
+    float hour = 4;
+    sim.citizens().setDate(gameDay, dayLength);
+    sim.citizens().setClock(hour, info);
+    std::printf("hour   cars  standing  on foot  waiting+aboard  set out by car / on foot / by line\n");
+    const auto sum = [](const auto& a) { return std::accumulate(a.begin(), a.end(), std::size_t{0}); };
+    for (int h = 0; h < 24; ++h) {
+        sim.citizens().resetTrips();
+        for (float t = 0; t < secondsPerHour; t += 1) {
+            sim.citizens().setClock(hour, info);
+            sim.update(1);
+            hour += 1 / secondsPerHour;
+            if (hour >= 24) hour -= 24;
+        }
+        const auto st = sim.traffic().stats();
+        const auto ts = sim.transit().stats();
+        const auto& trips = sim.citizens().trips();
+        std::printf("%02d-%02d %5zu %9zu %8zu %15zu  %zu / %zu / %zu\n", (4 + h) % 24, (5 + h) % 24, st.cars, st.standing, sim.pedestrians().people().size(),
+                    ts.waiting + ts.aboard, sum(trips.drive), sum(trips.walk), sum(trips.travel));
+    }
+    return 0;
+}
+
 void reportLines(const Simulation& sim);
 
-int simulate(const Vfs& vfs, const std::string& path, int seconds) {
-    const City city = City::load(vfs, path);
-    Simulation sim(vfs, city);
+int simulate(const Vfs& vfs, const std::string& path, int seconds, bool realistic) {
+    City city = City::load(vfs, path);
+    Simulation::Options options;
+    if (realistic) {
+        const RealisticCity::Result r = RealisticCity::apply(city, vfs);
+        std::printf("Realistic city: %.0f homes -> %.0f, %.0f jobs -> %.0f\n", r.homesBefore, r.homesAfter, r.jobsBefore, r.jobsAfter);
+        options.realisticCity = true;
+        options.populationScale = r.populationScale();
+    }
+    const auto start = std::chrono::steady_clock::now();
+    Simulation sim(vfs, city, options);
+    std::printf("Ready in %.1f s\n", std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count());
+    double busy = 0;
     std::printf("Lanes connected: %.2f %%\n%zu citizens, %zu of them drive, %zu on foot\n", sim.network().connectedShare() * 100, sim.citizens().count(),
                 sim.citizens().drivers(), sim.pedestrians().people().size());
     for (int t = 0; t < seconds; ++t) {
+        const auto before = std::chrono::steady_clock::now();
         sim.update(1);
+        busy += std::chrono::duration<double>(std::chrono::steady_clock::now() - before).count();
         if ((t + 1) % 30 && t + 1 != seconds) continue;
+        std::printf("     %.1f ms of work a simulated second\n", busy * 1000 / (t + 1));
         const auto s = sim.traffic().stats();
         std::size_t overlaps = 0;
         for (const auto& car : sim.traffic().cars()) {
@@ -487,6 +646,48 @@ int simulate(const Vfs& vfs, const std::string& path, int seconds) {
                     static_cast<double>(s.meanSpeed), s.standing, s.stuck, sim.citizens().parked(), overlaps, sim.pedestrians().people().size(),
                     sim.citizens().tripsByCar(), sim.citizens().tripsOnFoot());
         if (!sim.transit().lines().empty()) reportLines(sim);
+    }
+    return 0;
+}
+
+/// The simulation's share of each frame at 60 frames a second: what makes
+/// the city stutter on screen.
+int frames(const Vfs& vfs, const std::string& path, int seconds, bool realistic) {
+    City city = City::load(vfs, path);
+    Simulation::Options options;
+    if (realistic) {
+        options.realisticCity = true;
+        options.populationScale = RealisticCity::apply(city, vfs).populationScale();
+    }
+    Simulation sim(vfs, city, options);
+    double total = 0, worst = 0;
+    int slow = 0, count = 0;
+    std::size_t still = 0, seen = 0, waiting = 0;
+    for (int f = 0; f < seconds * 60; ++f) {
+        std::vector<Vec3> was;
+        for (const auto& p : sim.pedestrians().people()) was.push_back(p.position);
+        const auto before = std::chrono::steady_clock::now();
+        sim.update(1.0f / 60);
+        // Walkers who did not move this frame (the same people, by index, when none left).
+        const auto& people = sim.pedestrians().people();
+        if (people.size() == was.size())
+            for (std::size_t i = 0; i < people.size(); ++i) {
+                ++seen;
+                still += length(people[i].position - was[i]) < 1e-4f;
+                waiting += people[i].waited > 0;
+            }
+        const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - before).count();
+        total += ms;
+        worst = std::max(worst, ms);
+        slow += ms > 16;
+        ++count;
+        if ((f + 1) % 600) continue;
+        std::printf("%4d s  %.2f ms a frame, worst %.1f ms, %d frames over 16 ms; %zu cars, %zu on foot, %.1f %% of them still, %.1f %% at the kerb\n", (f + 1) / 60,
+                    total / count, worst, slow, sim.traffic().stats().cars, people.size(), seen ? 100.0 * static_cast<double>(still) / static_cast<double>(seen) : 0.0,
+                    seen ? 100.0 * static_cast<double>(waiting) / static_cast<double>(seen) : 0.0);
+        total = worst = 0;
+        slow = count = 0;
+        still = seen = waiting = 0;
     }
     return 0;
 }
@@ -652,7 +853,7 @@ int run(std::vector<std::string> args) {
     if (command == "detect") return detect(*game);
 
     Vfs vfs;
-    vfs.mountGame(game->dataDir);
+    vfs.mountGame(game->dataDir, contentDir());
     if (command == "check") return check(vfs);
     if (command == "archives") {
         for (const auto& a : vfs.archives())
@@ -680,7 +881,10 @@ int run(std::vector<std::string> args) {
         return uiRun(vfs, args.size() > 1 ? std::stod(args[1]) : 15.0, dir, actions);
     }
     if (command == "scripts") return scriptStudy(vfs, args.size() > 1 ? toLower(args[1]) : std::string());
-    if (command == "simulate" && args.size() > 1) return simulate(vfs, args[1], args.size() > 2 ? std::atoi(args[2].c_str()) : 60);
+    if (command == "simulate" && args.size() > 1)
+        return simulate(vfs, args[1], args.size() > 2 ? std::atoi(args[2].c_str()) : 60, args.size() > 3 && args[3] == "realistic");
+    if (command == "frames" && args.size() > 1)
+        return frames(vfs, args[1], args.size() > 2 ? std::atoi(args[2].c_str()) : 60, args.size() > 3 && args[3] == "realistic");
     if (command == "line" && args.size() > 4) return buildLine(vfs, args);
     if (command == "timeline") return timeline(vfs, args.size() > 1 ? args[1] : std::string(), args.size() > 2 ? std::atoi(args[2].c_str()) : 2020);
     if (command == "minimap" && args.size() > 2)
@@ -699,6 +903,11 @@ int run(std::vector<std::string> args) {
     }
     if (command == "info") return info(vfs, args[1]);
     if (command == "city") return cityReport(vfs, args[1]);
+    if (command == "vehicles") return vehicleList(vfs, args[1]);
+    if (command == "buildings") return buildingList(vfs, args[1]);
+    if (command == "rhythm")
+        return rhythm(vfs, args[1], args.size() > 2 ? args[2] : "1980-01-15", args.size() > 3 ? std::atoi(args[3].c_str()) : 24,
+                      args.size() > 4 && args[4] == "realistic");
     if (command == "rails" && args.size() > 1) return railStudy(vfs, {args.begin() + 1, args.end()});
     if (command == "jobs" && args.size() > 1) return jobStudy(vfs, {args.begin() + 1, args.end()});
     if (command == "walks" && args.size() > 1) return walkStudy(vfs, {args.begin() + 1, args.end()});

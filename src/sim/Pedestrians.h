@@ -32,6 +32,16 @@ struct Pavements {
     std::vector<std::uint32_t> path(std::uint32_t from, std::uint32_t to) const;
     /// Closest cell off the roadway, at most `reach` cells away.
     std::int64_t closest(Vec3 point, int reach) const;
+
+    /// What a search keeps between calls, so that long walks cost no allocations.
+    struct Search {
+        std::vector<std::uint32_t> seen, before;
+        std::vector<float> cost;
+        std::vector<std::uint8_t> done;
+        std::uint32_t round = 0;
+        std::vector<std::pair<float, std::uint32_t>> open;
+    };
+    mutable Search search_;
 };
 
 /// People on foot: citizens on their way to a place, and passers-by who stroll
@@ -62,6 +72,8 @@ public:
         std::uint32_t citizen = kStroller;
         std::vector<std::uint32_t> path; ///< cells still to reach, last first
         float waited = 0;                ///< seconds at the kerb
+        float age = 0;                   ///< seconds since setting out
+        std::uint32_t serial = 0;        ///< the same as long as the walk lasts
     };
 
     Pedestrians(Pavements pavements, std::vector<Model> models, std::vector<float> cellWeights, std::uint64_t seed);
@@ -74,6 +86,8 @@ public:
     /// `danger` tells if a car is about to pass a point.
     void step(float seconds, const std::function<bool(Vec3)>& danger = {});
     std::vector<std::uint32_t> takeArrivals() { return std::exchange(arrivals_, {}); }
+    /// Citizens are there at once after `seconds` on foot (realistic time); never by default.
+    void setLongest(float seconds) { longest_ = seconds; }
 
     const std::vector<Person>& people() const { return people_; }
     const Pavements& pavements() const { return pavements_; }
@@ -103,6 +117,8 @@ private:
     std::vector<float> cumulative_;
     std::vector<Person> people_;
     std::size_t strollers_ = 0;
+    std::uint32_t serial_ = 0;
+    float longest_ = 1e30f;
     unsigned modelMask_ = ~0u;
     std::vector<std::uint32_t> arrivals_;
     Random random_;

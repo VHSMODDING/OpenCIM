@@ -1,0 +1,37 @@
+this.width = 20;
+this.height = 6;
+this.length = 12;
+this.flags = GRID_ITEM_COVER | GRID_ITEM_LOCK_GROUND | GRID_ITEM_ENABLE_BASE;
+this.diagonals = 0x0000;
+//this.vertexGeneration = true;
+this.type = GRID_ITEM_BUILDING;
+
+this.displayName = MAIN.$strings.$building_boatShed;
+
+this.addWorkPlaces(GRID_CITIZEN_BLUE_COLLAR, 10);
+this.addWorkPlaces(GRID_CITIZEN_WHITE_COLLAR, 1);
+this.addVisitPlaces(GRID_VISIT_HEAVY_INDUSTRIAL, 5);
+this.addVisitPlaces(GRID_VISIT_DELIVERY, 5);
+
+$occupations = [];
+$occupations[GRID_CITIZEN_BLUE_COLLAR] = MAIN.$strings.$occupation_airport_bluecollar;
+$occupations[GRID_CITIZEN_WHITE_COLLAR] = MAIN.$strings.$occupation_airport_whitecollar;
+$occupations[GRID_CITIZEN_BUSINESS] = MAIN.$strings.$occupation_airport_business;
+$occupations[GRID_CITIZEN_STUDENT] = MAIN.$strings.$occupation_airport_student;
+
+$objectinfoPattern = MAIN.$strings.$objectinfo_lastMonth_pattern;
+$objectinfoText = MAIN.$strings.$objectinfo_boatshed;
+$objectinfoRange = [20, 40];
+
+$appearanceYear = 1930;
+
+with ($querySound = new_sound(MAIN.$desktop)) {
+  .load("/metro/sounds/3. Airport.wav");
+  .volume = 1.0;
+  .relative = true;
+}
+
+event this.onDestroy::() {
+  delete $querySound;
+}
+

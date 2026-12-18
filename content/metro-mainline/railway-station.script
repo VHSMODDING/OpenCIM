@@ -1,0 +1,55 @@
+//SPANNER MONKEYS METRO STATIONS fixed
+echo "Loading " +this.scriptFilename;
+this.width = 14;
+this.height = 5;
+this.length = 5;
+this.flags = GRID_ITEM_COVER | GRID_ITEM_LOCK_GROUND | GRID_ITEM_ENABLE_BASE | GRID_ITEM_ALIGN_4;
+this.diagonals = 0x0000;
+//this.vertexGeneration = true;
+this.type = GRID_ITEM_BUILDING;
+
+this.offsetx = 1;
+this.offsetz = 0;
+
+this.displayName = "Metro-mainline Trad 2 track ";
+
+this.addWorkPlaces(GRID_CITIZEN_BLUE_COLLAR, 10);
+this.addWorkPlaces(GRID_CITIZEN_WHITE_COLLAR, 10);
+this.addWorkPlaces(GRID_CITIZEN_BUSINESS, 5);
+this.addWorkPlaces(GRID_CITIZEN_STUDENT, 10);
+this.addVisitPlaces(GRID_VISIT_SHOPPING, 20);
+this.addVisitPlaces(GRID_VISIT_LEISURE, 100);
+
+$occupations = [];
+$occupations[GRID_CITIZEN_BLUE_COLLAR] = MAIN.$strings.$occupation_railway_bluecollar;
+$occupations[GRID_CITIZEN_WHITE_COLLAR] = MAIN.$strings.$occupation_railway_whitecollar;
+$occupations[GRID_CITIZEN_BUSINESS] = MAIN.$strings.$occupation_railway_business;
+$occupations[GRID_CITIZEN_STUDENT] = MAIN.$strings.$occupation_railway_student;
+
+$objectinfoPattern = MAIN.$strings.$objectinfo_lastMonth_pattern;
+$objectinfoText = MAIN.$strings.$objectinfo_railwayStation;
+$objectinfoRange = [10, 20];
+
+event this.onPlace::($c) {
+  $c[] = "stationS-track2"; $c[] = -13; $c[] = 0; $c[] = -8; $c[] = 0;
+  $c[] = "stationS-track2"; $c[] = -13; $c[] = 0; $c[] = -4; $c[] = 0;
+  $c[] = "tracksteps2t"; $c[] = -12; $c[] = 0; $c[] = -8; $c[] = 0;
+    $c[] = "tracksteps2t"; $c[] = -12; $c[] = 0; $c[] = -4; $c[] = 0;
+  $c[] = "sidesteps3"; $c[] = 0; $c[] = 0; $c[] = -9; $c[] = 0;
+  $c[] = "platformroof3"; $c[] = 0; $c[] = 0.2; $c[] = -9; $c[] = 0;
+  $c[] = "platformroof3"; $c[] = 0; $c[] = 0.2; $c[] = -5; $c[] = 0;
+}
+
+$price = 70000;
+
+with ($querySound = new_sound(MAIN.$desktop)) {
+  .load("/metro/sounds/3. Railway structures 4.wav");
+  .volume = 1.0;
+  .relative = true;
+}
+
+event this.onDestroy::() {
+  delete $querySound;
+}
+
+echo "Done loading " + this.scriptFilename;

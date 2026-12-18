@@ -580,49 +580,60 @@ void Transit::stand(Line& line, Vehicle& v, float seconds, Traffic& traffic) {
     Stop& stop = stops_[v.stop];
     // One person leaves and one enters at a time, through different doors.
     v.exchange -= seconds;
-    const auto leaves = std::find_if(v.aboard.begin(), v.aboard.end(), [&](const Passenger& p) { return p.to == v.stop || !serves(line, p.to); });
+    auto leaves = std::find_if(v.aboard.begin(), v.aboard.end(), [&](const Passenger& p) { return p.to == v.stop || !serves(line, p.to); });
     // Those who have waited the longest of their patience go first.
     auto enters = stop.queue.end();
     for (auto w = stop.queue.begin(); w != stop.queue.end(); ++w)
         if (w->line == line.id && (enters == stop.queue.end() || w->mood() > enters->mood())) enters = w;
-    const bool room = static_cast<int>(v.aboard.size()) < types_[v.type].capacity;
+    bool room = static_cast<int>(v.aboard.size()) < types_[v.type].capacity;
     const bool someone = leaves != v.aboard.end() || (enters != stop.queue.end() && room);
     if (v.broken > 0) return; // nobody gets on or off
     if (someone) {
         v.timer = std::max(v.timer - seconds, kLastBoarding);
         if (v.exchange > 0) return;
         v.exchange = kBoarding;
-        std::optional<Stop::Waiting> changing;
-        if (leaves != v.aboard.end()) {
-            // Someone who changes lines here waits for the next one, the ticket already paid;
-            // at another stop, they walk there first.
-            Journey rest = leaves->rest;
-            rest.paid = leaves->paid;
-            if (leaves->to == v.stop && valid(rest)) {
-                if (rest.from() == v.stop)
-                    changing = Stop::Waiting{leaves->citizen, leaves->kind, rest.legs[0].line, rest.legs[0].to, 0, rest.rest(), rest.paid};
-                else
-                    arrivals_.push_back({leaves->citizen, v.stop, rest, leaves->paid});
-            } else {
-                arrivals_.push_back({leaves->citizen, v.stop, {}, leaves->paid});
+        for (int door = 0; door < types_[v.type].doors; ++door) {
+            if (door > 0) {
+                // The next door: who else leaves and enters.
+                leaves = std::find_if(v.aboard.begin(), v.aboard.end(), [&](const Passenger& p) { return p.to == v.stop || !serves(line, p.to); });
+                enters = stop.queue.end();
+                for (auto w = stop.queue.begin(); w != stop.queue.end(); ++w)
+                    if (w->line == line.id && (enters == stop.queue.end() || w->mood() > enters->mood())) enters = w;
+                room = static_cast<int>(v.aboard.size()) < types_[v.type].capacity;
+                if (leaves == v.aboard.end() && (enters == stop.queue.end() || !room)) break;
             }
-            v.aboard.erase(leaves);
+            std::optional<Stop::Waiting> changing;
+            if (leaves != v.aboard.end()) {
+                // Someone who changes lines here waits for the next one, the ticket already paid;
+                // at another stop, they walk there first.
+                Journey rest = leaves->rest;
+                rest.paid = leaves->paid;
+                if (leaves->to == v.stop && valid(rest)) {
+                    if (rest.from() == v.stop)
+                        changing = Stop::Waiting{leaves->citizen, leaves->kind, rest.legs[0].line, rest.legs[0].to, 0, rest.rest(), rest.paid};
+                    else
+                        arrivals_.push_back({leaves->citizen, v.stop, rest, leaves->paid});
+                } else {
+                    arrivals_.push_back({leaves->citizen, v.stop, {}, leaves->paid});
+                }
+                v.aboard.erase(leaves);
+            }
+            if (enters != stop.queue.end() && room) {
+                // One ticket pays for all the lines of a kind: the original tells the vehicle "already paid".
+                const auto kind = static_cast<std::uint8_t>(1u << std::clamp(line.transport, 0, 4));
+                v.aboard.push_back({enters->citizen, enters->to, enters->kind, enters->rest, static_cast<std::uint8_t>(enters->paid | kind)});
+                line.waited += static_cast<double>(enters->since);
+                Line::Use& use = line.use[v.stop];
+                ++use.carried;
+                use.waited += static_cast<double>(enters->since);
+                boardings_.push_back({line.id, static_cast<std::size_t>(&v - line.vehicles.data()), enters->kind, enters->citizen, v.id, enters->since, (enters->paid & kind) != 0});
+                line.changed += enters->paid != 0;
+                ++line.carried;
+                ++v.carried;
+                stop.queue.erase(enters);
+            }
+            if (changing) stop.queue.push_back(*changing);
         }
-        if (enters != stop.queue.end() && room) {
-            // One ticket pays for all the lines of a kind: the original tells the vehicle "already paid".
-            const auto kind = static_cast<std::uint8_t>(1u << std::clamp(line.transport, 0, 4));
-            v.aboard.push_back({enters->citizen, enters->to, enters->kind, enters->rest, static_cast<std::uint8_t>(enters->paid | kind)});
-            line.waited += static_cast<double>(enters->since);
-            Line::Use& use = line.use[v.stop];
-            ++use.carried;
-            use.waited += static_cast<double>(enters->since);
-            boardings_.push_back({line.id, static_cast<std::size_t>(&v - line.vehicles.data()), enters->kind, enters->citizen, v.id, enters->since, (enters->paid & kind) != 0});
-            line.changed += enters->paid != 0;
-            ++line.carried;
-            ++v.carried;
-            stop.queue.erase(enters);
-        }
-        if (changing) stop.queue.push_back(*changing);
         return;
     }
     v.timer -= seconds;

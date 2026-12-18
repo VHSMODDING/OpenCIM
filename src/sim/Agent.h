@@ -14,6 +14,11 @@ struct Agent {
     float yaw = 0, pitch = 0; ///< radians; the model's front is its -z side
     Vec3 tint{1, 1, 1};
     bool marked = false; ///< shown in red: it would go, or cannot be built
+    /// A vehicle on its way: 1 its headlights, 2 its rear lights, 4 an active
+    /// unit (including the intermediate units of a passenger vehicle),
+    /// 8 emergency warning lights, 16 a dedicated emergency service vehicle.
+    std::uint8_t lights = 0;
+    float front = 0, rear = 0;
 };
 
 /// Small deterministic generator, so that a seed always gives the same city.

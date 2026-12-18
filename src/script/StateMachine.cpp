@@ -207,6 +207,11 @@ std::shared_ptr<StateMachine> loadStateMachine(Interpreter& in, const std::strin
         in.fail(file + ": " + e.what());
         return nullptr;
     }
+    if (in.machineExtender) {
+        MachineDef def = machine->def();
+        in.machineExtender(file, def);
+        machine = std::make_shared<StateMachine>(std::move(def), file);
+    }
     std::string script = file;
     if (const auto dot = script.rfind('.'); dot != std::string::npos) script.resize(dot);
     script += ".script";

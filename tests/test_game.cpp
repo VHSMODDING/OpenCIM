@@ -2,8 +2,11 @@
 #include "Synthetic.h"
 #include "core/Math.h"
 #include "game/City.h"
+#include "game/Calendar.h"
 #include "game/MapList.h"
+#include "game/RealisticCity.h"
 #include "script/Parser.h"
+#include "ui/Clock.h"
 
 #include <doctest/doctest.h>
 
@@ -157,4 +160,75 @@ pause "game";
     CHECK(p.statements[8]->kid(0)->kid(1)->integer == 'a');
     CHECK(p.statements[9]->kind == Node::Kind::Pause);
     CHECK_THROWS_AS(script::parse("$a = (1;", "bad.script"), script::ParseError);
+}
+
+TEST_CASE("the realistic city gives a building the places its floors hold, keeping its mix") {
+    // A garden of 30 x 30 m at the ground, a roof of 20 x 15 m at 16.5 m: five storeys of 3.3 m.
+    Mesh lot;
+    const auto quad = [&](float x0, float z0, float x1, float z1, float y) {
+        const auto first = static_cast<std::uint32_t>(lot.vertices.size());
+        for (const Vec3 p : {Vec3{x0, y, z0}, Vec3{x1, y, z0}, Vec3{x1, y, z1}, Vec3{x0, y, z1}}) {
+            Vertex v;
+            v.position = p;
+            lot.vertices.push_back(v);
+        }
+        for (const std::uint32_t i : {0u, 1u, 2u, 0u, 2u, 3u}) lot.indices.push_back(first + i);
+    };
+    quad(-15, -15, 15, 15, 0);
+    quad(-10, -8, 10, 7, 16.5f);
+    CHECK(RealisticCity::floorArea(lot, false) == doctest::Approx(300 * 5 * 0.85));
+    CHECK(RealisticCity::floorArea(lot, true) == doctest::Approx(300 * 0.85)); // a hall: one floor
+    Places block;
+    block.homes[0] = 10; // blue collar homes: 450 m2
+    block.homes[1] = 5;  // white collar homes: 225 m2
+    const Places real = RealisticCity::of(block, 1350); // twice the room
+    CHECK(real.homes[0] == 20);
+    CHECK(real.homes[1] == 10);
+    Places office;
+    office.works[1] = 10; // 180 m2 of offices
+    CHECK(RealisticCity::of(office, 90).works[1] == 10); // never fewer than the original
+    CHECK(RealisticCity::of(office, 1800).works[1] == 100);
+    CHECK(RealisticCity::of(Places{}, 1800).works[1] == 0);
+}
+
+TEST_CASE("the calendar knows weekdays, holidays and their years in each country") {
+    const auto day = [](int y, int m, int d) { return ui::dayOfDate(y, m, d); };
+    int month = 0, date = 0;
+    easter(2024, month, date);
+    CHECK(month == 3);
+    CHECK(date == 31);
+    easter(1980, month, date);
+    CHECK(month == 4);
+    CHECK(date == 6);
+
+    const DayInfo newYear = dayInfo(day(1980, 1, 1), "finland");
+    CHECK(newYear.weekday == 1); // a Tuesday
+    CHECK(newYear.kind == DayInfo::Kind::Holiday);
+    CHECK(newYear.holiday == "newYear");
+    CHECK(holidayName(newYear.holiday, "fr") == "Jour de l'An");
+    CHECK(dayInfo(day(2024, 6, 21), "finland").holiday == "midsummerEve");
+    CHECK(dayInfo(day(2024, 6, 22), "finland").holiday == "midsummer");
+    CHECK(dayInfo(day(2000, 7, 14), "france").kind == DayInfo::Kind::Holiday);
+    CHECK(dayInfo(day(2023, 11, 23), "newyork").holiday == "thanksgiving");
+    CHECK(dayInfo(day(2023, 11, 24), "newyork").shopping > 1.5f); // Black Friday
+    CHECK(dayInfo(day(1985, 10, 3), "germany").kind == DayInfo::Kind::Workday);
+    CHECK(dayInfo(day(1995, 10, 3), "germany").holiday == "germanUnity");
+    CHECK(dayInfo(day(1980, 3, 8), "russia").holiday == "womensDay");
+    CHECK(dayInfo(day(1980, 11, 7), "russia").kind == DayInfo::Kind::Holiday);
+    CHECK(dayInfo(day(2010, 11, 7), "russia").kind != DayInfo::Kind::Holiday);
+
+    // The week: Saturdays worked before the five-day week, shops shut on Sundays in Europe.
+    CHECK(dayInfo(day(1950, 1, 7), "germany").saturdayWork);
+    CHECK_FALSE(dayInfo(day(1980, 1, 5), "germany").saturdayWork);
+    CHECK(dayInfo(day(1980, 1, 5), "germany").dayOff());
+    CHECK_FALSE(dayInfo(day(1980, 1, 6), "germany").shopsOpen);
+    CHECK(dayInfo(day(1980, 1, 6), "newyork").shopsOpen);
+    // Lessons on working days outside the school holidays.
+    CHECK(dayInfo(day(1980, 1, 15), "finland").school);
+    CHECK_FALSE(dayInfo(day(1980, 7, 15), "finland").school);
+    CHECK_FALSE(dayInfo(day(1980, 12, 27), "france").school);
+    // Christmas shopping, Christmas Eve's short day, Christmas Day closed.
+    CHECK(dayInfo(day(1980, 12, 10), "germany").shopping > 1);
+    CHECK(dayInfo(day(1980, 12, 24), "germany").shopsClose == 14);
+    CHECK_FALSE(dayInfo(day(1980, 12, 25), "germany").shopsOpen);
 }

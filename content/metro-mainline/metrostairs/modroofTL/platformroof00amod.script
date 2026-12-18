@@ -1,0 +1,11 @@
+this.width = 20;
+this.height = 1;
+this.length = 2;
+this.flags = GRID_ITEM_LOCK_GROUND ;
+this.diagonals = 0x0000;
+this.storeMesh = true;
+this.vertexGeneration = true;
+
+this.displayName = "platformroof1med";
+
+echo "Done loading " + this.scriptFilename;

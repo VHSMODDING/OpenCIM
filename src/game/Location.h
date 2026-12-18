@@ -20,6 +20,7 @@ struct Location {
     Vec3 ambient{0.125f, 0.125f, 0.188f};
     float sunStrength = 2.5f;
     int year = 1920; ///< when the map starts
+    std::string region; ///< folder of its location, such as "finland"
 
     static Location load(const Vfs& vfs, std::string_view mapPath, const std::string& locationFolder);
 
@@ -39,5 +40,7 @@ Vec3 sunDirection(float hour, float latitudeDegrees);
 
 /// Era 1 to 4 of a year, with the limits that the game uses for its music.
 int eraOfYear(int year);
+/// The original game's updateERA permits neighbouring vehicle eras to overlap.
+unsigned vehicleEraMask(int year);
 
 } // namespace ocim

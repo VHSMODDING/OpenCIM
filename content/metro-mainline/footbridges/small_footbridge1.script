@@ -1,0 +1,10 @@
+this.width = 6;
+this.height = 2;
+this.length = 6;
+this.flags = GRID_ITEM_LOCK_GROUND;//| GRID_ITEM_BRIDGE;
+this.diagonals = 0x0000;
+this.storeMesh = false;
+this.vertexGeneration = true;
+this.displayName = "small-ftbridge-1";
+
+

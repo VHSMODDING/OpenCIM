@@ -22,6 +22,14 @@ int sign(int v) { return (v > 0) - (v < 0); }
 
 int typeNumber(MetroLayout::Kind kind) { return static_cast<int>(kind); }
 
+/// Does the item's onPlace lay track pieces of its own? Metro stations, and
+/// Tokyo's monorail station and passing place (GRID_ITEM_SMALL_TRAM, with
+/// GRID_ITEM_ELEVATED_METRO | (1 << 16) children).
+bool laysTracks(const ObjectDef& def) {
+    if (def.type == "GRID_ITEM_METRO_STATION") return true;
+    return std::any_of(def.children.begin(), def.children.end(), [](const ObjectDef::Child& c) { return c.track && metroKind(c.name, c.variation); });
+}
+
 /// Rotated size of an item's footprint.
 std::pair<int, int> extent(const ObjectDef& def, int rotation) {
     return rotation & 1 ? std::pair{def.length, def.width} : std::pair{def.width, def.length};
@@ -57,10 +65,10 @@ constexpr PriceClass kPrices[] = {
 
 } // namespace
 
-std::optional<MetroLayout::Kind> metroKind(const std::string& type) {
+std::optional<MetroLayout::Kind> metroKind(const std::string& type, int variation) {
     if (type == "GRID_ITEM_GROUND_METRO") return MetroLayout::Kind::Ground;
     if (type == "GRID_ITEM_SUBWAY_METRO") return MetroLayout::Kind::Subway;
-    if (type == "GRID_ITEM_ELEVATED_METRO") return MetroLayout::Kind::Elevated;
+    if (type == "GRID_ITEM_ELEVATED_METRO") return variation == 1 ? MetroLayout::Kind::Mono : MetroLayout::Kind::Elevated;
     return std::nullopt;
 }
 
@@ -108,7 +116,7 @@ MetroLayout::MetroLayout(const City& city) : city_(city) {
     for (const char* type : {"GRID_ITEM_GROUND_METRO", "GRID_ITEM_SUBWAY_METRO", "GRID_ITEM_ELEVATED_METRO"})
         for (const ObjectDef* def : city.catalog.ofType(type)) {
             if (def->generatedDiagonal || def->stop || !def->connections) continue;
-            const int t = typeNumber(*metroKind(def->type));
+            const int t = typeNumber(*metroKind(def->type, def->variation));
             for (const int r : {0, 3, 2, 1})
                 models_.try_emplace({t, turn(static_cast<std::uint8_t>(def->connections >> 24), r), def->slope != 0}, def, r);
         }
@@ -124,7 +132,7 @@ MetroLayout::MetroLayout(const City& city) : city_(city) {
             children_[item.parent - 1].push_back(i);
         }
         addBlocks(i, *def, item.rotation, item.x, item.z, item.height);
-        const auto kind = metroKind(def->type);
+        const auto kind = metroKind(def->type, def->variation);
         if (!kind || def->stop || !def->connections) continue;
         const auto [nx, nz] = nodeOf(*def, item.rotation, item.x, item.z);
         const bool subway = *kind == Kind::Subway;
@@ -160,7 +168,7 @@ void MetroLayout::addBlocks(std::uint32_t id, const ObjectDef& def, int rotation
     b.low = height - def.negHeight * 256;
     b.high = std::max(height + def.height * 256, b.low + 1);
     b.optional = def.optional;
-    b.track = metroKind(def.type).has_value() && !def.stop;
+    b.track = metroKind(def.type, def.variation).has_value() && !def.stop;
     b.subway = def.tunnel;
     cellsOfId_[id] = {x, z, w, l};
     // A map item cut along diagonals (this.diagonals) covers only some cells
@@ -255,7 +263,7 @@ std::string MetroLayout::blocked(const Piece& p, const std::unordered_set<std::u
     const auto [w, l] = extent(def, p.rotation);
     // FUN_100ba2e0, the terrain part.
     if (p.x < 0 || p.z < 0 || p.x + w > static_cast<int>(city_.map.width) || p.z + l > static_cast<int>(city_.map.depth)) return "Too close to the edge of the map.";
-    const auto kind = metroKind(def.type);
+    const auto kind = metroKind(def.type, def.variation);
     if (p.parent == kNone) {
         int dry = 0;
         for (int j = p.z; j < p.z + l; ++j)
@@ -318,7 +326,9 @@ bool MetroLayout::addTrack(Plan& plan, Kind kind, int nx, int nz, int height, st
     }
     std::uint8_t all = connections;
     Kind k2 = kind;
-    if (const Node* n = node(nx, nz, subway, height); n && !n->slope && (!subway || n->height == height)) {
+    if (const Node* n = node(nx, nz, subway, height); n && (n->kind == Kind::Mono) != (kind == Kind::Mono)) {
+        return false; // the monorail and the metro never join
+    } else if (n && !n->slope && (!subway || n->height == height)) {
         // FUN_100f4790: a new track on a node that has one joins it.
         all |= n->connections;
         k2 = n->kind;
@@ -404,6 +414,10 @@ MetroLayout::Plan MetroLayout::plan(Vec3 from, Vec3 to, Kind kind, int level) co
                     }
         }
         const Node* existing = node(s.x, s.z, subway, height);
+        if (existing && (existing->kind == Kind::Mono) != (kind == Kind::Mono)) {
+            result.refusal = "These tracks cannot join there.";
+            return result;
+        }
         if (existing && !existing->slope) joined[i] = existing;
         const std::uint8_t all = conn[i] | (joined[i] ? joined[i]->connections : 0);
         const auto flat = model(joined[i] ? joined[i]->kind : kind, all);
@@ -413,7 +427,7 @@ MetroLayout::Plan MetroLayout::plan(Vec3 from, Vec3 to, Kind kind, int level) co
         }
         const auto [cx, cz] = cornerOf(*flat->def, flat->rotation, s.x, s.z);
         if (joined[i]) height = joined[i]->height;
-        else if (kind == Kind::Elevated) height = above(*flat->def, flat->rotation, cx, cz, elevation(*flat->def, flat->rotation, cx, cz));
+        else if (kind == Kind::Elevated || kind == Kind::Mono) height = above(*flat->def, flat->rotation, cx, cz, elevation(*flat->def, flat->rotation, cx, cz));
         else if (kind == Kind::Ground) {
             const auto [w, l] = extent(*flat->def, flat->rotation);
             height = static_cast<int>(std::lround(ground(cx, cz, w, l) / kRise)) * kRise;
@@ -532,7 +546,7 @@ void MetroLayout::stationChildren(Plan& plan, std::uint32_t parent, int level, s
             named(c.name, c.x, c.y, c.z, static_cast<int>(c.value));
             continue;
         }
-        const auto kind = metroKind(c.name);
+        const auto kind = metroKind(c.name, c.variation);
         if (!kind) continue;
         const auto [u, v] = turnRect(static_cast<int>(c.x), static_cast<int>(c.z), kStep, kStep, def.width, def.length, station.rotation);
         const std::uint8_t connections = turn(static_cast<std::uint8_t>(c.value >> 24), station.rotation);
@@ -602,7 +616,7 @@ MetroLayout::Plan MetroLayout::planStation(const ObjectDef& station, int x, int 
     result.pieces.push_back({&station, x, z, height, rotation & 3, kNone});
     std::unordered_map<std::uint64_t, std::size_t> atNode;
     // Docks and heliports get their children in finish(), as track pieces do.
-    if (station.type == "GRID_ITEM_METRO_STATION") stationChildren(result, 0, level, atNode);
+    if (laysTracks(station)) stationChildren(result, 0, level, atNode);
     const float cs = city_.map.cellSize;
     result.way.push_back({(static_cast<float>(x) + static_cast<float>(w) / 2) * cs, static_cast<float>(height) * GridMap::kHeightUnit,
                           (static_cast<float>(z) + static_cast<float>(l) / 2) * cs});
@@ -616,7 +630,7 @@ void MetroLayout::finish(Plan& plan, const std::unordered_set<std::uint32_t>& re
     const std::size_t mains = plan.pieces.size();
     for (std::size_t i = 0; i < mains; ++i) {
         const Piece p = plan.pieces[i];
-        if (p.def->type == "GRID_ITEM_METRO_STATION") continue; // done by stationChildren
+        if (laysTracks(*p.def)) continue; // done by stationChildren
         // dock.script's onPlace: deep stairs and the platform 3 cells down when
         // the dock stands higher than 1.5 cells, else the short ones, 2 down.
         const bool dock = p.def->type == "GRID_ITEM_DOCK" && p.def->children.size() == 4;
@@ -763,7 +777,7 @@ std::vector<std::uint32_t> MetroLayout::apply(const Plan& plan) {
         }
         if (p.def->type == "GRID_ITEM_MARKER") continue; // as the map's markers: nothing in the way
         addBlocks(id, *p.def, p.rotation, p.x, p.z, p.height);
-        const auto kind = metroKind(p.def->type);
+        const auto kind = metroKind(p.def->type, p.def->variation);
         if (!kind || p.def->stop || !p.def->connections) continue;
         const auto [nx, nz] = nodeOf(*p.def, p.rotation, p.x, p.z);
         const std::uint64_t k = key(nx, nz, *kind == Kind::Subway, p.height);

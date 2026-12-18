@@ -43,3 +43,31 @@ Found by comparing the result with what the objects should look like, so *assume
 4. Otherwise: opaque.
 
 Scripts can also switch a material to additive blending (`MATERIAL_ADDITIVE_A`), used for lamp glow.
+
+Private cars also declare `colorMap` when their diffuse material has mode 0 (opaque). Many era 3
+cars have a DXT5 paint mask: the transparent regions correspond to windows, wheels and trim. Most
+of the older cars and era 4 cars instead have opaque DXT1 diffuse maps. Their specular maps use a
+distinctive blue-grey for painted metal, commonly RGB (69, 84, 94), while glass is bright and rubber
+is dark. OpenCiM derives a conservative paint mask from the specular and diffuse colours in this
+case, caches the result at load time, and uses the model's original palette. This inferred mask is
+an approximation; it is not a separate mask supplied by the game.
+
+## Illumination and the Remastered cycle
+
+The original default shader adds the material's illumination texture, where present, independently
+of the diffuse lighting. New York and Tokyo have authored illumination atlases for many buildings and vehicles;
+the vehicle atlases include the actual headlamp and rear-lamp pixels. OpenCiM uses these textures
+directly in its fixed-light mode, and fades their emission with the Remastered day/night cycle.
+For buildings with no illumination atlas, the optional cycle identifies connected bright glass areas
+in the specular map of occupied buildings and assigns a stable light state to each pane. On night
+assets, the same mask subdues illuminated interiors in daylight. Road cars, buses, trams and metro
+trains without an illumination atlas use a conservative lens approximation on front/rear model geometry;
+public transport cabin windows are inferred from their specular maps. These fallbacks are
+OpenCiM approximations; authored illumination maps take precedence.
+
+Street lighting in Remastered uses the placed streetlamp models rather than an image overlay.
+The bulb anchor is estimated from their geometry (the authored glow mesh, when present, supplies
+its horizontal centre). A cached spatial field stores the two nearest lamps at each 6 m cell;
+world-space attenuation and surface normals determine illumination on roads, ground and façades.
+Historic lanterns have a warmer colour than the taller electric fixtures. These are visual
+approximations, not photometric measurements of the original lamps.

@@ -1,0 +1,33 @@
+$envsets = [
+  "addons/tokyo/envsets/roads.script",
+  "addons/tokyo/envsets/stops.script",
+  "addons/tokyo/envsets/buildings.script",
+  "addons/tokyo/envsets/foliage.script",
+  "addons/tokyo/envsets/props.script",
+  "addons/tokyo/envsets/vehicles.script",
+  "addons/tokyo/envsets/characters.script",
+  "addons/tokyo/envsets/trams.script" // OpenCiM: trams beside the monorail
+];
+
+// id, icon, base interest, duration (months), min bank level
+$availableBanks = [
+  ["thecoincrest", "metro/ui/hqpanel/thecoincrest.dds", 5, 24, 1],
+  ["semicash", "metro/ui/hqpanel/semicash.dds", 10, 60, 2],
+  ["interglobal", "metro/ui/hqpanel/interglobal fund.dds", 8, 36, 3],
+  ["pyramid", "metro/ui/hqpanel/pyramidbank.dds", 12, 96, 4]
+];
+
+MAIN.$saturation = 0.8;
+MAIN.$sceneClock.time = mktime(12,0,0);
+
+MAIN.$sky.fogColor = 0x090808;
+MAIN.$sky.fogOffset = 300.0;
+MAIN.$sky.fogDistance = 1500.0;
+MAIN.$sky.material.diffuse = 0x111010;
+
+MAIN.$sun.latitude = 23.0 / 180.0 * PI;
+MAIN.$sun.light.diffuse = 0xFF8080FF;
+MAIN.$sun.light.ambient = 0xFF706080;
+MAIN.$sun.light.specular = 0xFFDDDDFF;
+MAIN.$sun.light.magnitude = 1.0;
+

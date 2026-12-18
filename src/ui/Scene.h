@@ -37,6 +37,7 @@ class Stub : public Module {
 public:
     Stub(UiEngine& engine, std::string name) : Module(engine, std::move(name)) {}
     Value get(script::Interpreter& in, const std::string& name) override;
+    void set(script::Interpreter& in, const std::string& name, const Value& value) override;
     bool call(script::Interpreter& in, const std::string& name, const std::vector<Value>& args, Value& result) override;
     /// In arithmetic a stand-in counts as 0 (flags |= ..., counts).
     bool number(Value& result) const override {

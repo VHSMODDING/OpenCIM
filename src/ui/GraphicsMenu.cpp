@@ -7,28 +7,33 @@ namespace ocim::ui {
 namespace {
 
 // In the game's language, with the helpers the menu uses for its own controls.
-constexpr std::string_view kControls = R"(
+constexpr std::string_view kControls = R"script(
 // Added by OpenCiM.
 $lightModels = $settings.$lightModels : true;
 $renderScale = $settings.$renderScale : 100;
+$adaptiveResolution = $settings.$adaptiveResolution : true;
 $agentDistance = $settings.$agentDistance : 100;
 
 $lightModelsText = "Simplified models in the distance";
-$renderScaleText = "City resolution: ";
+$renderScaleText = "Maximum city resolution: ";
+$adaptiveResolutionText = "Adaptive resolution (60 FPS)";
 $agentDistanceText = "Vehicles and people up to: ";
 if (MAIN.$language == "fr") {
   $lightModelsText = "Modèles simplifiés au loin";
-  $renderScaleText = "Résolution de la ville : ";
+  $renderScaleText = "Résolution maximale de la ville : ";
+  $adaptiveResolutionText = "Résolution adaptative (60 FPS)";
   $agentDistanceText = "Véhicules et piétons jusqu'à : ";
 }
 if (MAIN.$language == "de") {
   $lightModelsText = "Vereinfachte Modelle in der Ferne";
-  $renderScaleText = "Auflösung der Stadt: ";
+  $renderScaleText = "Maximale Auflösung der Stadt: ";
+  $adaptiveResolutionText = "Adaptive Auflösung (60 FPS)";
   $agentDistanceText = "Fahrzeuge und Fußgänger bis: ";
 }
 if (MAIN.$language == "es") {
   $lightModelsText = "Modelos simplificados a lo lejos";
-  $renderScaleText = "Resolución de la ciudad: ";
+  $renderScaleText = "Resolución máxima de la ciudad: ";
+  $adaptiveResolutionText = "Resolución adaptativa (60 FPS)";
   $agentDistanceText = "Vehículos y peatones hasta: ";
 }
 
@@ -46,6 +51,21 @@ with ($lightModelsItem = new_control($box.$content)) {
   .canActivate = false;
 }
 setLightModels($lightModels);
+
+$adaptiveResolutionButton = MAIN.$ui.createChoiceButton($box.$content, "self", 40, 491, 16, 16, "", macro :: setAdaptiveResolution(!$adaptiveResolution), "/metro/ui/menus/checkbox.dds", "/metro/ui/menus/checkbox_se.dds", "/metro/ui/menus/checkbox.dds");
+function setAdaptiveResolution($value) {
+  $adaptiveResolution = $value;
+  MAIN.$ui.selectChoiceButton($adaptiveResolution ? $adaptiveResolutionButton : null, $adaptiveResolutionButton);
+}
+with (new_control($box.$content)) {
+  .setRect(60, 490, 400, 18);
+  MAIN.$ui.setTextFont(current);
+  .textAlign = ALIGN_MIDDLE | ALIGN_LEFT;
+  .text = $adaptiveResolutionText;
+  .visible = true;
+  .canActivate = false;
+}
+setAdaptiveResolution($adaptiveResolution);
 
 with ($renderScaleItem = new_control($box.$content)) {
   .setRect(int($box.$content.width*0.5) + 60, 450, 400, 18);
@@ -78,12 +98,13 @@ function setAgentDistance() {
   $agentDistanceItem.text = $agentDistanceText + $agentDistance + " %";
 }
 
-)";
+)script";
 
 constexpr std::string_view kSave = R"($settings.$lightModels = $lightModels;
   $settings.$renderScale = $renderScale;
+  $settings.$adaptiveResolution = $adaptiveResolution;
   $settings.$agentDistance = $agentDistance;
-  $settings.exportVariables("lightModels", "renderScale", "agentDistance");
+  $settings.exportVariables("lightModels", "renderScale", "agentDistance", "adaptiveResolution");
   )";
 
 } // namespace

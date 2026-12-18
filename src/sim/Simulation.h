@@ -103,6 +103,8 @@ public:
     /// Names of the models of a citizen and of a car, or "".
     std::string personModel(std::uint32_t citizen) const;
     std::string carModel(int model) const;
+    /// Name of the model a walker has (Pedestrians::Person::model).
+    std::string walkerModel(std::uint16_t model) const;
     /// Middle of a vehicle on the road and where it heads (yaw).
     std::optional<std::pair<Vec3, float>> vehiclePlace(std::uint32_t car) const;
     const Pedestrians& pedestrians() const { return *pedestrians_; }
@@ -246,6 +248,14 @@ public:
     }
     /// Labels the timeline gave since the start, by thing, in the order of the things.
     const std::map<Thing, std::string>& timelineLabels() const { return labels_; }
+    /// The name of a thing of the map or one built since, as saved with the map (the editor's renaming).
+    /// The editor's markers are drawn when built (they are not in the game).
+    void showMarkers(bool shown) { showMarkers_ = shown; }
+        void setLabel(Thing thing, std::string name) { labels_[thing] = std::move(name); }
+    const std::string* label(Thing thing) const {
+        const auto it = labels_.find(thing);
+        return it == labels_.end() ? nullptr : &it->second;
+    }
 
     std::size_t suggestedDrivers() const { return suggestedDrivers_; }
 
@@ -319,6 +329,7 @@ private:
     std::vector<bool> itemGone_;
     std::uint32_t timelineDay_ = 0;
     std::map<Thing, std::string> labels_;
+    bool showMarkers_ = false;
     std::unordered_set<std::uint32_t> conflicts_; ///< stops already reported by timelineConflict
     std::unordered_map<std::uint32_t, std::vector<Thing>> timelineCells_; ///< map items and the timeline's pieces, by cell
     void indexTimeline();

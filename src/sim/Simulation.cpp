@@ -14,6 +14,8 @@ namespace ocim {
 namespace {
 
 constexpr float kStep = 0.05f;         // seconds
+constexpr float kLongestTrip = 1.5f;   // realistic time: hours of the day a trip is seen at most
+constexpr float kStanding = 60;        // realistic time: seconds a driver stands before leaving the car
 constexpr float kCoarseStep = 0.1f;    // while nobody is watching
 constexpr float kGameMinute = 1.0f;    // seconds of play for a minute on the clock
 
@@ -776,16 +778,20 @@ MetroLayout::Plan Simulation::planStation(const std::string& name, Vec3 centre, 
     // such place around the cursor.
     MetroLayout::Plan best;
     int bestDistance = 1 << 30;
-    for (int dz = -2; dz <= 2; ++dz)
-        for (int dx = -2; dx <= 2; ++dx) {
+    for (int radius : {2, 8}) {
+        for (int dz = -radius; dz <= radius; ++dz)
+        for (int dx = -radius; dx <= radius; ++dx) {
+            if (radius == 8 && std::abs(dx) <= 2 && std::abs(dz) <= 2) continue;
             MetroLayout::Plan plan = metro_->planStation(*def, x + dx, z + dz, rotation, level);
-            if (waterLinks(plan) < 2) continue;
-            const int d = dx * dx + dz * dz + (plan.refusal.empty() ? 0 : 100);
+            if (waterLinks(plan) < 2 || !plan.refusal.empty()) continue;
+            const int d = dx * dx + dz * dz;
             if (d < bestDistance) {
                 bestDistance = d;
                 best = std::move(plan);
             }
         }
+        if (!best.pieces.empty()) break;
+    }
     if (best.pieces.empty()) {
         best = metro_->planStation(*def, x, z, rotation, level);
         if (best.refusal.empty()) best.refusal = "No waterway reaches the platform.";
@@ -864,9 +870,10 @@ void Simulation::build(const MetroLayout::Plan& plan) {
         const MetroLayout::Piece& piece = plan.pieces[i];
         LaidMetro m;
         m.place = metro_->place(piece);
-        const auto kind = metroKinds_.find(piece.def);
-        m.shown = kind != metroKinds_.end();
-        if (m.shown) m.kind = kind->second;
+        // Anything the tools place is drawn, buildings and props of the editor too.
+        const auto kind = builtKind(*piece.def);
+        m.shown = kind.has_value();
+        if (m.shown) m.kind = *kind;
         else if (!piece.def->meshPath.empty() && piece.def->type != "GRID_ITEM_MARKER") log::warning("metro: no model for " + piece.def->name);
         if ((isMetroTrack(*piece.def) || isMonorail(*piece.def) || isDockPlatform(*piece.def) || isHeliport(*piece.def) || isCarRoad(*piece.def) ||
              isTramTrack(*piece.def)) &&
@@ -901,7 +908,7 @@ void Simulation::build(const MetroLayout::Plan& plan) {
 
 std::optional<std::uint16_t> Simulation::builtKind(const ObjectDef& def) {
     if (const auto it = metroKinds_.find(&def); it != metroKinds_.end()) return it->second;
-    if (def.meshPath.empty() || def.type == "GRID_ITEM_MARKER" || def.type == "GRID_ITEM_SPAWNPOINT" || def.type == "GRID_ITEM_TIMER") return std::nullopt;
+    if (def.meshPath.empty() || (def.type == "GRID_ITEM_MARKER" && !showMarkers_) || def.type == "GRID_ITEM_SPAWNPOINT" || def.type == "GRID_ITEM_TIMER") return std::nullopt;
     const auto kind = static_cast<std::uint16_t>(kinds_.size());
     metroKinds_.emplace(&def, kind);
     kinds_.push_back({&def, {}});
@@ -1304,6 +1311,18 @@ void Simulation::step(float seconds) {
 
 void Simulation::update(float seconds) {
     setHour(hour_ + seconds / kGameMinute / 60);
+    // Realistic time, where a second of play is about a minute of the day: a
+    // jam would last hours. A driver standing a minute leaves the car, and a
+    // trip seen for an hour and a half of the day ends at once, as the
+    // original ends the walks it does not show (OpenCiM's own limits).
+    if (citizens_->realisticTime()) {
+        const float longest = citizens_->secondsOf(kLongestTrip);
+        traffic_->setLimits(kStanding, longest);
+        pedestrians_->setLongest(longest);
+    } else {
+        traffic_->setLimits(150, 1e30f);
+        pedestrians_->setLongest(1e30f);
+    }
     while (seconds > 1e-5f) {
         const float step = std::min(seconds, kStep);
         this->step(step);
@@ -1362,13 +1381,21 @@ std::string Simulation::carModel(int model) const {
     return kinds_[models[static_cast<std::size_t>(model)].units.front().kind].def->name;
 }
 
+std::string Simulation::walkerModel(std::uint16_t model) const {
+    const auto& models = pedestrians_->models();
+    return model < models.size() ? kinds_[models[model].kind].def->name : std::string();
+}
+
 std::optional<std::pair<Vec3, float>> Simulation::vehiclePlace(std::uint32_t id) const {
     for (const Traffic::Car& c : traffic_->cars()) {
         if (c.id != id) continue;
         std::vector<Agent> parts;
         traffic_->appendAgents(c, parts);
         if (parts.empty()) return {};
-        return std::pair{parts.front().position, parts.front().yaw};
+        // Keep the same physical vehicle as the camera's target when a
+        // metro changes its driving cab at a terminus.
+        const Agent& reference = c.reversed ? parts.back() : parts.front();
+        return std::pair{reference.position, reference.yaw};
     }
     return {};
 }

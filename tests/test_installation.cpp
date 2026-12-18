@@ -748,7 +748,13 @@ TEST_CASE("two new underground stations joined by a new track carry a metro line
     while (type < transit.types().size() && (transit.types()[type].transport != 2 || !simulation.onSale(type))) ++type;
     REQUIRE(type < transit.types().size());
     REQUIRE(simulation.addVehicle(line, type));
-    for (int i = 0; i < 600; ++i) simulation.update(1);
+    bool changedCab = false;
+    for (int i = 0; i < 600; ++i) {
+        simulation.update(1);
+        if (const auto* train = simulation.traffic().find(transit.line(line)->vehicles.front().car))
+            changedCab |= train->reversed;
+    }
+    CHECK(changedCab);
     const Transit::Line* made = transit.line(line);
     REQUIRE(made->vehicles.size() == 1);
     CHECK(made->vehicles[0].metres > 1000);
@@ -1339,6 +1345,345 @@ TEST_CASE("in a sandbox game a click selects a building and films it in the seco
     std::filesystem::remove_all(user);
 }
 
+
+TEST_CASE("the query tool picks people and cars and the secondary view follows their citizen") {
+    Vfs* vfs = game();
+    if (!vfs) return;
+    const auto user = std::filesystem::temp_directory_path() / "opencim-test-click-people";
+    std::filesystem::remove_all(user);
+    std::filesystem::create_directories(user);
+    std::string file = GraphicsSettings{}.writeTo(vfs->readText("metro/defaults/settings.script"));
+    file.replace(file.find("$language = \"\""), 14, "$language = \"en_US\"");
+    std::ofstream(user / "settings.script", std::ios::binary) << file;
+    ui::UiEngine engine(*vfs, user);
+    engine.start(1440, 900);
+    const auto run = [&](double seconds) {
+        for (double t = 0; t < seconds; t += 1.0 / 30) engine.update(1.0 / 30);
+    };
+    int evaluated = 0;
+    const auto eval = [&](const std::string& e) {
+        return engine.interpreter().evaluate("return (" + e + ");", "test#clickpeople" + std::to_string(++evaluated), nullptr);
+    };
+    run(12);
+    REQUIRE(engine.act("click:New game"));
+    run(2);
+    REQUIRE(engine.act("click:Sandbox"));
+    run(3);
+    REQUIRE(engine.act("click:Helsinki"));
+    REQUIRE(engine.act("click:START"));
+    run(40);
+    REQUIRE(engine.act("click:Play"));
+    run(20);
+    const auto grid = engine.grid();
+    REQUIRE(grid);
+    Simulation& sim = *grid->simulation();
+    eval("MAIN.$toolbar.selectTool(GRIDMODE_SELECT_OBJECT)");
+    const auto size = grid->viewSize();
+    REQUIRE(size);
+    // Something of that kind on the screen, away from the panels; clicked
+    // without letting time go by, so that it is still there.
+    const auto onScreen = [&](Vec3 at) -> std::optional<std::pair<float, float>> {
+        const auto p = grid->project(at);
+        if (!p || p->first < 300 || p->first > size->first - 300 || p->second < 150 || p->second > size->second - 250) return std::nullopt;
+        return p;
+    };
+    const auto click = [&](std::pair<float, float> p) {
+        engine.mouseMove(p.first, p.second);
+        engine.mouseButton(0, true);
+        engine.mouseButton(0, false);
+    };
+    const auto look = [&](Vec3 at) {
+        const Vec3 pos = grid->toScript(at);
+        eval("MAIN.$gameUI.setCameraPos(" + std::to_string(pos.x) + ", " + std::to_string(pos.z) + ", false)");
+        run(0.5);
+    };
+
+    // Someone walking somewhere.
+    bool picked = false;
+    for (int tries = 0; tries < 40 && !picked; ++tries) {
+        const auto& people = sim.pedestrians().people();
+        const auto walker = std::find_if(people.begin(), people.end(), [](const Pedestrians::Person& p) { return p.citizen != Pedestrians::kStroller && p.path.size() > 20; });
+        REQUIRE(walker != people.end());
+        look(walker->position);
+        for (const Pedestrians::Person& p : sim.pedestrians().people()) {
+            if (p.citizen == Pedestrians::kStroller) continue;
+            const auto at = onScreen({p.position.x, grid->city()->groundHeight(p.position.x, p.position.z) + 0.9f, p.position.z});
+            if (!at) continue;
+            const std::uint32_t citizen = p.citizen;
+            click(*at);
+            const auto character = std::dynamic_pointer_cast<ui::GridCharacter>(eval("MAIN.$secondaryView.$secondaryCamera.target").object());
+            if (!character) break; // another walker in front of this one: try again elsewhere
+            CHECK(eval("MAIN.$secondaryView.$citizenTarget != null").truthy());
+            const auto who = std::dynamic_pointer_cast<ui::GridCitizen>(eval("MAIN.$secondaryView.$citizenTarget.$citizen").object());
+            REQUIRE(who);
+            CHECK(character->citizen == who->id);
+            MESSAGE("walker " << citizen << ", picked " << who->id << ": " << eval("MAIN.$secondaryView.getCitizenName(MAIN.$secondaryView.$citizenTarget.$citizen)").toString() << ", "
+                              << eval("MAIN.$secondaryView.$infoItemMap[\"method\"].$text.text").toString());
+            CHECK(eval("MAIN.$secondaryView.$infoItemMap[\"home\"].$text.text").toString() != "-");
+            picked = true;
+            break;
+        }
+        run(1);
+    }
+    CHECK(picked);
+
+    // Someone driving.
+    picked = false;
+    for (int tries = 0; tries < 40 && !picked; ++tries) {
+        const auto car = std::find_if(sim.traffic().cars().begin(), sim.traffic().cars().end(), [&](const Traffic::Car& c) { return c.driver != Traffic::kNone && c.route.size() > 8; });
+        REQUIRE(car != sim.traffic().cars().end());
+        const std::uint32_t id = car->id;
+        if (const auto at = sim.vehiclePlace(id)) look(at->first);
+        const auto now = sim.vehiclePlace(id);
+        if (!now) continue;
+        const auto at = onScreen(now->first + Vec3{0, 0.8f, 0});
+        if (!at) {
+            run(1);
+            continue;
+        }
+        click(*at);
+        const auto target = std::dynamic_pointer_cast<ui::GridCar>(eval("MAIN.$secondaryView.$secondaryCamera.target").object());
+        if (!target) {
+            run(1);
+            continue;
+        }
+        CHECK(eval("MAIN.$secondaryView.$citizenTarget != null").truthy());
+        CHECK(eval("MAIN.$secondaryView.$infoItemMap[\"car\"].$text.text").toString() != "-");
+        MESSAGE("car " << target->id << ": " << eval("MAIN.$secondaryView.getCitizenName(MAIN.$secondaryView.$citizenTarget.$citizen)").toString() << ", "
+                       << eval("MAIN.$secondaryView.$infoItemMap[\"car\"].$text.text").toString());
+        // The view follows the car while it drives, and lets it go at the end of the trip.
+        const Vec3 before = *target->place();
+        run(2);
+        if (const auto after = target->place()) CHECK(length(*after - before) > 0.1f);
+        picked = true;
+    }
+    CHECK(picked);
+    for (const auto& error : engine.interpreter().errors()) MESSAGE(error);
+    CHECK(engine.interpreter().errors().empty());
+}
+
+TEST_CASE("the map editor places, turns, names and removes objects, saves the map, loads it and plays it") {
+    Vfs* vfs = game();
+    if (!vfs) return;
+    const auto user = std::filesystem::temp_directory_path() / "opencim-test-editor";
+    std::filesystem::remove_all(user);
+    std::filesystem::create_directories(user);
+    std::string file = GraphicsSettings{}.writeTo(vfs->readText("metro/defaults/settings.script"));
+    file.replace(file.find("$language = \"\""), 14, "$language = \"en_US\"");
+    std::ofstream(user / "settings.script", std::ios::binary) << file;
+    ui::UiEngine engine(*vfs, user);
+    engine.start(1440, 900);
+    const auto run = [&](double seconds) {
+        for (double t = 0; t < seconds; t += 1.0 / 30) engine.update(1.0 / 30);
+    };
+    int evaluated = 0;
+    const auto eval = [&](const std::string& e) {
+        return engine.interpreter().evaluate("return (" + e + ");", "test#editor" + std::to_string(++evaluated), nullptr);
+    };
+    const auto hover = [&](float x, float y) {
+        engine.mouseMove(x + 2, y + 2);
+        run(0.2);
+        engine.mouseMove(x, y);
+        run(0.2);
+    };
+    const auto click = [&](float x, float y, int button) {
+        engine.mouseButton(button, true);
+        run(0.1);
+        engine.mouseButton(button, false);
+        run(0.3);
+        hover(x, y);
+    };
+    const auto read = [](const std::filesystem::path& path) {
+        std::ifstream in(path, std::ios::binary);
+        return std::string(std::istreambuf_iterator<char>(in), {});
+    };
+    const std::size_t errors = engine.interpreter().errors().size();
+
+    // A new map, empty.
+    run(12);
+    REQUIRE(engine.act("click:MAP EDITOR"));
+    run(2);
+    REQUIRE(engine.act("click:NEW MAP"));
+    run(2);
+    REQUIRE(engine.act("click:OK"));
+    run(45);
+    auto grid = engine.grid();
+    REQUIRE(grid);
+    REQUIRE(grid->city());
+    CHECK(grid->city()->placements.empty());
+
+    // A corner house, turned once: the odd turns take its "b" model (FUN_100f7060).
+    eval("MAIN.$toolbar.selectObject(\"cornerhouse05\")");
+    hover(700, 450);
+    REQUIRE(eval("#MAIN.$player.getNewItems()").toInt() == 1);
+    CHECK(eval("MAIN.$player.getNewItems()[0].idName").toString() == "cornerhouse05");
+    click(700, 450, 2);
+    CHECK(eval("MAIN.$player.getNewItems()[0].idName").toString() == "cornerhouse05b");
+    click(700, 450, 2);
+    CHECK(eval("MAIN.$player.getNewItems()[0].idName").toString() == "cornerhouse05");
+    click(700, 450, 0);
+
+    // Named with the rename tool, as hoverinfo.script does after its dialog.
+    eval("MAIN.$toolbar.selectTool(GRIDMODE_RENAME, 0)");
+    hover(700, 450);
+    REQUIRE(eval("#MAIN.$player.getReplacedObjects()").toInt() == 1);
+    engine.interpreter().evaluate("MAIN.$player.getReplacedObjects()[0].name = \"Test House\"; MAIN.$player.applyTool();", "test#editor-name", nullptr);
+    run(1);
+
+    // A marker of area 2.
+    eval("MAIN.$toolbar.selectMarker(2)");
+    hover(400, 300);
+    REQUIRE(eval("#MAIN.$player.getNewItems()").toInt() == 1);
+    click(400, 300, 0);
+
+    eval("MAIN.$main.saveMapData(\"opencim-test\")");
+    run(2);
+    const std::string saved = read(user / "maps" / "opencim-test.grid");
+    CHECK(saved.find("cornerhouse05") != std::string::npos);
+    CHECK(saved.find("marker2") != std::string::npos);
+    CHECK(saved.find("Test House") != std::string::npos);
+    CHECK(std::filesystem::exists(user / "maps" / "opencim-test.dds"));
+    CHECK(read(user / "maps" / "opencim-test.scenario").find("cellSize") != std::string::npos);
+
+    // Loaded again: the objects and the name are there.
+    REQUIRE(engine.act("key:Esc"));
+    run(1);
+    REQUIRE(engine.act("click:EXIT TO MAIN MENU"));
+    run(2);
+    engine.act("click:YES");
+    engine.act("click:OK");
+    run(10);
+    REQUIRE(engine.act("click:MAP EDITOR"));
+    run(2);
+    REQUIRE(engine.act("click:LOAD MAP"));
+    run(2);
+    REQUIRE(engine.act("click:opencim-test"));
+    REQUIRE(engine.act("click:OK"));
+    run(45);
+    grid = engine.grid();
+    REQUIRE(grid);
+    REQUIRE(grid->city());
+    CHECK(grid->city()->placements.size() == 2);
+    eval("MAIN.$toolbar.selectTool(GRIDMODE_RENAME, 0)");
+    hover(700, 450);
+    REQUIRE(eval("#MAIN.$player.getReplacedObjects()").toInt() == 1);
+    CHECK(eval("MAIN.$player.getReplacedObjects()[0].name").toString() == "Test House");
+
+    // The bulldozer takes the house; saved and played, the map has the marker left.
+    eval("MAIN.$toolbar.selectTool(GRIDMODE_REMOVE_OBJECTS, 0)");
+    hover(700, 450);
+    REQUIRE(eval("#MAIN.$player.getReplacedObjects()").toInt() == 1);
+    click(700, 450, 0);
+    REQUIRE(engine.act("key:Esc"));
+    run(1);
+    REQUIRE(engine.act("click:SAVE & PLAY"));
+    run(2);
+    REQUIRE(engine.act("click:OK"));
+    run(2);
+    REQUIRE(engine.act("click:OK")); // "Map opencim-test already exists! Overwrite?"
+    run(60);
+    CHECK(eval("MAIN.$campaign.$campaign.$current").toString() == "sandbox");
+    grid = engine.grid();
+    REQUIRE(grid);
+    REQUIRE(grid->city());
+    CHECK(grid->city()->map.items.size() == 1); // the marker
+    CHECK(grid->city()->placements.empty());    // which the game does not show
+    CHECK(engine.interpreter().errors().size() == errors);
+    for (std::size_t i = errors; i < engine.interpreter().errors().size(); ++i) MESSAGE(engine.interpreter().errors()[i]);
+}
+
+TEST_CASE("existing stop labels and shelters can be clicked to extend a line") {
+    Vfs* vfs = game();
+    if (!vfs) return;
+    const auto user = std::filesystem::temp_directory_path() / "opencim-test-click-stops";
+    std::filesystem::remove_all(user);
+    std::filesystem::create_directories(user);
+    std::string file = GraphicsSettings{}.writeTo(vfs->readText("metro/defaults/settings.script"));
+    file.replace(file.find("$language = \"\""), 14, "$language = \"en_US\"");
+    std::ofstream(user / "settings.script", std::ios::binary) << file;
+    {
+        ui::UiEngine engine(*vfs, user);
+        engine.start(1440, 900);
+        const auto run = [&](double seconds) {
+            for (double t = 0; t < seconds; t += 1.0 / 30) engine.update(1.0 / 30);
+        };
+        int evaluated = 0;
+        const auto eval = [&](const std::string& e) {
+            return engine.interpreter().evaluate("return (" + e + ");", "test#clickstop" + std::to_string(++evaluated), nullptr);
+        };
+        run(12);
+        REQUIRE(engine.act("click:New game"));
+        run(2);
+        REQUIRE(engine.act("click:Sandbox"));
+        run(3);
+        REQUIRE(engine.act("click:Helsinki"));
+        REQUIRE(engine.act("click:START"));
+        run(40);
+        REQUIRE(engine.act("click:Play"));
+        run(3);
+        const auto grid = engine.grid();
+        REQUIRE(grid);
+        const auto& transit = grid->simulation()->transit();
+        const auto view = grid->view();
+        REQUIRE(view);
+        const std::uint32_t first = transit.nearestSite(view->target, 200, RoadNetwork::Road);
+        REQUIRE(first != Transit::kNone);
+        const auto focus = [&](std::uint32_t site) {
+            const Vec3 pos = grid->toScript(transit.sites()[site].position);
+            eval("MAIN.$gameUI.setCameraPos(" + std::to_string(pos.x) + ", " + std::to_string(pos.z) + ", true)");
+            run(1);
+        };
+        focus(first);
+        eval("MAIN.$toolbar.selectTool(GRIDMODE_CREATE_STOP, 0, 0)");
+        const auto player = std::dynamic_pointer_cast<ui::GridPlayer>(eval("MAIN.$player").object());
+        REQUIRE(player);
+        CHECK(player->showsStopDirections());
+        const auto placement = grid->project(transit.sites()[first].position);
+        REQUIRE(placement);
+        engine.mouseMove(placement->first, placement->second);
+        run(0.3);
+        REQUIRE_FALSE(grid->preview.empty());
+        CHECK(player->plannedStopSite() == first);
+        engine.mouseButton(0, true);
+        run(0.1);
+        engine.mouseButton(0, false);
+        run(0.5);
+        REQUIRE(transit.stops()[first].built);
+        const std::uint32_t second = transit.nearestSite(view->target + Vec3{100, 0, 0}, 100, RoadNetwork::Road);
+        REQUIRE(second != Transit::kNone);
+        REQUIRE(second != first);
+        REQUIRE(grid->buildStop(second, 0, "Second"));
+
+        eval("MAIN.$linepanel.createNewLine()");
+        eval("MAIN.$linepanel.toggleAddStop()");
+        const auto line = std::dynamic_pointer_cast<ui::GridLine>(eval("MAIN.$player.toolLine").object());
+        REQUIRE(line);
+        focus(first);
+        for (const auto& error : engine.interpreter().errors()) MESSAGE(error);
+        REQUIRE(grid->stop(first)->variables.contains("tracer1"));
+        const auto label = std::dynamic_pointer_cast<ui::Control>(grid->stop(first)->variables.at("tracer1").object());
+        REQUIRE(label);
+        engine.mouseMove(label->screenLeft() + label->width / 2, label->screenTop() + label->height / 2);
+        engine.mouseButton(0, true);
+        engine.mouseButton(0, false);
+        run(0.5);
+        REQUIRE(line->line()->stops.size() == 1);
+        CHECK(line->line()->stops.front() == first);
+        CHECK_FALSE(line->tentative);
+        focus(second);
+        const auto marker = grid->project(transit.sites()[second].position + Vec3{0, 2, 0});
+        REQUIRE(marker);
+        engine.mouseMove(marker->first, marker->second);
+        engine.mouseButton(0, true);
+        engine.mouseButton(0, false);
+        run(0.5);
+        REQUIRE(line->line()->stops.size() == 2);
+        CHECK(line->line()->stops.back() == second);
+        CHECK_FALSE(line->tentative);
+        for (const auto& error : engine.interpreter().errors()) FAIL_CHECK(error);
+    }
+    std::filesystem::remove_all(user);
+}
 
 TEST_CASE("in a sandbox game the build menu's dock and heliport are placed with the mouse") {
     Vfs* vfs = game();

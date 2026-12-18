@@ -2,6 +2,7 @@
 #include "render/UiRenderer.h"
 
 #include "ui/Text.h"
+#include "ui/Grid.h"
 
 #include <algorithm>
 #include <cmath>
@@ -199,6 +200,9 @@ void UiRenderer::control(ui::UiEngine& engine, const std::shared_ptr<ui::Control
     const GLuint white = textures_.white().id;
     const auto viewport = std::dynamic_pointer_cast<ui::Viewport>(c);
     c->syncImage();
+    // The original direction sprite requires rotation support in its tracer.
+    // The projected track arrows below provide the actual direction instead.
+    if (c->image.find("stop-direction.dds") != std::string::npos) return;
 
     bool scene = false;
     if (viewport && sceneDrawer_) {
@@ -213,6 +217,61 @@ void UiRenderer::control(ui::UiEngine& engine, const std::shared_ptr<ui::Control
         if (scene) {
             begin();
             setClip(clip_);
+        }
+    }
+
+    if (const auto player = std::dynamic_pointer_cast<ui::GridPlayer>(c); player && player->showsStopDirections()) {
+        if (const auto grid = engine.grid(); grid && grid->simulation()) {
+            const auto& sim = *grid->simulation();
+            const auto& transit = sim.transit();
+            const auto view = grid->view();
+            const int transport = player->stopTransport();
+            const auto drawDirection = [&](std::uint32_t i) {
+                if (i >= transit.sites().size()) return;
+                const auto& site = transit.sites()[i];
+                if (site.removed || transport < 0 || site.way != transport) return;
+                if (view && Transit::distance(site.position, view->target) > std::max(120.0f, view->distance * 2.0f)) return;
+                if (site.segment >= sim.network().segments().size()) return;
+                const bool below = site.position.y < grid->city()->groundHeight(site.position.x, site.position.z) - 3;
+                if (below != grid->underground()) return;
+                const auto a = grid->project(site.position + Vec3{0, 2, 0});
+                if (!a || a->first < 0 || a->first > width_ || a->second < 0 || a->second > height_) return;
+                const Vec3 direction = sim.network().direction(site.segment, site.halt);
+                const auto b = grid->project(site.position + Vec3{0, 2, 0} + direction * 5);
+                if (!b) return;
+                const float dx = b->first - a->first, dy = b->second - a->second;
+                const float length = std::hypot(dx, dy);
+                if (length < 0.1f) return;
+                const float ux = dx / length, uy = dy / length;
+                const float x = a->first, y = a->second;
+                const auto color = transit.stops()[i].built ? 0xFF80FF9A : 0xDDFED45B;
+                const auto arrow = [&](float sign) {
+                    const float ex = x + sign * ux * 12, ey = y + sign * uy * 12;
+                    line(x, y, ex, ey, color, opacity, 3);
+                    line(ex, ey, ex - sign * ux * 6 - uy * 5, ey - sign * uy * 6 + ux * 5, color, opacity, 3);
+                    line(ex, ey, ex - sign * ux * 6 + uy * 5, ey - sign * uy * 6 - ux * 5, color, opacity, 3);
+                };
+                arrow(1);
+                if (site.alternative != RoadNetwork::kNone) arrow(-1);
+            };
+            const std::uint32_t planned = player->plannedStopSite();
+            for (const auto& stop : grid->stops())
+                if (stop->site != planned) drawDirection(stop->site);
+            if (!player->addingStops()) {
+                drawDirection(planned);
+                if (grid->catchmentPreview) {
+                    const auto& [centre, radius] = *grid->catchmentPreview;
+                    std::optional<std::pair<float, float>> previous;
+                    for (int i = 0; i <= 64; ++i) {
+                        const float angle = static_cast<float>(i) * 2.0f * kPi / 64.0f;
+                        Vec3 point = centre + Vec3{std::cos(angle) * radius, 0, std::sin(angle) * radius};
+                        point.y = grid->city()->groundHeight(point.x, point.z) + 1;
+                        const auto current = grid->project(point);
+                        if (previous && current) line(previous->first, previous->second, current->first, current->second, 0xCC90E060, opacity, 2);
+                        previous = current;
+                    }
+                }
+            }
         }
     }
 

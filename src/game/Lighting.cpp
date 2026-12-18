@@ -87,7 +87,11 @@ Lighting lightingAt(const Location& l, float hour, int dayOfYear) {
         out.toSun = normalize({-sun.x, std::max(-sun.y, 0.12f), -sun.z});
         out.sunColor = moon * ramp(0.0f, 0.15f, -sun.y);
     }
-    out.ambient = mix(kNightAmbient, kDayAmbient * 0.9f, day);
+    const float summer = 0.5f + 0.5f * std::cos((static_cast<float>(dayOfYear) - 172.0f) * 2.0f * kPi / 365.0f);
+    const Vec3 daylight = mix(Vec3{0.64f, 0.70f, 0.82f}, Vec3{0.75f, 0.75f, 0.78f}, summer);
+    const float twilight = (1.0f - ramp(0.0f, 0.28f, std::abs(sun.y))) * day;
+    out.ambient = mix(kNightAmbient, daylight * 0.9f, day);
+    out.ambient = mix(out.ambient, Vec3{0.55f, 0.39f, 0.43f}, twilight * 0.24f);
     out.fogColor = mix(mix({0.045f, 0.055f, 0.09f}, {0.62f, 0.42f, 0.33f}, ramp(-0.12f, 0.05f, sun.y)), haze, ramp(0.02f, 0.4f, sun.y));
     return out;
 }

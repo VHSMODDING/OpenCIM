@@ -80,9 +80,12 @@ const char* mouseButtonName(int button) {
     }
 }
 
-UiEngine::UiEngine(Vfs& vfs, fs::path userDir) : vfs_(vfs), userDir_(std::move(userDir)) {}
+UiEngine::UiEngine(Vfs& vfs, fs::path userDir) : vfs_(vfs), userDir_(std::move(userDir)) {
+    TextureRef::writer = [this](const std::string& path, const std::string& data) { return writeFile(path, data, false); };
+}
 
 UiEngine::~UiEngine() {
+    TextureRef::writer = nullptr;
     // Handlers and threads hold controls that hold the engine: drop them
     // while it still exists.
     window_.reset();
@@ -737,6 +740,8 @@ void UiEngine::mouseButton(int button, bool down) {
         pressX_ = mouseX_;
         pressY_ = mouseY_;
         if (c->canActivate) setActive(c);
+        if (const auto tracer = std::dynamic_pointer_cast<TracerControl>(c)) tracer->pointerMoved();
+        if (c->destroyed) return;
         in_.fire(c, "mouseDown", Value(name));
         if (!c->destroyed) c->pressed(button);
         sendKey("keyDown", name); // mouse buttons are keys too (controls.keys: "MouseMiddle")

@@ -265,6 +265,13 @@ void RoadNetwork::addPlatforms(std::size_t firstSegment, Way way, float halt0) {
         auto same = std::find_if(stopSites_.begin() + static_cast<std::ptrdiff_t>(firstSite), stopSites_.end(),
                                  [&](const StopSite& s) { return flatDistance(s.position, before.to) < 1; });
         bool reversed = false;
+        if (same != stopSites_.end() && way == Metro) {
+            const auto& other = segments_[flagged[static_cast<std::size_t>(same - stopSites_.begin()) - firstSite]];
+            // Both stop flags can end at the same platform midpoint, one
+            // from each direction. They need a cab change just as the
+            // flags on coincident reversed segments do.
+            reversed = other.stop != before.stop && dot(other.toTangent, before.toTangent) < -0.5f;
+        }
         if (same == stopSites_.end())
             for (std::size_t k = 0; k < flagged.size(); ++k) {
                 const Segment& other = segments_[flagged[k]];
@@ -294,6 +301,10 @@ void RoadNetwork::addPlatforms(std::size_t firstSegment, Way way, float halt0) {
             if (reversed) {
                 turns_[same->segment] = same->alternative;
                 turns_[same->alternative] = same->segment;
+                if (way == Metro) {
+                    stationTurns_.insert(same->segment);
+                    stationTurns_.insert(same->alternative);
+                }
             }
         }
     }
@@ -307,6 +318,7 @@ void RoadNetwork::connect() {
     for (std::uint32_t i = 0; i < segments_.size(); ++i)
         if (!lanes_[segments_[i].lane].removed) starts[key(cellOf(segments_[i].from.x), cellOf(segments_[i].from.z))].push_back(i);
     next_.clear();
+    opposite_.assign(segments_.size(), kNone);
     for (std::uint32_t i = 0; i < segments_.size(); ++i) {
         Segment& s = segments_[i];
         s.firstNext = static_cast<std::uint32_t>(next_.size());
@@ -316,6 +328,10 @@ void RoadNetwork::connect() {
                 if (it == starts.end()) continue;
                 for (const std::uint32_t j : it->second) {
                     const Segment& t = segments_[j];
+                    if (s.way == Metro && t.way == Metro && !lanes_[s.lane].removed &&
+                        length(s.to - t.from) < 0.35f && length(s.from - t.to) < 0.35f &&
+                        dot(s.toTangent, t.fromTangent) < -0.9f && dot(s.fromTangent, t.toTangent) < -0.9f)
+                        opposite_[i] = j;
                     // Helicopters climb and come down steeply; the platform
                     // of a dock may stand a little above the waterway.
                     const float rise = s.way == Water ? 2.0f : 1.0f;
@@ -574,7 +590,7 @@ double RoadNetwork::connectedShare() const {
     return total ? static_cast<double>(connected) / static_cast<double>(total) : 0;
 }
 
-std::vector<std::uint32_t> RoadNetwork::route(std::uint32_t from, std::uint32_t to, std::uint32_t variety, const std::vector<std::uint16_t>* queues) const {
+std::vector<std::uint32_t> RoadNetwork::route(std::uint32_t from, std::uint32_t to, std::uint32_t variety, const std::vector<std::uint16_t>* queues, bool allowStationTurns, bool allowBufferTurns) const {
     struct Open {
         float estimate = 0;
         std::uint32_t segment = 0;
@@ -625,13 +641,30 @@ std::vector<std::uint32_t> RoadNetwork::route(std::uint32_t from, std::uint32_t 
         const Segment& s = segments_[o.segment];
         for (std::uint32_t k = 0; k < s.nextCount; ++k) {
             const std::uint32_t n = next(s, k);
-            const float c = so_far + cost(n);
+            if (!allowStationTurns && stationTurn(o.segment, n)) continue;
+            // A buffer-stop link is only a fallback for legacy track layouts.
+            // Prefer changing cab at a platform and following the actual switches.
+            float turnPenalty = 0;
+            if (s.way == Metro) {
+                const auto turn = turns_.find(o.segment);
+                if (turn != turns_.end() && turn->second == n && !stationTurns_.contains(o.segment)) {
+                    if (!allowBufferTurns) continue;
+                    turnPenalty = 60.0f;
+                }
+            }
+            const float c = so_far + cost(n) + turnPenalty;
             if (known(n) && s0.cost[n] <= c) continue;
             set(n, c, o.segment);
             open.push({c + greed_ * remaining(n), n});
         }
     }
     return {};
+}
+
+bool RoadNetwork::stationTurn(std::uint32_t from, std::uint32_t to) const {
+    if (from >= segments_.size() || segments_[from].way != Metro || !stationTurns_.contains(from)) return false;
+    const auto it = turns_.find(from);
+    return it != turns_.end() && it->second == to;
 }
 
 Vec3 RoadNetwork::position(std::uint32_t segment, float distance) const {

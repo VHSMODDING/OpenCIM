@@ -31,6 +31,9 @@ public:
     /// The map as the city is on that day (since 1 January 1920): its timeline
     /// (<map>.timeline) applied from the day the map was saved.
     static City load(const Vfs& vfs, std::string_view mapPath, std::uint32_t day);
+    /// A new map of the editor: flat grass, nothing on it, the objects of
+    /// that location (`$grid.setSize` after the map settings).
+    static City empty(const Vfs& vfs, std::uint32_t width, std::uint32_t depth, const std::string& location);
 
     City(City&&) = default;
     City& operator=(City&&) = default;

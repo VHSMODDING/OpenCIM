@@ -176,6 +176,8 @@ private:
         const GpuMesh* mesh = nullptr;
         std::vector<Part> parts;
         std::vector<Instance> instances;
+        struct Bounds { Vec3 center; float radius; };
+        std::vector<Bounds> staticBounds;
         std::size_t firstVisible = 0, visible = 0;
         bool agents = false;
         bool roadVehicle = false;
@@ -184,6 +186,11 @@ private:
         std::array<BeaconSource, 2> beacons;
         bool publicVehicle = false; ///< passenger cabin can be lit in Remastered
         bool streetLamp = false;
+        std::vector<const GpuMesh*> animation;
+        float animationSeconds = 1;
+        bool amusement = false;
+        bool station = false;
+        bool monument = false;
         bool eiffel = false; ///< the Eiffel Tower: lit as the real one at night
         Vec3 lampAnchor; ///< bulb position in the model's own coordinates
         float lampRadius = 0; ///< negative for more neutral electric light

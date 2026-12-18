@@ -105,6 +105,8 @@ class GridPlace : public GridThing {
 public:
     GridPlace(UiEngine& engine, std::shared_ptr<GridLink> link, std::uint32_t index) : GridThing(engine, "gridItem", std::move(link)), index(index) { visible = true; }
     Value get(script::Interpreter& in, const std::string& name) override;
+    /// A name given (the renaming tool) is saved with the map.
+    void set(script::Interpreter& in, const std::string& name, const Value& value) override;
     bool call(script::Interpreter& in, const std::string& name, const std::vector<Value>& args, Value& result) override;
     std::optional<Vec3> place() const override;
     std::string model() const override;
@@ -118,11 +120,43 @@ public:
     GridPiece(UiEngine& engine, std::shared_ptr<GridLink> link, const Placement& placement, std::uint32_t thing)
         : GridThing(engine, "gridItem", std::move(link)), placement(placement), thing(thing) { visible = true; }
     Value get(script::Interpreter& in, const std::string& name) override;
+    void set(script::Interpreter& in, const std::string& name, const Value& value) override;
     bool call(script::Interpreter& in, const std::string& name, const std::vector<Value>& args, Value& result) override;
     std::optional<Vec3> place() const override { return placement.position; }
     std::string model() const override { return placement.def->name; }
     Placement placement;
     std::uint32_t thing; ///< Simulation::Thing, kNothing while only shown
+};
+
+/// A car of a citizen on the road (the query tool picks it; the secondary
+/// view follows it), by its id in Traffic. Gone when the trip ends.
+class GridCar : public GridThing {
+public:
+    GridCar(UiEngine& engine, std::shared_ptr<GridLink> link, std::uint32_t id, std::uint32_t driver)
+        : GridThing(engine, "vehicle", std::move(link)), id(id), driver(driver) { visible = true; }
+    Value get(script::Interpreter& in, const std::string& name) override;
+    bool call(script::Interpreter& in, const std::string& name, const std::vector<Value>& args, Value& result) override;
+    std::optional<Vec3> place() const override;
+    std::string model() const override;
+    bool has(const std::string& member) const override { return member == "isVehicle" || GridThing::has(member); }
+    std::uint32_t id, driver;
+};
+
+/// Someone on foot, by the number of the walk (Pedestrians::Person::serial).
+/// A passer-by has no citizen. Gone when the walk ends.
+class GridCharacter : public GridThing {
+public:
+    GridCharacter(UiEngine& engine, std::shared_ptr<GridLink> link, std::uint32_t serial, std::uint32_t citizen)
+        : GridThing(engine, "character", std::move(link)), serial(serial), citizen(citizen) { visible = true; }
+    Value get(script::Interpreter& in, const std::string& name) override;
+    bool call(script::Interpreter& in, const std::string& name, const std::vector<Value>& args, Value& result) override;
+    std::optional<Vec3> place() const override;
+    std::string model() const override;
+    bool has(const std::string& member) const override { return member == "isCharacter" || GridThing::has(member); }
+    std::uint32_t serial, citizen;
+
+private:
+    const Pedestrians::Person* person() const;
 };
 
 /// A citizen.
@@ -137,6 +171,16 @@ public:
     std::uint32_t id;
     /// While onCitizenArrive runs: the trip that ends.
     const Citizens::Ride* ride = nullptr;
+    /// What carries the citizen now: the walker, the car, the vehicle of a
+    /// line, or null. The scripts hear when it changes (onSpawnCharacter,
+    /// onSpawnVehicle, onIdle; secondaryview.script, bubbletarget.script).
+    std::shared_ptr<GridThing> carrier();
+    void report();
+
+private:
+    /// What carried the citizen at the last report: kind (1 on foot, 2 by
+    /// car, 3 by line) and id, 0 for nothing; ~0 before the first.
+    std::uint64_t carrierKey_ = ~0ull;
 };
 
 } // namespace ocim::ui

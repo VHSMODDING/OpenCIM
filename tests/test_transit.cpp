@@ -164,6 +164,56 @@ TEST_CASE("a metro train turns round at the end of the line") {
     REQUIRE(n.segments()[in].nextCount == 1);
     CHECK(n.next(n.segments()[in], 0) == 1 - in);
     CHECK(n.segments()[1 - in].nextCount == 0);
+    CHECK(n.route(in, 1 - in).size() == 2);
+    CHECK(n.route(in, 1 - in, 0, nullptr, true, false).empty());
+}
+
+TEST_CASE("a metro changes cabs without rotating its carriages and follows the crossover") {
+    std::vector<PathNode> nodes;
+    straight(nodes, "i", 48, 0, -4.5f);
+    straight(nodes, "j", 0, -48, -4.5f);
+    straight(nodes, "o", -48, 0, -4.5f);
+    straight(nodes, "p", 0, 48, -4.5f);
+    RoadNetwork network;
+    network.addTile(RoadNetwork::tileLanes(nodes,
+        "this.setPathFlags(\"t-i7\", GRID_PATH_STOP); this.setPathFlags(\"t-o7\", GRID_PATH_ALTERNATIVE_STOP);"),
+        {500, 0, 300}, 0, 20, RoadNetwork::Metro);
+    network.addPlatforms(0);
+    const auto crossover = static_cast<std::uint32_t>(network.segments().size());
+    const auto switchLanes = RoadNetwork::tileLanes({
+        node("t-a0", -48, -4.5f, -1), node("t-a1", -60, -7.5f, -1),
+        node("t-a2", -72, -7.5f, -1), node("t-a3", -84, -7.5f, -1)
+    }, "this.setPathFlags(\"t-a0\", GRID_PATH_INTERSECTION);");
+    network.addTile(switchLanes, {500, 0, 300}, 0, 20, RoadNetwork::Metro);
+    network.connect();
+    REQUIRE(network.stopSites().size() == 1);
+    const auto& stop = network.stopSites().front();
+    const std::uint32_t destination = static_cast<std::uint32_t>(network.segments().size() - 1);
+    REQUIRE(network.stationTurn(stop.alternative, stop.segment));
+    Traffic::Model model;
+    model.units = {{11, 5, 4}, {12, 4, 5}};
+    Traffic traffic(network, {model}, 17);
+    const auto id = traffic.launch(0, stop.alternative, stop.alternativeHalt, {1, 1, 1});
+    REQUIRE(id != Traffic::kNone);
+    std::vector<Agent> before, after;
+    traffic.appendAgents(*traffic.find(id), before);
+    REQUIRE(traffic.proceed(id, destination, 6));
+    const auto* train = traffic.find(id);
+    REQUIRE(train);
+    CHECK(train->reversed);
+    traffic.appendAgents(*train, after);
+    REQUIRE(after.size() == 2);
+    for (std::size_t i = 0; i < before.size(); ++i) {
+        const Agent& old = before[i], &now = after[before.size() - 1 - i];
+        CHECK(old.kind == now.kind);
+        CHECK(length(old.position - now.position) < 0.05f);
+        CHECK(std::cos(old.yaw - now.yaw) == doctest::Approx(1.0f));
+    }
+    CHECK(std::find(train->route.begin(), train->route.end(), crossover) != train->route.end());
+    for (int i = 0; i < 2400 && !traffic.find(id)->halted; ++i) traffic.step(0.05f);
+    REQUIRE(traffic.find(id)->halted);
+    CHECK(traffic.find(id)->path.back() == destination);
+    CHECK(network.position(destination, traffic.find(id)->s).z == doctest::Approx(292.5f));
 }
 
 TEST_CASE("a bus goes round and carries people to their stop") {

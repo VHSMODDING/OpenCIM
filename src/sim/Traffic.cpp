@@ -99,7 +99,32 @@ std::uint32_t Traffic::launch(std::uint16_t model, std::uint32_t segment, float 
     car.emergencyService = car.emergency = emergency;
     car.halt = car.s = halt;
     const auto& s = network_.segments()[segment];
-    if (s.previousCount) car.path.push_back(network_.previous(s, 0));
+    if (s.way == RoadNetwork::Metro) {
+        // The whole train must have a path under it, including when it first
+        // appears at a platform and immediately has to change cab.
+        float behind = halt;
+        std::uint32_t previous = segment;
+        while (behind < lengths_[model] && network_.segments()[previous].previousCount) {
+            const auto& current = network_.segments()[previous];
+            std::uint32_t chosen = RoadNetwork::kNone;
+            float alignment = 0.5f;
+            for (std::uint32_t i = 0; i < current.previousCount; ++i) {
+                const auto candidate = network_.previous(current, i);
+                const auto& before = network_.segments()[candidate];
+                if (network_.stationTurn(candidate, previous)) continue;
+                const float facing = dot(before.toTangent, current.fromTangent);
+                if (facing > alignment) {
+                    chosen = candidate;
+                    alignment = facing;
+                }
+            }
+            if (chosen == RoadNetwork::kNone) break;
+            car.path.push_back(chosen);
+            behind += network_.segments()[chosen].length;
+            previous = chosen;
+        }
+        std::reverse(car.path.begin(), car.path.end());
+    } else if (s.previousCount) car.path.push_back(network_.previous(s, 0));
     car.at = car.path.size();
     car.path.push_back(segment);
     car.route = {segment};
@@ -112,23 +137,43 @@ std::uint32_t Traffic::launch(std::uint16_t model, std::uint32_t segment, float 
 bool Traffic::proceed(std::uint32_t id, std::uint32_t segment, float halt, std::uint32_t alternative, float alternativeHalt) {
     const auto car = std::find_if(cars_.begin(), cars_.end(), [&](const Car& c) { return c.id == id; });
     if (car == cars_.end() || !car->halted) return false;
-    std::vector<std::uint32_t> route = car->emergency ? way(car->path.back(), segment) : network_.route(car->path.back(), segment);
-    if (alternative != kNone) {
-        const auto length = [&](const std::vector<std::uint32_t>& r) {
-            float sum = 0;
-            for (const std::uint32_t s : r) sum += network_.segments()[s].length;
-            return r.size() < 2 ? 1e30f : sum;
-        };
-        std::vector<std::uint32_t> other = network_.route(car->path.back(), alternative);
-        if (length(other) < length(route)) {
-            route = std::move(other);
-            halt = alternativeHalt;
+    const auto findRoute = [&](bool allowStationTurns, bool allowBufferTurns, float& selectedHalt) {
+        selectedHalt = halt;
+        std::vector<std::uint32_t> route = car->emergency ? way(car->path.back(), segment)
+            : network_.route(car->path.back(), segment, 0, nullptr, allowStationTurns, allowBufferTurns);
+        if (alternative != kNone) {
+            const auto length = [&](const std::vector<std::uint32_t>& r) {
+                float sum = 0;
+                for (const std::uint32_t s : r) sum += network_.segments()[s].length;
+                return r.size() < 2 ? 1e30f : sum;
+            };
+            auto other = network_.route(car->path.back(), alternative, 0, nullptr, allowStationTurns, allowBufferTurns);
+            if (length(other) < length(route)) {
+                route = std::move(other);
+                selectedHalt = alternativeHalt;
+            }
         }
-    }
+        return route;
+    };
+    float selectedHalt;
+    const bool metro = network_.segments()[car->path.back()].way == RoadNetwork::Metro;
+    auto route = findRoute(true, !metro, selectedHalt);
+    if (route.size() < 2 && metro) route = findRoute(true, true, selectedHalt);
     if (route.size() < 2) return false;
+    if (network_.stationTurn(route[0], route[1])) {
+        if (reverseTrain(*car, route.back(), selectedHalt)) {
+            index();
+            return true;
+        }
+        // A long train may still extend outside the reversible platform.
+        // Look for the physical route instead of jumping to the other cab.
+        route = findRoute(false, false, selectedHalt);
+        if (route.size() < 2) route = findRoute(false, true, selectedHalt);
+        if (route.size() < 2) return false;
+    }
     car->route = std::move(route);
     car->planned = 1;
-    car->halt = halt;
+    car->halt = selectedHalt;
     car->halted = false;
     plan(*car);
     return true;
@@ -157,10 +202,54 @@ const Traffic::Car* Traffic::find(std::uint32_t id) const {
     return car == cars_.end() ? nullptr : &*car;
 }
 
+bool Traffic::reverseTrain(Car& car, std::uint32_t destination, float halt) {
+    // Read the occupied track from the old front to the old rear. The new
+    // front is exactly at the old rear; every carriage remains in place.
+    std::vector<std::uint32_t> path;
+    float rear = car.s - lengths_[car.model];
+    std::size_t i = car.at;
+    for (;;) {
+        const auto opposite = network_.opposite(car.path[i]);
+        if (opposite == RoadNetwork::kNone) return false;
+        if (!path.empty()) {
+            const auto& before = network_.segments()[path.back()];
+            bool joined = false;
+            for (std::uint32_t n = 0; n < before.nextCount; ++n)
+                joined |= network_.next(before, n) == opposite;
+            if (!joined) return false;
+        }
+        path.push_back(opposite);
+        if (rear >= 0) break;
+        if (i == 0) return false;
+        rear += network_.segments()[car.path[--i]].length;
+    }
+    const auto front = path.back();
+    const float position = std::clamp(network_.segments()[front].length - rear, 0.0f, network_.segments()[front].length);
+    // Use the geometrical crossover paths after the cab change.
+    auto route = network_.route(front, destination, 0, nullptr, false, false);
+    if (route.empty()) route = network_.route(front, destination, 0, nullptr, true, false);
+    if (route.empty()) route = network_.route(front, destination);
+    if (route.empty() || (route.size() == 1 && position >= halt) ||
+        (route.size() > 1 && network_.stationTurn(route[0], route[1]))) return false;
+    release(car, true);
+    car.path = std::move(path);
+    car.at = car.path.size() - 1;
+    car.route = std::move(route);
+    car.planned = 1;
+    car.s = position;
+    car.speed = 0;
+    car.halt = halt;
+    car.halted = false;
+    car.reversed = !car.reversed;
+    plan(car);
+    return true;
+}
+
 void Traffic::plan(Car& car) {
     float ahead = 0;
     for (std::size_t i = car.at; i < car.path.size(); ++i) ahead += network_.segments()[car.path[i]].length;
     while (ahead < kLookAhead + 30 && car.planned < car.route.size()) {
+        if (!car.path.empty() && network_.stationTurn(car.path.back(), car.route[car.planned])) break;
         car.path.push_back(car.route[car.planned++]);
         ahead += network_.segments()[car.path.back()].length;
     }
@@ -234,6 +323,18 @@ float Traffic::gapAhead(const Car& car, float& leaderSpeed) const {
             }
         };
         consider(car.path[i], true);
+        if (const auto opposite = network_.opposite(car.path[i]); opposite != RoadNetwork::kNone) {
+            // The two directed paths of a platform describe the same rails.
+            // A train coming against us occupies them just as a leader does.
+            for (const std::uint32_t k : onSegment_[opposite]) {
+                const Car& other = cars_[k];
+                if (other.id == car.id) continue;
+                const float ahead = start + segment.length - other.s;
+                if (ahead + lengths_[other.model] < 0 || ahead >= best) continue;
+                best = std::max(0.0f, ahead);
+                leaderSpeed = -other.speed;
+            }
+        }
         if (i > car.at) {
             const auto& before = network_.segments()[car.path[i - 1]];
             for (std::uint32_t n = 0; before.nextCount > 1 && n < before.nextCount; ++n)
@@ -363,6 +464,25 @@ void Traffic::step(float seconds) {
         float limit = gap - 0.3f; // furthest allowed move this step
         if (gap < kFar) acceleration = std::min(acceleration, follow(gap, leaderSpeed));
 
+        if (car.planned < car.route.size() && network_.stationTurn(car.path.back(), car.route[car.planned])) {
+            const float left = std::max(0.0f, distanceTo(car, car.path.size() - 1) + network_.segments()[car.path.back()].length);
+            if (left < 0.25f) {
+                car.speed = 0;
+                if (!reverseTrain(car, car.route.back(), car.halt)) {
+                    auto route = network_.route(car.path.back(), car.route.back(), 0, nullptr, false, false);
+                    if (route.empty()) route = network_.route(car.path.back(), car.route.back(), 0, nullptr, false);
+                    if (!route.empty()) {
+                        car.route = std::move(route);
+                        car.planned = 1;
+                        plan(car);
+                    }
+                }
+                continue;
+            }
+            acceleration = std::min(acceleration, follow(left + kStandingGap, 0));
+            limit = std::min(limit, left);
+        }
+
         if (car.service && car.planned == car.route.size()) {
             const float left = std::max(0.0f, distanceTo(car, car.path.size() - 1) + car.halt);
             acceleration = std::min(acceleration, follow(left + kStandingGap, 0));
@@ -446,7 +566,7 @@ void Traffic::step(float seconds) {
     for (std::size_t i = 0; i < cars_.size();) {
         Car& car = cars_[i];
         const bool there = car.at + 1 == car.path.size() && car.planned == car.route.size() && car.s >= network_.segments()[car.path[car.at]].length - 1;
-        if (car.service || (!there && car.waiting < giveUp_ && car.age < longest_)) {
+        if (car.service || (!there && car.waiting < giveUp_ && car.age < longestTrip_)) {
             ++i;
             continue;
         }
@@ -468,23 +588,30 @@ Vec3 Traffic::pointBehind(const Car& car, float back) const {
 
 void Traffic::appendAgents(const Car& car, std::vector<Agent>& out) const {
     float bumper = 0;
-    for (const Unit& u : models_[car.model].units) {
+    const auto& units = models_[car.model].units;
+    for (std::size_t i = 0; i < units.size(); ++i) {
+        const Unit& u = units[car.reversed ? units.size() - 1 - i : i];
+        const float leading = car.reversed ? u.rear : u.front;
+        const float trailing = car.reversed ? u.front : u.rear;
         // The axles sit about half way between the origin and the bumpers.
-        const Vec3 front = pointBehind(car, bumper + u.front * 0.5f), rear = pointBehind(car, bumper + u.front + u.rear * 0.5f);
+        const Vec3 front = pointBehind(car, bumper + leading * 0.5f), rear = pointBehind(car, bumper + leading + trailing * 0.5f);
         const Vec3 d = normalize(front - rear);
         Agent a;
         a.kind = u.kind;
-        a.position = rear + (front - rear) * (u.rear / std::max(0.1f, u.front + u.rear));
-        a.yaw = std::atan2(-d.x, -d.z);
-        a.pitch = std::asin(std::clamp(d.y, -1.0f, 1.0f));
+        a.position = rear + (front - rear) * (trailing / std::max(0.1f, leading + trailing));
+        const Vec3 facing = car.reversed ? d * -1.0f : d;
+        a.yaw = std::atan2(-facing.x, -facing.z);
+        a.pitch = std::asin(std::clamp(facing.y, -1.0f, 1.0f));
         a.tint = car.tint;
-        a.lights = static_cast<std::uint8_t>(4 | (&u == &models_[car.model].units.front() ? 1 : 0) | (&u == &models_[car.model].units.back() ? 2 : 0));
+        // The active driving cab changes, while the physical wagon orientation does not.
+        a.lights = static_cast<std::uint8_t>(4 | (i == 0 ? (car.reversed ? 2 : 1) : 0) |
+                                            (i + 1 == units.size() ? (car.reversed ? 1 : 2) : 0));
         if (car.emergencyService) a.lights |= 16;
         if (car.emergency) a.lights |= 8;
         a.front = u.front;
         a.rear = u.rear;
         out.push_back(a);
-        bumper += u.front + u.rear;
+        bumper += leading + trailing;
     }
 }
 

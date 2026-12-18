@@ -5,6 +5,8 @@
 #include "core/Text.h"
 #include "formats/Material.h"
 #include "formats/ObjectMesh.h"
+#include "formats/Skeleton.h"
+#include "game/WalkCycle.h"
 
 #include <cstddef>
 #include <iterator>
@@ -270,6 +272,11 @@ uniform bool uStreetFixture;
 uniform vec3 uLampAnchor;
 uniform float uLampRadius;
 uniform float uEmissionScale;
+uniform bool uStation;
+uniform vec2 uStationAxis;
+uniform vec2 uStationLamp; // offset from the track and height above the platform
+uniform bool uMonument;
+uniform bool uAmusement;
 uniform bool uEiffel;        // the Eiffel Tower, lit at night as the real one
 uniform int uLandmarkLight;  // 1 floodlights, 2 golden lighting
 uniform bool uLandmarkBeacon;
@@ -375,12 +382,12 @@ void main() {
         lit += emission * uEmissionScale * (uRoadVehicle ? step(0.5, vLights) : 1.0);
         lit += beacon * beaconFlash * 2.8;
         if (uWindows && (uMaps & 4) == 0 && uDarkness > 0.0 && glass > 0.0) {
-            // One choice per connected glass pane, not a grid of UV squares.
-            ivec2 size = textureSize(uWindowMask, 0);
-            float pane = texelFetch(uWindowMask, ivec2(fract(uv) * vec2(size)), 0).g;
-            float choice = hash12(floor(vOrigin.xz * 0.37) + vec2(pane * 251.0, pane * 73.0));
+            // Group nearby panes into rooms using the facade's coordinates.
+            vec3 wall = abs(vLocalNormal.x) > abs(vLocalNormal.z) ? vLocal.zyx : vLocal.xyz;
+            vec2 room = floor(vec2(wall.x / 2.8, wall.y / 3.2));
+            float choice = hash12(floor(vOrigin.xz * 0.37) + room * vec2(17.13, 31.7) + vec2(wall.z > 0.0 ? 11.0 : 0.0));
             float lit_ = step(choice, uWindowShare);
-            vec3 lamp = mix(vec3(1.0, 0.65, 0.29), vec3(0.94, 0.91, 0.77), hash12(vec2(pane, 2.7)));
+            vec3 lamp = mix(vec3(1.0, 0.65, 0.29), vec3(0.94, 0.91, 0.77), hash12(room + 2.7));
             // Retain the texture's frame and shading instead of painting solid squares.
             float detail = 0.72 + 0.85 * dot(texel.rgb, vec3(0.299, 0.587, 0.114));
             lit += lamp * glass * lit_ * uDarkness * detail;
@@ -413,22 +420,41 @@ void main() {
             // windscreen stays dark to preserve visibility of the road.
             lit += vec3(0.88, 0.77, 0.56) * glass * uDarkness * (0.22 + 0.80 * dot(texel.rgb, vec3(0.299, 0.587, 0.114)));
         }
+        if (uStation && uDarkness > 0.0) {
+            float material = dot(texel.rgb, vec3(0.299, 0.587, 0.114));
+            // Pools of light repeat along the platforms, with the lamps
+            // overhead and on either side of the track. Keep roofs subdued.
+            float along = dot(vLocal.xz, uStationAxis);
+            float across = dot(vLocal.xz, vec2(-uStationAxis.y, uStationAxis.x));
+            float lateral = abs(abs(across) - uStationLamp.x);
+            float span = abs(fract(along / 12.0 + 0.5) - 0.5) * 12.0;
+            float vertical = vLocal.y - uStationLamp.y;
+            float pool = 1.0 - smoothstep(2.0, 9.5, length(vec3(span, lateral, vertical)));
+            float belowLamp = 1.0 - smoothstep(-0.15, 1.0, vertical);
+            float lighting = 0.20 + (0.25 + 2.0 * pool) * belowLamp;
+            lit += vec3(1.0, 0.88, 0.66) * material * lighting * uDarkness;
+        }
+        if (uMonument && uDarkness > 0.0 && vLocal.y > 0.4) {
+            float material = dot(texel.rgb, vec3(0.299, 0.587, 0.114));
+            float facade = 1.0 - 0.75 * abs(vLocalNormal.y);
+            float uplight = 0.35 + 0.65 * exp(-max(vLocal.y, 0.0) * 0.045);
+            lit += vec3(1.0, 0.82, 0.58) * material * facade * uplight * uDarkness * 1.25;
+        }
         if (uEiffel && uDarkness > 0.0 && vLocal.y > 2.5) { // the ground of its square stays dark
             float h = clamp(vLocal.y / max(uLandmarkTop, 1.0), 0.0, 1.0);
-            float iron = 0.15 + 1.5 * dot(texel.rgb, vec3(0.299, 0.587, 0.114));
-            if (uLandmarkLight == 2) {
-                // Sodium lamps inside the lattice: the tower glows gold.
-                lit += vec3(1.0, 0.58, 0.18) * iron * uDarkness;
-            } else if (uLandmarkLight == 1) {
-                // Floodlights from the ground, weaker towards the top.
-                lit += vec3(0.95, 0.86, 0.70) * iron * 0.75 * (1.0 - 0.65 * h) * uDarkness;
-            }
+            float luminance = dot(texel.rgb, vec3(0.299, 0.587, 0.114));
+            vec3 cell = floor(vLocal / vec3(5.0, 7.0, 5.0));
+            vec3 offset = fract(vLocal / vec3(5.0, 7.0, 5.0)) - 0.5;
+            float fixture = 1.0 - smoothstep(0.06, 0.19, length(offset));
+            float pool = (1.0 - smoothstep(0.12, 0.80, length(offset))) * (0.35 + 0.65 * abs(vLocalNormal.y));
+            float platforms = exp(-abs(h - 0.28) * 75.0) + exp(-abs(h - 0.56) * 85.0);
+            float strength = uLandmarkLight == 2 ? 1.0 : 0.55;
+            lit += vec3(1.0, 0.66, 0.24) * (0.18 + luminance) * (pool * 1.4 + platforms * 0.65) * strength * uDarkness;
+            lit += vec3(1.0, 0.78, 0.42) * fixture * 2.5 * uDarkness;
             if (uSparkle > 0.0) {
-                // Twenty thousand flashing bulbs: each small cell of the lattice blinks at random.
-                vec3 cell = floor(vLocal * 1.7);
                 float seed = hash12(cell.xz + vec2(cell.y * 17.31, cell.y * 3.7));
                 float flash = hash12(vec2(seed * 91.7, floor(uTime * 8.0 + seed * 8.0)));
-                lit += vec3(1.0, 0.98, 0.92) * step(0.90, flash) * 7.0 * uSparkle * uDarkness;
+                lit += vec3(1.0, 0.98, 0.92) * fixture * step(0.84, flash) * 5.0 * uSparkle * uDarkness;
             }
             if (uLandmarkBeacon && h > 0.955) {
                 // The beacon's four beams turn once a minute: bright when one faces the eye.
@@ -437,6 +463,13 @@ void main() {
                 float facing = pow(max(0.0, cos(angle * 4.0)), 24.0);
                 lit += vec3(1.0, 0.96, 0.85) * (0.6 + 9.0 * facing) * uDarkness;
             }
+        }
+        if (uAmusement && uDarkness > 0.0) {
+            vec3 bulbCell = floor(vLocal * 2.0);
+            vec3 bulbOffset = fract(vLocal * 2.0) - 0.5;
+            float bulb = (1.0 - smoothstep(0.10, 0.26, length(bulbOffset))) * step(0.72, hash12(bulbCell.xz + bulbCell.y * 19.0));
+            vec3 hue = mix(vec3(1.0, 0.68, 0.24), vec3(0.5, 0.75, 1.0), step(0.65, hash12(bulbCell.xz + 5.0)));
+            lit += hue * bulb * 2.0 * uDarkness;
         }
         if (uStreetFixture) {
             // Light up the lantern itself at the bulb, not the whole pole.
@@ -689,6 +722,10 @@ void main() {
     float sunUp = smoothstep(-0.12, 0.05, uToSun.y);
     float clear = 1.0 - smoothstep(0.3, 0.95, uClouds);
     float toSun = max(dot(dir, uToSun), 0.0);
+    float twilight = (1.0 - smoothstep(0.04, 0.32, abs(uToSun.y))) * (1.0 - smoothstep(0.75, 1.0, uDarkness));
+    float horizon = exp(-max(h, 0.0) * 5.0);
+    float sunward = pow(toSun, 3.0);
+    sky += vec3(0.65, 0.25, 0.12) * twilight * horizon * (0.25 + 0.75 * sunward) * clear;
     sky += uSunColor * (pow(toSun, 1200.0) * 4.0 + pow(toSun, 14.0) * 0.12) * sunUp * clear;
     if (h > 0.0) {
         // Stars, where the night is clear.
@@ -1189,12 +1226,12 @@ std::vector<CityRenderer::Part> CityRenderer::loadParts(const GpuMesh& mesh, con
         // A missing file gives white, which means nothing in these maps.
         for (GLuint* map : {&part.normal, &part.specular, &part.illumination})
             if (*map == textures_.white().id) *map = 0;
-        if (kindOf(def) == Batch::Kind::Building && part.specular) {
+        if (def && (kindOf(def) == Batch::Kind::Building || def->stop) && part.specular) {
             // The specular maps of monuments, machinery and outdoor leisure
             // objects also contain bright metal. Infer windows only on indoor
             // building categories, or where a native light map confirms them.
             const std::string& category = def->category;
-            if (part.illumination || category == "residential" || category == "blockhouses" ||
+            if (part.illumination || def->stop || category == "residential" || category == "blockhouses" ||
                 category == "commercial" || category == "workplace" || category == "government")
                 part.windowSpecular = folder + "/" + m.specular;
         }
@@ -1250,7 +1287,16 @@ std::vector<CityRenderer::Part> CityRenderer::loadParts(const GpuMesh& mesh, con
 void CityRenderer::configureStreetLamp(Batch& b, const ObjectDef* def) {
     if (!def || !b.mesh) return;
     const std::string& path = def->meshPath;
-    b.eiffel = path.find("eiffel_tower") != std::string::npos;
+    const std::string identity = toLower(def->name + " " + path);
+    b.eiffel = identity.find("eiffel") != std::string::npos;
+    b.amusement = identity.find("amusement-park") != std::string::npos || identity.find("merry-go-round") != std::string::npos || identity.find("ferris-wheel") != std::string::npos;
+    b.station = (identity.find("station") != std::string::npos || identity.find("platform") != std::string::npos ||
+        identity.find("metrou_stairs") != std::string::npos) &&
+        (identity.find("metro") != std::string::npos || def->stop || def->tunnel);
+    b.monument = !b.eiffel && (identity.find("notre") != std::string::npos ||
+        identity.find("louvre") != std::string::npos || identity.find("arc_of_triumph") != std::string::npos ||
+        identity.find("arc_de_triomphe") != std::string::npos ||
+        def->category == "monument" || def->category == "landmark");
     if (path.find("street-light") == std::string::npos && path.find("streetlight") == std::string::npos &&
         path.find("streetlamp") == std::string::npos && path.find("platformlamp") == std::string::npos &&
         path.find("railyardlamp") == std::string::npos && path.find("lightingtower") == std::string::npos &&
@@ -1391,6 +1437,39 @@ void CityRenderer::setCity(const City& city) {
             b.reach = std::hypot(static_cast<float>(p.def->width), static_cast<float>(p.def->length)) * cellSize_ / 2;
             b.kind = kindOf(p.def);
             configureStreetLamp(b, p.def);
+            if (b.amusement && b.mesh) {
+                const std::string path = p.def->meshPath;
+                const std::string folder = parentPath(path) + "/";
+                const bool wheel = toLower(path).find("ferris-wheel") != std::string::npos;
+                const bool carousel = toLower(path).find("merry-go-round") != std::string::npos;
+                const std::string skeletonPath = folder + (wheel ? "ferris-wheel_scene.skeleton" : "merry-go-round_scene.skeleton");
+                const std::string animationPath = folder + (wheel ? "ferris-wheel_anim.animation" : "merry-go-round.animation");
+                if ((wheel || carousel) && vfs_.exists(skeletonPath) && vfs_.exists(animationPath)) {
+                    try {
+                        const ObjectMesh object = ObjectMesh::parse(vfs_.read(path));
+                        const Skeleton skeleton = Skeleton::parse(vfs_.read(skeletonPath));
+                        const Animation animation = Animation::parse(vfs_.read(animationPath));
+                        std::vector<Pose> rest;
+                        for (const auto& bone : skeleton.bones) rest.push_back(bone.rest);
+                        const auto restMatrices = skeleton.worldMatrices(rest);
+                        constexpr int frames = 30;
+                        b.animationSeconds = std::max(0.1f, animation.duration / (carousel ? 0.25f : 1.0f));
+                        for (int frame = 0; frame < frames; ++frame) {
+                            const std::string key = path + "#ride" + std::to_string(frame);
+                            GpuMesh& mesh = meshes_[key];
+                            if (!mesh.vao) {
+                                const float time = animation.duration * static_cast<float>(frame) / frames;
+                                const auto vertices = skinVertices(object.mesh, restMatrices, skeleton.worldMatrices(animation.sample(skeleton, time)));
+                                upload(mesh, object, object.mesh, vertices);
+                            }
+                            b.animation.push_back(&mesh);
+                        }
+                    } catch (const std::exception& e) {
+                        b.animation.clear();
+                        log::warning("ride animation " + path + ": " + e.what());
+                    }
+                }
+            }
             batches_.push_back(std::move(b));
         }
         Batch& b = batches_[it->second];
@@ -1419,10 +1498,27 @@ void CityRenderer::setCity(const City& city) {
         const Batch& original = batches_[kept[before]];
         b.streetLamp = original.streetLamp;
         b.eiffel = original.eiffel;
+        b.amusement = original.amusement;
+        b.station = original.station;
+        b.monument = original.monument;
         b.lampAnchor = original.lampAnchor;
         b.lampRadius = original.lampRadius;
         batches_[kept[before]].lightBatch = batches_.size();
         batches_.push_back(std::move(b));
+    }
+    // City placements keep their transforms until they are demolished.
+    // Calculate their world-space culling spheres once, including the mesh's offset.
+    for (Batch& b : batches_) {
+        if (!b.mesh || b.light) continue;
+        b.staticBounds.reserve(b.instances.size());
+        const Vec3 local = b.mesh->center;
+        for (const Instance& instance : b.instances) {
+            const float c = std::cos(instance.yaw), sn = std::sin(instance.yaw);
+            const float scale = std::max(1.0f, std::max(instance.scaleX, instance.scaleZ));
+            b.staticBounds.push_back({
+                {instance.x + local.x * c + local.z * sn, instance.y + local.y,
+                 instance.z - local.x * sn + local.z * c}, b.mesh->radius * scale});
+        }
     }
     log::info("renderer: " + std::to_string(meshes_.size()) + " meshes, " + std::to_string(batches_.size()) + " batches");
 }
@@ -1837,18 +1933,29 @@ void CityRenderer::cull(const View& view, RenderStats& stats) {
                 structural && view.minimumStructural >= 0 ? view.minimumStructural * (b.kind == Batch::Kind::Way ? 0.55f : 1.0f) : view.minimumSize;
             std::vector<Instance>* light = b.lightBatch ? &batches_[b.lightBatch].instances : nullptr;
             if (view.underground && !b.agents && !b.tunnel) continue;
-            for (const Instance& i : b.instances) {
+            const float minimumSquared = smallest * smallest;
+            const float lightSquared = view.lightDistance * view.lightDistance;
+            const Vec3 local = b.mesh->center;
+            for (std::size_t index = 0; index < b.instances.size(); ++index) {
+                const Instance& i = b.instances[index];
+                if (i.y < -1e5f) continue;
                 // Underground, of what moves: tunnel pieces and what is clearly below the ground.
                 if (view.underground && b.agents && !b.tunnel && i.y > surface(i.x, i.z) - 2) continue;
-                const float scale = std::max(1.0f, std::max(i.scaleX, i.scaleZ));
-                const float c = std::cos(i.yaw), s = std::sin(i.yaw);
-                const Vec3 local = b.mesh->center;
-                const Vec3 center{i.x + local.x * c + local.z * s, i.y + local.y, i.z - local.x * s + local.z * c};
-                const float radius = b.mesh->radius * scale;
+                Vec3 center;
+                float radius;
+                if (index < b.staticBounds.size()) {
+                    center = b.staticBounds[index].center;
+                    radius = b.staticBounds[index].radius;
+                } else {
+                    const float scale = std::max(1.0f, std::max(i.scaleX, i.scaleZ));
+                    const float c = std::cos(i.yaw), sn = std::sin(i.yaw);
+                    center = {i.x + local.x * c + local.z * sn, i.y + local.y, i.z - local.x * sn + local.z * c};
+                    radius = b.mesh->radius * scale;
+                }
                 const Vec3 d = view.eye ? center - *view.eye : Vec3{1, 0, 0};
                 const float squared = dot(d, d);
-                if (radius * radius < smallest * smallest * squared || !view.frustum.sphereVisible(center, radius)) continue;
-                const bool far = (light || b.hiddenFar) && squared >= view.lightDistance * view.lightDistance;
+                if (radius * radius < minimumSquared * squared || !view.frustum.sphereVisible(center, radius)) continue;
+                const bool far = (light || b.hiddenFar) && squared >= lightSquared;
                 if (!far) visible_.push_back(i);
                 else if (light) light->push_back(i);
             }
@@ -1982,7 +2089,16 @@ void CityRenderer::drawObjects(bool translucent, const RenderOptions& options, R
     objectShader_.set("uSpecular", 3);
     objectShader_.set("uIllumination", 4);
     objectShader_.set("uWindowMask", 5);
-    for (int unit = 2; unit <= 5; ++unit) bindTexture(unit, textures_.white().id);
+    // Materials frequently share textures. Track bindings for this pass only,
+    // since the terrain, UI and texture loader use the same context.
+    std::array<GLuint, 6> bound;
+    bound.fill(std::numeric_limits<GLuint>::max());
+    const auto bind = [&](int unit, GLuint texture) {
+        if (bound[unit] == texture) return;
+        bindTexture(unit, texture);
+        bound[unit] = texture;
+    };
+    for (int unit = 2; unit <= 5; ++unit) bind(unit, textures_.white().id);
     for (Batch& b : batches_) {
         const auto inPass = [&](const Part& p) {
             if (p.pass == Pass::Additive && options.light.darkness <= 0) return false; // lamps are off
@@ -1993,12 +2109,22 @@ void CityRenderer::drawObjects(bool translucent, const RenderOptions& options, R
         const Atmosphere& a = options.atmosphere;
         using Kind = Batch::Kind;
         objectShader_.set("uSway", b.kind == Kind::Tree ? a.wind : 0.0f);
-        const bool windows = a.windows && b.kind == Kind::Building;
+        const bool windows = a.windows && (b.kind == Kind::Building || b.station);
         const bool road = a.headlights && b.roadVehicle;
         const bool nativeLamps = std::any_of(b.parts.begin(), b.parts.end(), [](const Part& p) { return p.illumination != 0; });
         const bool fixture = a.windows && b.streetLamp && !nativeLamps &&
                              std::none_of(b.parts.begin(), b.parts.end(), [](const Part& p) { return p.pass == Pass::Additive; });
         objectShader_.set("uStreetFixture", fixture ? 1 : 0);
+        objectShader_.set("uStation", a.windows && b.station ? 1 : 0);
+        if (a.windows && b.station) {
+            const Vec3 extent = b.mesh->boundsMax - b.mesh->boundsMin;
+            const bool alongX = extent.x >= extent.z;
+            objectShader_.set("uStationAxis", alongX ? Vec2{1, 0} : Vec2{0, 1});
+            objectShader_.set("uStationLamp", Vec2{std::min(4.0f, (alongX ? extent.z : extent.x) * 0.25f),
+                                                      b.mesh->boundsMin.y + std::min(3.8f, std::max(2.5f, extent.y * 0.8f))});
+        }
+        objectShader_.set("uMonument", a.windows && b.monument ? 1 : 0);
+        objectShader_.set("uAmusement", a.windows && b.amusement ? 1 : 0);
         objectShader_.set("uEiffel", b.eiffel && a.landmarkLight > 0 ? 1 : 0);
         if (b.eiffel) {
             objectShader_.set("uLandmarkLight", a.landmarkLight);
@@ -2031,7 +2157,10 @@ void CityRenderer::drawObjects(bool translucent, const RenderOptions& options, R
             }
             objectShader_.set("uSnowy", b.kind == Kind::Person || b.kind == Kind::Vehicle ? 0.0f : part.snowRetention);
             if (windows && !part.windowSpecular.empty()) {
-                if (!part.windows) part.windows = textures_.buildingWindows(part.windowSpecular);
+                if (!part.windows) {
+                    part.windows = textures_.buildingWindows(part.windowSpecular);
+                    bound.fill(std::numeric_limits<GLuint>::max());
+                }
                 part.windowSpecular.clear(); // a failed analysis must not be retried every frame
             }
             if (translucent) {
@@ -2043,17 +2172,17 @@ void CityRenderer::drawObjects(bool translucent, const RenderOptions& options, R
                     glDisable(GL_POLYGON_OFFSET_FILL);
                 }
             }
-            bindTexture(0, part.diffuse);
-            bindTexture(1, part.occlusion);
+            bind(0, part.diffuse);
+            bind(1, part.occlusion);
             int maps = 0;
-            if (options.surfaceDetail && part.normal) maps |= 1, bindTexture(2, part.normal);
-            if (options.surfaceDetail && part.specular) maps |= 2, bindTexture(3, part.specular);
-            if (part.illumination) maps |= 4, bindTexture(4, part.illumination);
+            if (options.surfaceDetail && part.normal) maps |= 1, bind(2, part.normal);
+            if (options.surfaceDetail && part.specular) maps |= 2, bind(3, part.specular);
+            if (part.illumination) maps |= 4, bind(4, part.illumination);
             const bool glass = windows && part.windows != 0;
-            if (glass) bindTexture(5, part.windows);
+            if (glass) bind(5, part.windows);
             const bool vehicleFallback = road && !nativeLamps && part.specular && options.light.darkness > 0;
             const bool cabinFallback = a.headlights && b.publicVehicle && !nativeLamps && part.specular && options.light.darkness > 0;
-            if (vehicleFallback || cabinFallback) bindTexture(3, part.specular);
+            if (vehicleFallback || cabinFallback) bind(3, part.specular);
             objectShader_.set("uWindows", glass ? 1 : 0);
             objectShader_.set("uVehicleFallback", vehicleFallback ? 1 : 0);
             objectShader_.set("uCabinFallback", cabinFallback ? 1 : 0);
@@ -2322,6 +2451,12 @@ RenderStats CityRenderer::draw(const Camera& camera, int width, int height, floa
     glDisable(GL_SCISSOR_TEST);
     glDisable(GL_CULL_FACE);
     glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
+    for (Batch& batch : batches_) {
+        if (batch.animation.empty()) continue;
+        const float phase = std::fmod(std::max(seconds, 0.0f), batch.animationSeconds) / batch.animationSeconds;
+        const auto frame = std::min(static_cast<std::size_t>(phase * batch.animation.size()), batch.animation.size() - 1);
+        batch.mesh = batch.animation[frame];
+    }
     // Underground the sun does not reach: no shadows (assumed).
     const GLuint shadowMap = options.underground ? 0 : updateShadows(camera, options, stats);
     if (options.underground && !chunks_.empty()) updateDug();

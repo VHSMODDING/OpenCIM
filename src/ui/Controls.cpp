@@ -193,6 +193,46 @@ Value TextureRef::get(script::Interpreter& in, const std::string& name) {
     return Object::get(in, name);
 }
 
+bool TextureRef::call(script::Interpreter& in, const std::string& name, const std::vector<Value>& args, Value& result) {
+    if (name != "saveToFile") return Object::call(in, name, args, result);
+    result = Value(false);
+    if (pixels.empty() || width <= 0 || height <= 0 || pixels.size() < std::size_t(width) * height || !writer || args.empty()) return true;
+    std::string out;
+    const auto u32 = [&](std::uint32_t v) {
+        for (int i = 0; i < 4; ++i) out.push_back(static_cast<char>(v >> (8 * i) & 0xFF));
+    };
+    out += "DDS ";
+    u32(124);
+    u32(0x100F); // caps, height, width, pitch, pixel format
+    u32(static_cast<std::uint32_t>(height));
+    u32(static_cast<std::uint32_t>(width));
+    u32(static_cast<std::uint32_t>(width) * 4);
+    u32(0);
+    u32(0);
+    for (int i = 0; i < 11; ++i) u32(0);
+    u32(32);
+    u32(0x41); // RGB with alpha
+    u32(0);
+    u32(32);
+    u32(0x00FF0000);
+    u32(0x0000FF00);
+    u32(0x000000FF);
+    u32(0xFF000000);
+    u32(0x1000);
+    for (int i = 0; i < 4; ++i) u32(0);
+    for (std::size_t i = 0; i < std::size_t(width) * height; ++i) { // RGBA in memory, BGRA in the file
+        const std::uint32_t p = pixels[i];
+        out.push_back(static_cast<char>(p >> 16 & 0xFF));
+        out.push_back(static_cast<char>(p >> 8 & 0xFF));
+        out.push_back(static_cast<char>(p & 0xFF));
+        out.push_back(static_cast<char>(p >> 24 & 0xFF));
+    }
+    std::string path = args[0].toString();
+    while (!path.empty() && path.front() == '/') path.erase(0, 1);
+    result = Value(writer(path, out));
+    return true;
+}
+
 // Control
 
 void Control::changed() {

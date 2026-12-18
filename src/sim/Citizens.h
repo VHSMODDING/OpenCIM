@@ -197,6 +197,8 @@ private:
     bool onTime(std::uint32_t id, Citizen& c);
     /// Realistic time: how long a citizen stays where the trip led, seconds.
     float stay(std::uint32_t id, const Citizen& c);
+    /// Realistic time: hours of the day a trip from where the citizen is to a building takes, about.
+    float tripHours(const Citizen& c, std::uint32_t target) const;
     /// Realistic time: the plan of the day.
     void planDay(std::uint32_t id, Citizen& c);
     float hoursFrom(float hours) const { return hours * dayLength_ / 24; }

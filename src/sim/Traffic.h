@@ -47,6 +47,7 @@ public:
         Vec3 tint{1, 1, 1};
         bool service = false;            ///< stays at the end of its route until proceed()
         bool halted = false;
+        bool reversed = false;          ///< a metro has switched to its other driving cab
         bool emergencyService = false;   ///< an ambulance, police car or fire engine on a call
         bool emergency = false;          ///< responding with priority and warning lights
         float passingCooldown = 0;
@@ -86,7 +87,7 @@ public:
     /// (never by default): realistic time, where a second is a minute.
     void setLimits(float giveUp, float longest) {
         giveUp_ = giveUp;
-        longest_ = longest;
+        longestTrip_ = longest;
     }
     void setEmergency(std::uint32_t id, bool on);
     /// The vehicle stops where it is, and those behind wait.
@@ -110,6 +111,7 @@ private:
     struct Claim { std::uint32_t car = 0; float since = 0, seen = -10; };
 
     void plan(Car& car);
+    bool reverseTrain(Car& car, std::uint32_t destination, float halt);
     void tryPass(Car& car, float gap);
     void index();
     float distanceTo(const Car& car, std::size_t pathIndex) const;
@@ -131,7 +133,7 @@ private:
     std::vector<Claim> claims_;          ///< per lane, oldest waiting car
     std::vector<std::uint32_t> arrivals_, halts_;
     float giveUp_ = 150;    ///< seconds without moving: the driver leaves the car
-    float longest_ = 1e30f; ///< seconds on the road
+    float longestTrip_ = 1e30f; ///< seconds on the road
     Random random_;
     float time_ = 0;
     std::uint32_t nextId_ = 0;

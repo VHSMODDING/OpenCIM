@@ -147,6 +147,8 @@ class ObjectCatalog {
 public:
     /// Loads the objects available on a map, as its location script lists them.
     static ObjectCatalog forMap(const Vfs& vfs, std::string_view mapPath);
+    /// The objects of a location (a folder of metro/locations), as a new map of the editor has them.
+    static ObjectCatalog forLocation(const Vfs& vfs, const std::string& location);
 
     const ObjectDef* find(const std::string& name) const;
     /// The same, to change: what the options of the game alter (capacities).

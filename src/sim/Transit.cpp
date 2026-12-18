@@ -13,8 +13,6 @@ constexpr float kCruise = 10;         // m/s between two stops, for estimates on
 constexpr float kPerStop = 8;         // seconds lost at a stop, idem
 constexpr float kGone = 20;           // seconds an angry face stays at the stop (assumed)
 
-float flat(Vec3 a, Vec3 b) { return std::sqrt((a.x - b.x) * (a.x - b.x) + (a.z - b.z) * (a.z - b.z)); }
-
 bool serves(const Transit::Line& line, std::uint32_t stop) { return std::find(line.stops.begin(), line.stops.end(), stop) != line.stops.end(); }
 
 } // namespace
@@ -46,12 +44,18 @@ Transit::Stats Transit::stats() const {
 
 std::uint32_t Transit::nearestSite(Vec3 point, float reach, int way) const {
     std::uint32_t best = kNone;
-    for (std::uint32_t i = 0; i < stops_.size(); ++i)
-        if (sites()[i].way != way || sites()[i].removed) continue;
-        else if (const float d = flat(sites()[i].position, point); d < reach) {
-            reach = d;
+    if (reach <= 0) return best;
+    float nearestSquared = reach * reach;
+    for (std::uint32_t i = 0; i < stops_.size(); ++i) {
+        const auto& site = sites()[i];
+        if (site.way != way || site.removed) continue;
+        const float dx = site.position.x - point.x, dz = site.position.z - point.z;
+        const float squared = dx * dx + dz * dz;
+        if (squared < nearestSquared) {
+            nearestSquared = squared;
             best = i;
         }
+    }
     return best;
 }
 

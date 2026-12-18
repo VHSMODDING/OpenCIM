@@ -60,12 +60,14 @@ TEST_CASE("graphics settings are read from the game's settings file and written 
     g.shadows = 1;
     g.lightModels = false;
     g.renderScale = 75;
+    g.adaptiveResolution = false;
     g.agentDistance = 250;
     const std::string written = g.writeTo(file);
     CHECK(written.find("$agentDistance = 250;") != std::string::npos);
     CHECK(written.find("$shadows = 1;\n$shadowsOfOthers = 5;") != std::string::npos);
     CHECK(written.find("$language = \"fr\";") != std::string::npos);
     CHECK(written.find("$lightModels = false;\n") != std::string::npos);
+    CHECK(written.find("$adaptiveResolution = false;\n") != std::string::npos);
     CHECK(written.find("$renderScale = 75;\n") != std::string::npos);
     GraphicsSettings again;
     again.read(written);

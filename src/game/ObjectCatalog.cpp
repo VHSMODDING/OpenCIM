@@ -440,7 +440,12 @@ ObjectCatalog ObjectCatalog::forMap(const Vfs& vfs, std::string_view mapPath) {
         if (const auto* s = std::get_if<std::string>(&v); s && vfs.exists(*s + "/location.script")) catalog.location_ = *s;
         else log::warning("map has no usable location, using " + catalog.location_);
     }
+    return forLocation(vfs, catalog.location_);
+}
 
+ObjectCatalog ObjectCatalog::forLocation(const Vfs& vfs, const std::string& location) {
+    ObjectCatalog catalog;
+    catalog.location_ = vfs.exists(location + "/location.script") ? location : kDefaultLocation;
     // $envsets = [ "a.script", "b.script" ];
     const std::string list = scanAssignment(stripComments(vfs.readText(catalog.location_ + "/location.script")), "$envsets");
     std::vector<std::string> scripts;

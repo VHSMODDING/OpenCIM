@@ -30,6 +30,16 @@ int dayIndex(CivilDate d) {
     return before[std::clamp(d.month, 1, 12) - 1] + d.day - 1 + (leap && d.month > 2 ? 1 : 0);
 }
 
+// Remastered night lighting is available throughout the sandbox timeline.
+void illuminateLandmarks(Atmosphere& atmosphere, float hour, float darkness) {
+    if (darkness <= 0.25f) return;
+    atmosphere.landmarkLight = 2;
+    atmosphere.landmarkBeacon = true;
+    const float minutes = (hour - std::floor(hour)) * 60;
+    // Keep a visible twinkle between the stronger hourly light shows.
+    atmosphere.sparkle = minutes < 5 ? 1.0f : 0.28f;
+}
+
 [[noreturn]] void fail(const char* what) { throw std::runtime_error(std::string(what) + ": " + SDL_GetError()); }
 
 /// The interface's sounds through the city's mixer.
@@ -215,11 +225,38 @@ void App::applyGraphics() {
     // sees (engine.script). OpenCiM's map reaches further: it is kept between frames.
     render_.shadowSize = graphics_.shadows * 2048;
     render_.samples = graphics_.antialiasing;
-    render_.scale = static_cast<float>(graphics_.renderScale) / 100;
+    adaptiveScale_ = graphics_.renderScale;
+    slowFrames_ = fastFrames_ = 0;
+    render_.scale = static_cast<float>(adaptiveScale_) / 100;
     render_.lightModels = graphics_.lightModels;
     render_.agentDistance = static_cast<float>(graphics_.agentDistance) / 100;
     if (textures_) textures_->setAnisotropy(graphics_.anisotropy);
     if (!hidden()) SDL_GL_SetSwapInterval(graphics_.vsync ? 1 : 0);
+}
+
+void App::adjustRenderScale(double elapsed, bool cityActive) {
+    if (!graphics_.adaptiveResolution || !cityActive) {
+        adaptiveScale_ = graphics_.renderScale;
+        slowFrames_ = fastFrames_ = 0;
+    } else {
+        // Aim for a stable 60 FPS. Wait for sustained slow frames so a map
+        // load or a brief simulation spike does not resize the framebuffer.
+        if (elapsed > 0.022) {
+            slowFrames_ += elapsed;
+            fastFrames_ = 0;
+        } else {
+            slowFrames_ = std::max(0.0, slowFrames_ - elapsed);
+            fastFrames_ = elapsed < 0.0185 ? fastFrames_ + elapsed : 0;
+        }
+        if (slowFrames_ >= 0.8) {
+            adaptiveScale_ = std::max(50, adaptiveScale_ - 10);
+            slowFrames_ = fastFrames_ = 0;
+        } else if (fastFrames_ >= 5.0) {
+            adaptiveScale_ = std::min(graphics_.renderScale, adaptiveScale_ + 5);
+            fastFrames_ = 0;
+        }
+    }
+    render_.scale = static_cast<float>(adaptiveScale_) / 100;
 }
 
 void App::drawGraphicsSettings() {
@@ -242,6 +279,8 @@ void App::drawGraphicsSettings() {
     ImGui::SliderInt("Resolution", &graphics_.renderScale, 50, 100, "%d %%", ImGuiSliderFlags_AlwaysClamp);
     const bool dragging = ImGui::IsItemActive();
     ImGui::SetItemTooltip("Of the city, the interface stays sharp");
+    ImGui::Checkbox("Adaptive resolution (60 FPS)", &graphics_.adaptiveResolution);
+    if (graphics_.adaptiveResolution) ImGui::TextDisabled("Current city resolution: %d %%", adaptiveScale_);
     ImGui::Checkbox("Simplified models in the distance", &graphics_.lightModels);
     ImGui::SliderInt("Vehicles and people drawn up to", &graphics_.agentDistance, 100, 400, "%d %%", ImGuiSliderFlags_AlwaysClamp);
     ImGui::SetItemTooltip("Beyond 300 m, as the original game does");
@@ -367,12 +406,14 @@ void App::updateLight(double elapsed) {
         } else render_.light = {};
     }
     else if (simulation_ && remastered_.changesSky()) {
-        year_ = simulation_->company().date().year;
         advanceRemastered(*city_, dayIndex(simulation_->company().date()), speed_ > 0, elapsed);
         applyRemasteredLighting(city_->location);
         render_.overview = mode_ == Mode::Enhanced;
-    } else if (dayAndNight_ && mode_ == Mode::Enhanced) render_.light = lightingAt(city_->location, simulation_->hour());
-    else render_.light = classicLighting(city_->location);
+    } else if (dayAndNight_ && mode_ == Mode::Enhanced) {
+        render_.light = lightingAt(city_->location, simulation_->hour());
+        render_.atmosphere.windows = render_.atmosphere.headlights = true;
+        illuminateLandmarks(render_.atmosphere, simulation_->hour(), render_.light.darkness);
+    } else render_.light = classicLighting(city_->location);
 }
 
 void App::handleEvent(const SDL_Event& event) {
@@ -388,7 +429,11 @@ void App::handleEvent(const SDL_Event& event) {
         break;
     case SDL_EVENT_MOUSE_BUTTON_UP:
         // A click, as opposed to the end of a drag.
-        if (event.button.button == SDL_BUTTON_LEFT && dragged_ < 5 && simulation_ && showLines_) lines_.click(*simulation_);
+        if (event.button.button == SDL_BUTTON_LEFT && dragged_ < 5 && simulation_ && city_ && showLines_ && !io.WantCaptureMouse) {
+            int width = 0, height = 0;
+            SDL_GetWindowSize(window_, &width, &height);
+            lines_.click(*simulation_, *city_, camera_, static_cast<float>(width), static_cast<float>(height), {event.button.x, event.button.y});
+        }
         break;
     case SDL_EVENT_MOUSE_MOTION:
         dragged_ += std::abs(event.motion.xrel) + std::abs(event.motion.yrel);
@@ -469,7 +514,13 @@ bool App::drawUiScene(int pixelsW, int pixelsH, float seconds) {
     }
     showChanges(*grid->city(), *grid->simulation());
     renderer_->markItems(grid->marked);
-    renderer_->overlayItems(grid->dataOverlay());
+    auto overlay = grid->dataOverlay();
+    for (const auto& item : grid->catchmentOverlay) {
+        const auto found = std::find_if(overlay.begin(), overlay.end(), [&](const auto& existing) { return existing.first == item.first; });
+        if (found == overlay.end()) overlay.push_back(item);
+        else found->second = item.second;
+    }
+    renderer_->overlayItems(overlay);
     if (!grid->preview.empty()) {
         std::vector<Agent> agents = grid->preview; // first: they win over the same model at the same place
         agents.insert(agents.end(), grid->simulation()->agents().begin(), grid->simulation()->agents().end());
@@ -544,16 +595,12 @@ void App::applyRemasteredLighting(const Location& location) {
         // A free camera or seasonal foliage alone must keep vanilla lighting.
         a.windows = a.headlights = dayNightOn() || remastered_.weather != RemasteredSettings::WeatherOff;
         if (clockHour_) a.windowShare = windowShare(dayHour_, day_);
-        // The Eiffel Tower at night: floodlights, the golden lighting from 1985,
-        // the beacon from 1999 and five minutes of sparkling every hour from 2000.
-        const bool lit = dayHour_ >= 17 || dayHour_ < 1;
-        a.landmarkLight = !lit ? 0 : year_ >= 1985 ? 2 : year_ >= 1937 ? 1 : 0;
-        a.landmarkBeacon = lit && year_ >= 1999;
-        const float minutes = (dayHour_ - std::floor(dayHour_)) * 60;
-        a.sparkle = lit && year_ >= 2000 && minutes < 5 && render_.light.darkness > 0.3f ? 1.0f : 0.0f;
+        illuminateLandmarks(a, dayHour_, render_.light.darkness);
         // Deep blue overhead by day, dark at night, grey under clouds and in the mist.
         const float day = 1 - render_.light.darkness;
-        const Vec3 blue = Vec3{0.26f, 0.43f, 0.78f} * day + Vec3{0.012f, 0.018f, 0.045f} * (1 - day);
+        const float summer = 0.5f + 0.5f * std::cos((static_cast<float>(dayOfYear_) - 172.0f) * 2.0f * kPi / 365.0f);
+        const Vec3 daylight = Vec3{0.19f, 0.34f, 0.62f} * (1 - summer) + Vec3{0.25f, 0.45f, 0.82f} * summer;
+        const Vec3 blue = daylight * day + Vec3{0.012f, 0.018f, 0.045f} * (1 - day);
         const float grey = std::clamp(0.85f * sky.clouds + sky.mist, 0.0f, 1.0f);
         a.zenith = blue * (1 - grey) + render_.light.fogColor * (0.85f * grey);
         // Darkness and camera distance alone never create atmospheric fog.
@@ -579,7 +626,6 @@ void App::updateRemastered(double elapsed) {
         clockHour_ = grid->clockHour();
         day_ = grid->day();
     }
-    if (grid->clockDate() > 0) year_ = dateOfDay(grid->clockDate()).year;
     advanceRemastered(*grid->city(), gameDayOfYear(), grid->timeSpeed() > 0, elapsed);
 }
 
@@ -1152,6 +1198,7 @@ int App::run() {
             int w = 0, h = 0, pw = 0, ph = 0;
             SDL_GetWindowSize(window_, &w, &h);
             SDL_GetWindowSizeInPixels(window_, &pw, &ph);
+            adjustRenderScale(elapsed, uiCityDrawn_);
             const bool scene = drawUiScene(pw, ph, static_cast<float>(now % 1'000'000'000'000ull) * 1e-9f);
             drawSceneShots();
             uiRenderer_->draw(*ui_, w, h, pw, ph, !scene);
@@ -1191,6 +1238,7 @@ int App::run() {
 
         int w = 0, h = 0;
         SDL_GetWindowSizeInPixels(window_, &w, &h);
+        adjustRenderScale(elapsed, city_.has_value());
         if (renderer_) {
             stats_ = renderer_->draw(camera_, w, h, static_cast<float>(now % 1'000'000'000'000ull) * 1e-9f, render_);
         } else {

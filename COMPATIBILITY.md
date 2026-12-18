@@ -22,7 +22,7 @@ Reference: Steam build 302439 for macOS, with installed Collection DLC archives,
 | Buildings, roads, trees | Partial | Colour tints are picked differently from the original |
 | Classic camera limits | Partial | Values from the game's script, not compared side by side |
 | Free camera | Operational | Addition of OpenCiM, off by default: Settings, General. Right mouse button to turn to any angle and tilt. Tested with simulated clicks and a game in the window |
-| Secondary view | Operational | The selected building or vehicle filmed by the game's floating camera, through its mask. Shadows are those of the main view. People on foot cannot be selected yet |
+| Secondary view | Operational | The selected building or vehicle filmed by the game's floating camera, through its mask. Shadows are those of the main view. Walkers and private cars are selected as in the original, with their citizen's details |
 | Small map | Operational | Picture of the map, pins, outline of the view, blinking routes of the lines and the data modes (homes, jobs, popularity...), which also colour the main view |
 | Mouse control | Operational | Tested with simulated events |
 | Keyboard control | Experimental | Not tested |
@@ -32,14 +32,14 @@ Reference: Steam build 302439 for macOS, with installed Collection DLC archives,
 | Graphics settings | Operational | Shadows, antialiasing, anisotropic filtering and vertical synchronisation, from the game's menu or OpenCiM's; HDR lighting and saturation have no effect yet; OpenCiM adds the distance up to which vehicles and pedestrians are drawn (100 % as the original, up to 400 %) |
 | Light of each place | Partial | Hour, colours and fog from the game; overall brightness chosen by eye |
 | Day and night cycle | Partial | Optional in Settings, General. Seasonal solar angles by geographic latitude; original night atlases in New York and Tokyo; inferred window, vehicle and streetlamp lighting elsewhere. All 19 new maps rendered at noon and 23:00 |
-| Realistic time | Partial | OpenCiM's option, sandbox only: one clock for the date and the light, weekday and hour shown, rush hours, weekends, holidays and opening days by country and year. Schedule hours and shares are OpenCiM's; vehicles still move in real time, so evening jams last into the night |
+| Realistic time | Partial | OpenCiM's option, sandbox only: one clock for the date and the light, weekday and hour shown, rush hours, weekends, holidays and opening days by country and year. Schedule hours, shares and trip limits are OpenCiM's; vehicles move in real time, so trips longer than an hour and a half of the day end at once |
 | Eiffel Tower at night | Partial | Golden lighting from 1985 (floodlights from 1937), beacon from 1999, sparkle for five minutes each hour from 2000, with the day and night cycle. Drawn by OpenCiM; the original has no night in Paris |
 | Seasons and weather | Partial | Temperature and precipitation profiles for the Collection cities; 3D precipitation, snow cover and wet surfaces. Lighting and weather remain approximations |
 | Skeletons and animations | Partial | Only the walk of pedestrians is used |
 | Music and background sound | Partial | Choice by era and area as in the game; areas are estimated. Samples checked, not listened to |
 | Sounds of vehicles and buildings | Not implemented | |
 | Road traffic | Partial | Homes, jobs, plans, destinations, cars, speeds and trips for work follow the game's data. Fewer cars than in the saved games, see below |
-| Pedestrians | Partial | Plans, jobs and choice of a place follow the engine; looks follow the years. Citizens walk to places up to 250 m away and cross streets. The walk to and from a parked car is missing; half of the people only stroll |
+| Pedestrians | Partial | Plans, jobs and choice of a place follow the engine; looks follow the years. Citizens walk to places up to 250 m away and cross streets. Walkers and cars can be clicked: the secondary view shows and follows their citizen. The walk to and from a parked car is missing; half of the people only stroll |
 | Traffic lights, accidents, trains, planes | Not implemented | |
 | Scripts | Partial | The interpreter runs the game's interface scripts: all menus and the loading screen work (`--original-ui`). A sandbox game loads and runs at the chosen speed under the game's panels, with working graphs. Bus and tram stops, lines, vehicles, tickets, repairs and the labels over the city follow the game's scripts. Rails, metro tracks, stations and stops are built and things demolished with the toolbar's tools, at the game's prices. The underground view shows tunnels in dug earth. Games are saved and loaded from the game's menus. Roads cannot be built yet: the original builds them only in the map editor |
 | Bus lines | Partial | Stops, lines, vehicles of the year and passengers, with the original models and names. Built by simulated clicks. Cars wait behind a stopped bus |

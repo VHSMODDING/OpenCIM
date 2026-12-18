@@ -591,6 +591,7 @@ float personal(std::uint32_t id, std::uint32_t salt) {
 constexpr float kStart[kCitizenKinds] = {6.0f, 7.5f, 8.0f, 7.5f, 9.0f, 9.0f, 9.0f}; ///< earliest start of work or school
 constexpr float kSpread[kCitizenKinds] = {1.5f, 1.5f, 1.5f, 1.0f, 1.0f, 1.0f, 1.0f}; ///< hours over which the starts spread
 constexpr float kShift[kCitizenKinds] = {8.5f, 8.5f, 9.5f, 6.5f, 8.0f, 8.0f, 8.0f};  ///< hours at work or school
+constexpr float kLongestTrip = 1.5f; ///< hours of the day a trip is seen at most (Simulation::update)
 constexpr float kWeekend[kCitizenKinds] = {0.25f, 0.08f, 0.12f, 0.0f, 0.0f, 0.0f, 0.0f}; ///< who works on days off
 
 } // namespace
@@ -638,6 +639,17 @@ void Citizens::planDay(std::uint32_t id, Citizen& c) {
     while (m > 0 && c.planned < kMaxPlan) c.plan[c.planned++] = day[--m];
 }
 
+float Citizens::tripHours(const Citizen& c, std::uint32_t target) const {
+    // A straight line made longer by the streets, at the pace of a walker, a
+    // car in town or a line (assumed: 1.5, 9 and 7 m/s, 30 % of detour), never
+    // more than a trip is seen.
+    const std::uint32_t from = c.place != kNone ? c.place : c.home;
+    if (from == kNone || target == kNone || from >= buildings_.size() || target >= buildings_.size()) return 0;
+    const float metres = std::sqrt(flat2(buildings_[from].position, buildings_[target].position)) * 1.3f;
+    const float speed = metres <= walkShown_ ? 1.5f : c.car >= 0 ? 9.0f : 7.0f;
+    return std::min(metres / speed / hoursFrom(1), kLongestTrip);
+}
+
 bool Citizens::onTime(std::uint32_t id, Citizen& c) {
     const Stop stop = c.plan[c.planned - 1u];
     const auto wait = [&](float from, float spread) {
@@ -653,9 +665,11 @@ bool Citizens::onTime(std::uint32_t id, Citizen& c) {
     case Stop::Home:
     case Stop::Duty: return true;
     case Stop::Work: {
+        // Leaves a quarter of an hour plus the trip ahead of the start, to be there on time.
         const float start = kStart[c.kind] + kSpread[c.kind] * personal(id, 1);
-        if (hour_ < start - 1) return wait(start - 1, 0.25f); // leaves about an hour before
-        if (hour_ > start + 3) return giveUp();               // too late today
+        const float leave = start - 0.25f - tripHours(c, c.work);
+        if (hour_ < leave) return wait(leave, 0.25f);
+        if (hour_ > start + 3) return giveUp(); // too late today
         return true;
     }
     case Stop::Shopping: {
@@ -672,7 +686,7 @@ bool Citizens::onTime(std::uint32_t id, Citizen& c) {
         if (hour_ > 23) return giveUp();
         // On working days those with a job or lessons go out in the evening.
         const bool busy = !day_.dayOff() && (c.work != kNone || c.kind == 3);
-        if (busy && hour_ < 17) return wait(17.5f, 2.5f);
+        if (busy && hour_ < 17.5f) return wait(18, 4); // spread over the evening
         if (hour_ < 10) return wait(10, 6);
         return true;
     }
@@ -682,7 +696,7 @@ bool Citizens::onTime(std::uint32_t id, Citizen& c) {
 
 float Citizens::stay(std::uint32_t id, const Citizen& c) {
     switch (c.going) {
-    case Stop::Work: return hoursFrom(kShift[c.kind] - 0.5f + random_.unit());
+    case Stop::Work: return hoursFrom(kShift[c.kind] - 1 + 2 * random_.unit()); // some leave early, some stay late
     case Stop::Duty: return random_.range(rules_.minCycle, rules_.maxCycle) * 0.25f;
     case Stop::Shopping: return hoursFrom(0.4f + random_.unit());
     case Stop::Government: return hoursFrom(0.3f + random_.unit() * 0.7f);

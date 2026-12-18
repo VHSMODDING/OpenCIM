@@ -35,4 +35,7 @@ A version is done when its features have been tested with the real game files.
   - [ ] Every objective of the scenarios checked by playing: each task starts and its condition is checked without a script error; reaching each one is still to be tried
   - [ ] Original saved games with their passengers, citizens and vehicles under way
   - [ ] Map editor, with the road tools (`editor.script`: roads, alleys, bridges, tunnels)
+- [ ] **0.9 Living city**: the citizens as the player sees and follows them
+  - [x] Clicking a walker or a car opens the secondary view on its citizen (portrait, name, home, work, destination, way of travel, pins, camera following), as in the original
+  - [x] Realistic time without endless jams: trips seen at most an hour and a half of the day, drivers leave a car after standing a minute, departures for work count the trip, evening outings spread out
 - [ ] **1.0**: complete game, stable modding interface

@@ -79,6 +79,7 @@ private:
     void loadGraphics();
     void saveGraphics();
     void applyGraphics();
+    void adjustRenderScale(double elapsed, bool cityActive);
     void drawGraphicsSettings();
     void clampCamera();
     void updateLight(double elapsed = 0);
@@ -114,7 +115,6 @@ private:
     std::uint64_t weatherCity_ = 0; ///< City::serial the weather and the clock belong to
     float dayHour_ = 8.5f;          ///< the clock of the day and night, 0 to 24
     int dayOfYear_ = 180;
-    int year_ = 2000;               ///< of the game's date
     /// Realistic time: the hour of the game's own clock, which the light then follows.
     std::optional<float> clockHour_;
     DayInfo day_;                   ///< realistic time: the kind of day
@@ -154,6 +154,8 @@ private:
     Camera camera_;
     RenderOptions render_;
     GraphicsSettings graphics_;
+    int adaptiveScale_ = 100;
+    double slowFrames_ = 0, fastFrames_ = 0;
     bool graphicsChanged_ = false; ///< and not saved yet
     int uiSettingsWrites_ = 0; ///< of ui_, already applied
     RenderStats stats_;

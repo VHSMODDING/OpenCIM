@@ -131,6 +131,14 @@ City City::load(const Vfs& vfs, std::string_view mapPath, std::uint32_t day) {
     return city;
 }
 
+City City::empty(const Vfs& vfs, std::uint32_t width, std::uint32_t depth, const std::string& location) {
+    GridMap map;
+    map.width = width;
+    map.depth = depth;
+    map.cells.assign(std::size_t(width) * depth, GridMap::Cell{});
+    return build(std::move(map), ObjectCatalog::forLocation(vfs, location), vfs, "");
+}
+
 City City::build(GridMap gridMap, ObjectCatalog objects, const Vfs& vfs, std::string_view mapPath) {
     City city(std::move(gridMap), std::move(objects));
     city.path = mapPath;

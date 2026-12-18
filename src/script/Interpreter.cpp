@@ -356,7 +356,14 @@ int Interpreter::fire(const std::shared_ptr<Object>& object, const std::string& 
             continue; // set by a script since deleted
         }
         if (std::getenv("OPENCIM_TRACE_STATES") && event == "mouseDown") std::fprintf(stderr, "run %s\n", event.c_str());
-        call(Value(h.body), args);
+        firing_.push_back(object);
+        try {
+            call(Value(h.body), args);
+        } catch (...) {
+            firing_.pop_back();
+            throw;
+        }
+        firing_.pop_back();
         ++ran;
     }
     return ran;
@@ -412,6 +419,9 @@ Value Interpreter::member(const Value& value, const std::string& name) {
         if (Value* v = m->find(Value(name.substr(1)))) return *v;
         return Value::undefined();
     }
+    // An object deleted since still tells so: ui.script's dialogs check
+    // `$dialog.destroyed` a moment after a click, when OK may have closed them.
+    if (name == "destroyed" && value.type() == Value::Type::Object) return Value(true);
     throw ScriptError("cannot read " + name + " of " + value.toString());
 }
 
@@ -747,8 +757,17 @@ void Interpreter::step(ThreadState& t) {
             }
         }
         Value result;
-        if (!o->call(*this, n, args, result) && !commonMethod(*this, o, n, args, result))
-            throw ScriptError(o->className() + " has no method " + n);
+        if (!o->call(*this, n, args, result) && !commonMethod(*this, o, n, args, result)) {
+            // A script without the method: the object whose event is being
+            // handled answers. ui.script pans the view with
+            // `.getWorldPosition(x, y)` while handling MAIN.$player's keys and
+            // mouse moves, and only the grid player has it (assumed rule).
+            bool answered = false;
+            if (std::dynamic_pointer_cast<ScriptObject>(o))
+                for (auto it = firing_.rbegin(); it != firing_.rend() && !answered; ++it)
+                    if (*it != o && !(*it)->destroyed) answered = (*it)->call(*this, n, args, result);
+            if (!answered) throw ScriptError(o->className() + " has no method " + n);
+        }
         st.push_back(result);
         return;
     }

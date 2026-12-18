@@ -75,10 +75,23 @@ bool Grid::call(Interpreter& in, const std::string& name, const Args& a, Value& 
         return true;
     }
     if (name == "setSize") {
-        // An empty map of that many cells (the editor's new map).
-        width_ = static_cast<int>(arg(a, 0).toInt());
-        length_ = static_cast<int>(arg(a, 1).toInt());
+        // An empty map of that many cells (the editor's new map, level.script),
+        // with the objects of the location chosen in the map settings.
         result = Value();
+        const auto cells = [&](std::size_t i) { return static_cast<std::uint32_t>(std::clamp<std::int64_t>(arg(a, i).toInt(), 16, 2048)); };
+        std::string location;
+        try {
+            location = in.evaluate("return MAIN.$gridLocation : \"\";", "opencim#location", nullptr).toString();
+        } catch (const std::exception&) {
+        }
+        try {
+            auto city = std::make_unique<City>(City::empty(engine.vfs(), cells(0), cells(1), location));
+            load(in, "", std::nullopt, std::move(city));
+        } catch (const std::exception& e) {
+            log::error("grid: new map: " + std::string(e.what()));
+        }
+        width_ = static_cast<int>(cells(0));
+        length_ = static_cast<int>(cells(1));
         return true;
     }
     if (name == "loadGridObject") {
@@ -405,11 +418,11 @@ Value Grid::applyTimeline(Interpreter& in, const Timeline& timeline, std::uint32
     return makeVector(toScript(sim_->transit().sites()[*site].position));
 }
 
-bool Grid::load(Interpreter& in, const std::string& path, std::optional<std::uint32_t> day) {
+bool Grid::load(Interpreter& in, const std::string& path, std::optional<std::uint32_t> day, std::unique_ptr<City> made) {
     const std::string file = path.starts_with("/") ? path.substr(1) : path;
     // A saved game, or a map of the player: their folder becomes part of the game's files.
     if (toLower(file).starts_with("userdata/") && file.rfind('/') != std::string::npos) engine.mountUserFolder(file.substr(0, file.rfind('/')));
-    if (!engine.vfs().exists(file)) {
+    if (!made && !engine.vfs().exists(file)) {
         // Maps of the player (userdata/maps, saves) come later.
         log::warning("grid: cannot open " + path);
         return false;
@@ -426,10 +439,14 @@ bool Grid::load(Interpreter& in, const std::string& path, std::optional<std::uin
     pieces_.clear();
     markers_.clear();
     vehicles_.clear();
+    for (const auto& [key, weak] : cars_) if (const auto car = weak.lock()) car->destroy();
+    for (const auto& [key, weak] : characters_) if (const auto character = weak.lock()) character->destroy();
+    cars_.clear();
+    characters_.clear();
     people_.clear();
     overlay_.clear();
     try {
-        city_ = std::make_unique<City>(day ? City::load(engine.vfs(), file, *day) : City::load(engine.vfs(), file));
+        city_ = made ? std::move(made) : std::make_unique<City>(day ? City::load(engine.vfs(), file, *day) : City::load(engine.vfs(), file));
         if (day) modelMask_ = vehicleEraMask(city_->location.year);
         // The Remastered options of the game, as the menu saved them.
         RemasteredSettings remastered;
@@ -442,6 +459,19 @@ bool Grid::load(Interpreter& in, const std::string& path, std::optional<std::uin
             populationScale = r.populationScale();
             log::info("grid: realistic city, " + std::to_string(static_cast<long>(r.homesAfter)) + " homes and " + std::to_string(static_cast<long>(r.jobsAfter)) + " jobs");
         }
+        // The editor shows the markers (editor.script sets showMarkers before
+        // level.script loads): they become objects that can be seen, named
+        // and taken away. The game leaves them out.
+        const bool markers = props.contains("showMarkers") && props["showMarkers"].truthy();
+        if (markers)
+            for (std::uint32_t i = 0; i < city_->map.items.size(); ++i) {
+                const GridMap::Item& item = city_->map.items[i];
+                const ObjectDef* def = item.name < city_->map.names.size() ? city_->catalog.find(city_->map.names[item.name]) : nullptr;
+                if (!def || def->type != "GRID_ITEM_MARKER") continue;
+                Placement p = placeItem(item, *def, city_->map.cellSize);
+                p.item = i;
+                city_->placements.push_back(p);
+            }
         in.fire(shared_from_this(), "onLoadProgress", Value(), {Value(0.5)});
         Simulation::Options options{1, modelMask_, false}; // presimulate.script fills the streets
         options.allDoors = remastered.allDoors;
@@ -461,6 +491,7 @@ bool Grid::load(Interpreter& in, const std::string& path, std::optional<std::uin
         if (realisticTime_) log::info("grid: realistic time, a day lasts " + std::to_string(remastered.dayMinutes) + " min");
         options.servicesTraffic = remastered.servicesTraffic;
         sim_ = std::make_unique<Simulation>(engine.vfs(), *city_, options);
+        sim_->showMarkers(markers);
     } catch (const std::exception& e) {
         log::error("grid: " + path + ": " + e.what());
         sim_.reset();
@@ -477,6 +508,15 @@ bool Grid::load(Interpreter& in, const std::string& path, std::optional<std::uin
     makeStops();
     log::info("grid: " + path + ", " + std::to_string(width_) + " x " + std::to_string(length_) + " cells, " +
               std::to_string(city_->placements.size()) + " objects");
+    // The objects the map names, so that the editor shows their names as it
+    // does after renaming (editor.script keeps a label on objectRenamed;
+    // assumed: the engine tells of them as it loads them).
+    const GridMap& map = city_->map;
+    if (map.labels.size() == map.items.size())
+        for (std::uint32_t i = 0; i < city_->placements.size(); ++i) {
+            const std::uint32_t item = city_->placements[i].item;
+            if (item < map.labels.size() && !map.labels[item].empty()) in.fire(shared_from_this(), "objectRenamed", Value(), {object(building(i))});
+        }
     in.fire(shared_from_this(), "onLoadProgress", Value(), {Value(1.0)});
     return true;
 }
@@ -602,6 +642,36 @@ void Grid::report(double seconds) {
         in.fire(citizens_, "onCitizenArrive", Value(), {object(who)});
         who->ride = nullptr;
     }
+    // Cars and walkers the scripts hold end with their trip; the citizens
+    // they hold hear what carries them now.
+    const auto ended = [&](auto& known) {
+        std::vector<std::shared_ptr<GridThing>> gone; // told after the walk through `known`, which the scripts may change
+        for (auto it = known.begin(); it != known.end();) {
+            const auto o = it->second.lock();
+            if (o && !o->destroyed && o->place()) {
+                ++it;
+                continue;
+            }
+            if (o && !o->destroyed) gone.push_back(o);
+            it = known.erase(it);
+        }
+        for (const auto& o : gone) {
+            in.fire(o, "onDestroy");
+            o->destroy();
+        }
+    };
+    ended(cars_);
+    ended(characters_);
+    std::vector<std::shared_ptr<GridCitizen>> held;
+    for (auto it = people_.begin(); it != people_.end();) {
+        if (const auto c = it->second.lock()) {
+            held.push_back(c);
+            ++it;
+        } else {
+            it = people_.erase(it);
+        }
+    }
+    for (const auto& c : held) c->report();
 }
 
 Vec3 Grid::toScript(Vec3 p) const {
@@ -666,6 +736,40 @@ std::shared_ptr<GridCitizen> Grid::citizen(std::uint32_t id) {
     return c;
 }
 
+std::shared_ptr<GridCar> Grid::car(std::uint32_t id) {
+    const Traffic::Car* found = sim_ ? sim_->traffic().find(id) : nullptr;
+    if (!found || found->driver == Traffic::kNone) return nullptr;
+    auto& known = cars_[id];
+    auto c = known.lock();
+    if (!c) known = c = std::make_shared<GridCar>(engine, link_, id, found->driver);
+    return c;
+}
+
+std::shared_ptr<GridCharacter> Grid::character(std::uint32_t serial) {
+    if (!sim_) return nullptr;
+    const auto& people = sim_->pedestrians().people();
+    const auto p = std::find_if(people.begin(), people.end(), [&](const Pedestrians::Person& q) { return q.serial == serial; });
+    if (p == people.end()) return nullptr;
+    auto& known = characters_[serial];
+    auto c = known.lock();
+    if (!c) known = c = std::make_shared<GridCharacter>(engine, link_, serial, p->citizen);
+    return c;
+}
+
+std::shared_ptr<GridCar> Grid::carOf(std::uint32_t citizen) {
+    if (!sim_) return nullptr;
+    for (const Traffic::Car& c : sim_->traffic().cars())
+        if (c.driver == citizen) return car(c.id);
+    return nullptr;
+}
+
+std::shared_ptr<GridCharacter> Grid::walkerOf(std::uint32_t citizen) {
+    if (!sim_ || citizen == Pedestrians::kStroller) return nullptr;
+    for (const Pedestrians::Person& p : sim_->pedestrians().people())
+        if (p.citizen == citizen) return character(p.serial);
+    return nullptr;
+}
+
 std::vector<std::string> Grid::findNames(Vec3 point, bool station) const {
     std::map<std::string, float> found;
     if (!city_) return {};
@@ -722,11 +826,14 @@ bool Grid::buildStop(std::uint32_t site, std::uint8_t look, const std::string& n
 }
 
 std::optional<Grid::Projection> Grid::projection() const {
-    if (projected_ == engine.frame() && projection_) return projection_;
+    // Kept for the frame, unless the camera moved meanwhile (ui.script
+    // moves it there and back to pan the view).
+    const auto v = view();
+    if (projected_ == engine.frame() && projection_ && v && v->target.x == projectedAt_.x && v->target.y == projectedAt_.y && v->target.z == projectedAt_.z) return projection_;
     projected_ = engine.frame();
     projection_.reset();
-    const auto v = view();
     if (!v) return std::nullopt;
+    projectedAt_ = v->target;
     Projection p;
     for (const auto& vp : engine.window()->video->viewports)
         if (vp->visible && !vp->destroyed && !vp->scene.isNull()) {
@@ -781,7 +888,7 @@ static bool cityWay(const ObjectDef& def) {
     return isCarRoad(def) || def.type == "GRID_ITEM_SINGLE_TRACK" || def.type == "GRID_ITEM_DOUBLE_TRACK" || def.type.ends_with("_RAMP");
 }
 
-Simulation::Thing Grid::pickThing(float x, float y) const {
+Simulation::Thing Grid::pickThing(float x, float y, bool ways) const {
     const auto ray = sight(x, y);
     if (!ray || !sim_) return Simulation::kNothing;
     const Vec3 eye = projection()->eye;
@@ -819,15 +926,15 @@ Simulation::Thing Grid::pickThing(float x, float y) const {
         }
     };
     for (const Placement& p : city_->placements)
-        if (!cityWay(*p.def) && sim_->standing(p.item)) consider(p.item, p);
+        if ((ways || !cityWay(*p.def)) && sim_->standing(p.item)) consider(p.item, p);
     for (const Simulation::Thing t : sim_->builtThings())
-        if (const auto p = sim_->standing(t); p && !cityWay(*p->def)) consider(t, *p); // roads of the timeline as those of the map
+        if (const auto p = sim_->standing(t); p && (ways || !cityWay(*p->def))) consider(t, *p); // roads of the timeline as those of the map
     for (const auto& s : stops_)
         if (const Simulation::Thing t = sim_->thingOf(s->site); t == (Simulation::kStopThing | s->site))
             if (const auto p = sim_->standing(t)) consider(t, *p);
     // The pillar of a bridge stands for the bridge.
     const auto whole = sim_->standing(sim_->wholeOf(best));
-    return whole && !cityWay(*whole->def) ? sim_->wholeOf(best) : Simulation::kNothing;
+    return whole && (ways || !cityWay(*whole->def)) ? sim_->wholeOf(best) : Simulation::kNothing;
 }
 
 const std::vector<std::pair<std::uint32_t, std::uint32_t>>& Grid::dataOverlay() {
@@ -942,25 +1049,29 @@ std::optional<std::pair<float, float>> Grid::viewSize() const {
     return std::pair{p->width, p->height};
 }
 
-std::shared_ptr<GridThing> Grid::pick(float x, float y, bool stopsOnly) {
+std::shared_ptr<GridThing> Grid::pick(float x, float y, bool stopsOnly, int transport) {
     if (!sim_ || !city_) return nullptr;
     // Vehicles and stops are small: the closest on the screen, within a size
     // that follows the distance (this project's own way; the engine asks its
     // renderer which model the pointer is on).
-    const auto here = ground(x, y);
+    const auto here = stopsOnly ? std::optional<Vec3>{} : ground(x, y);
     const bool below = underground();
-    if (!here && !below) return nullptr;
+    if (!here && !below && !stopsOnly) return nullptr;
     std::shared_ptr<GridThing> best;
     float least = 1e9f;
-    const auto consider = [&](const std::shared_ptr<GridThing>& thing, float height, float metres) {
-        const auto at = thing->place();
-        if (!at || (below ? at->y > city_->groundHeight(at->x, at->z) - 3 : Transit::distance(*at, *here) > metres * 4)) return;
+    // How far from the pointer on the screen, if within the size.
+    const auto fits = [&](const std::optional<Vec3>& at, float height, float metres) -> std::optional<float> {
+        if (!at || (below ? at->y > city_->groundHeight(at->x, at->z) - 3 :
+                    !stopsOnly && (!here || Transit::distance(*at, *here) > metres * 4))) return std::nullopt;
         const Vec3 middle = *at + Vec3{0, height, 0};
         const auto a = project(middle), b = project(middle + projection()->right * metres);
-        if (!a || !b) return;
+        if (!a || !b) return std::nullopt;
         const float size = std::hypot(b->first - a->first, b->second - a->second), d = std::hypot(a->first - x, a->second - y);
-        if (d <= size && d < least) {
-            least = d;
+        return d <= (stopsOnly ? std::max(size, 18.0f) : size) ? std::optional<float>(d) : std::nullopt;
+    };
+    const auto consider = [&](const std::shared_ptr<GridThing>& thing, float height, float metres) {
+        if (const auto d = fits(thing->place(), height, metres); d && *d < least) {
+            least = *d;
             best = thing;
         }
     };
@@ -969,8 +1080,42 @@ std::shared_ptr<GridThing> Grid::pick(float x, float y, bool stopsOnly) {
         for (const Transit::Line& l : sim_->transit().lines())
             for (const Transit::Vehicle& v : l.vehicles) ids.push_back(v.id);
         for (const std::uint32_t id : ids) consider(vehicle(id), 1.5f, 5);
+        // The cars and the people of the city, as the original's query tool
+        // takes them (secondaryview.script): their objects are made only for
+        // the one picked.
+        std::optional<std::uint32_t> car, walker;
+        std::vector<Agent> parts;
+        if (!below) {
+            for (const Traffic::Car& c : sim_->traffic().cars()) {
+                if (c.driver == Traffic::kNone || c.at >= c.path.size()) continue;
+                if (here && Transit::distance(sim_->network().position(c.path[c.at], c.s), *here) > 30) continue;
+                parts.clear();
+                sim_->traffic().appendAgents(c, parts);
+                if (parts.empty()) continue;
+                if (const auto d = fits(parts.front().position, 0.8f, 2.5f); d && *d < least) {
+                    least = *d;
+                    car = c.id;
+                }
+            }
+            for (const Pedestrians::Person& p : sim_->pedestrians().people()) {
+                if (here && Transit::distance(p.position, *here) > 4) continue;
+                const Vec3 at{p.position.x, city_->groundHeight(p.position.x, p.position.z), p.position.z};
+                if (const auto d = fits(at, 0.9f, 0.9f); d && *d < least) {
+                    least = *d;
+                    walker = p.serial;
+                    car.reset();
+                }
+            }
+        }
+        if (walker) best = character(*walker);
+        else if (car) best = this->car(*car);
     }
-    for (const auto& s : stops_) consider(s, 1, 4);
+    for (const auto& s : stops_) {
+        const auto& site = sim_->transit().sites()[s->site];
+        if (site.removed || !sim_->transit().stops()[s->site].built || (transport >= 0 && site.way != transport)) continue;
+        if (!below && site.position.y < city_->groundHeight(site.position.x, site.position.z) - 3) continue;
+        consider(s, stopsOnly ? 2.0f : 1.0f, 4);
+    }
     if (best || stopsOnly || below) return best;
     // The building whose ground the point is on.
     for (std::uint32_t i = 0; i < city_->placements.size(); ++i) {

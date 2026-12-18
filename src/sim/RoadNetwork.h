@@ -121,8 +121,12 @@ public:
     /// Quickest way between two segments, both included; empty if there is none.
     /// `variety` makes drivers disagree on equivalent ways and lanes; `queues`
     /// is the number of standing cars per lane, to be avoided.
-    std::vector<std::uint32_t> route(std::uint32_t from, std::uint32_t to, std::uint32_t variety = 0, const std::vector<std::uint16_t>* queues = nullptr) const;
+    std::vector<std::uint32_t> route(std::uint32_t from, std::uint32_t to, std::uint32_t variety = 0, const std::vector<std::uint16_t>* queues = nullptr, bool allowStationTurns = true, bool allowBufferTurns = true) const;
 
+    /// A station reversal changes cab on the same track. Opposite segments
+    /// are geometrically coincident and point in the other direction.
+    bool stationTurn(std::uint32_t from, std::uint32_t to) const;
+    std::uint32_t opposite(std::uint32_t segment) const { return segment < opposite_.size() ? opposite_[segment] : kNone; }
     Vec3 position(std::uint32_t segment, float distance) const;
     Vec3 direction(std::uint32_t segment, float distance) const;
 
@@ -141,6 +145,8 @@ private:
     };
     mutable Search search_;
     float greed_ = 1;
+    std::unordered_set<std::uint32_t> stationTurns_;
+    std::vector<std::uint32_t> opposite_;
     std::unordered_map<std::uint32_t, std::uint32_t> turns_; ///< last segment in, first segment out, at the end of a metro line
     std::vector<StopSite> stopSites_;
     std::unordered_map<std::uint32_t, std::pair<std::uint32_t, std::uint32_t>> itemLanes_;

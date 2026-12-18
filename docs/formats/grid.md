@@ -234,6 +234,11 @@ Measured on those records, or read in the engine where a function is quoted. Ope
   - *Accounts*: `player.script` and `annualreport.script` run on `onAccountsMonth` and `onAccountsYear`, fired every
     30.44 days of the original's time (4.4 min at normal speed), so money, loans and wear keep the original's pace
     while the calendar slows down. Without the option they fire with the calendar's months and years.
+  - *Trips*: vehicles and people still move in real time, so a second of play is about a minute of the day. A trip is
+    seen for at most an hour and a half of the day and then ends at once (as the original ends the walks it does not
+    show), a driver who has stood still for a minute of play leaves the car there, people leave for work a quarter of an
+    hour plus their trip ahead of the start (a straight line 30 % longer at 1.5 m/s on foot, 9 by car, 7 by line), shifts
+    end within an hour either side of their length, and workers go out between 18 and 22 h (OpenCiM's limits and paces).
   - *Light*: the day and night cycle follows the clock's hour; lit windows follow a share by hour and day.
   `opencim-cli rhythm MAP [YYYY-MM-DD] [MINUTES]` prints a simulated day hour by hour.
 - About 10 % of the people near a road are on the roadway, mostly at junctions. Others cross open ground.

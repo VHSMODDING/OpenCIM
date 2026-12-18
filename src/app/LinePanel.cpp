@@ -33,6 +33,35 @@ struct Projector {
     }
 };
 
+Vec3 stopMarker(const City& city, const RoadNetwork::StopSite& site) {
+    Vec3 p = site.position;
+    // Show underground platforms on the surface so they remain selectable.
+    p.y = std::max(p.y, city.groundHeight(p.x, p.z)) + 2;
+    return p;
+}
+
+std::uint32_t pickStop(const Simulation& sim, const City& city, const Camera& camera, float width, float height, Vec2 mouse, int way) {
+    if (width <= 0 || height <= 0) return Transit::kNone;
+    const auto& transit = sim.transit();
+    const Projector project{camera.viewProjection(width / height), width, height};
+    float nearest = 18.0f;
+    std::uint32_t picked = Transit::kNone;
+    for (std::uint32_t i = 0; i < transit.sites().size(); ++i) {
+        const auto& site = transit.sites()[i];
+        if (!transit.stops()[i].built || site.removed || site.way != way) continue;
+        ImVec2 at;
+        if (!project(stopMarker(city, site), at)) continue;
+        const float distance = std::hypot(at.x - mouse.x, at.y - mouse.y);
+        if (distance < nearest) {
+            nearest = distance;
+            picked = i;
+        }
+    }
+    if (picked == Transit::kNone && way < RoadNetwork::Metro)
+        if (const auto ground = groundUnder(city, camera, width, height, mouse)) picked = transit.nearestSite(*ground, kSnap, way);
+    return picked;
+}
+
 /// The build menu's metro stations (game.script): object, year they come.
 struct MetroStation {
     const char* name;
@@ -476,24 +505,37 @@ void LinePanel::drawOverlay(const Simulation& simulation, const City& city, cons
     if (!building_) return;
     const Transit::Line* editing = transit.line(line_);
     const int way = editing ? editing->transport : 0;
+    if (mouseFree) hovered_ = pickStop(simulation, city, camera, width, height, mouse, way);
     for (std::uint32_t i = 0; i < transit.sites().size(); ++i) {
-        if (transit.sites()[i].way != way) continue;
-        const Vec3 p = transit.sites()[i].position;
-        ImVec2 at;
-        if (length(p - camera.eye()) < 400 && project(p, at)) out->AddCircleFilled(at, 3, IM_COL32(255, 255, 255, 120));
+        if (i != hovered_ && !transit.stops()[i].built) continue;
+        const auto& site = transit.sites()[i];
+        if (site.removed || site.way != way) continue;
+        const Vec3 p = stopMarker(city, site);
+        ImVec2 at, end;
+        if (!project(p, at) || at.x < 0 || at.x > width || at.y < 0 || at.y > height) continue;
+        if (site.segment >= simulation.network().segments().size()) continue;
+        if (!project(p + simulation.network().direction(site.segment, site.halt) * 5, end)) continue;
+        const float dx = end.x - at.x, dy = end.y - at.y, length = std::hypot(dx, dy);
+        if (length < 0.1f) continue;
+        const float ux = dx / length, uy = dy / length;
+        const ImU32 color = transit.stops()[i].built ? IM_COL32(120, 255, 150, 240) : IM_COL32(255, 220, 80, 210);
+        const auto arrow = [&](float sign) {
+            const ImVec2 tip{at.x + sign * ux * 12, at.y + sign * uy * 12};
+            out->AddLine(at, tip, color, 3);
+            out->AddTriangleFilled(tip, {tip.x - sign * ux * 7 - uy * 4, tip.y - sign * uy * 7 + ux * 4},
+                                       {tip.x - sign * ux * 7 + uy * 4, tip.y - sign * uy * 7 - ux * 4}, color);
+        };
+        arrow(1);
+        if (site.alternative != RoadNetwork::kNone) arrow(-1);
     }
-    if (!mouseFree) return;
-    const auto ground = groundUnder(city, camera, width, height, mouse);
-    if (!ground) return;
-    hovered_ = transit.nearestSite(*ground, kSnap, way);
     ImVec2 at;
-    if (hovered_ == Transit::kNone || !project(transit.sites()[hovered_].position, at)) return;
+    if (hovered_ == Transit::kNone || !project(stopMarker(city, transit.sites()[hovered_]), at)) return;
     const Transit::Line* l = transit.line(line_);
     const bool used = l && std::find(l->stops.begin(), l->stops.end(), hovered_) != l->stops.end();
     out->AddCircle(at, 14, used ? IM_COL32(255, 90, 60, 255) : IM_COL32(90, 255, 90, 255), 0, 3);
 }
 
-bool LinePanel::click(Simulation& simulation) {
+bool LinePanel::click(Simulation& simulation, const City& city, const Camera& camera, float width, float height, Vec2 mouse) {
     if (laying_) {
         if (!ground_) return false;
         // The next stretch starts where this one ends.
@@ -511,9 +553,11 @@ bool LinePanel::click(Simulation& simulation) {
         metroPlanned_.reset();
         return true;
     }
-    if (!building_ || hovered_ == Transit::kNone) return false;
-    simulation.addStop(line_, hovered_, static_cast<std::uint8_t>(look_));
-    return true;
+    const Transit::Line* selected = simulation.transit().line(line_);
+    if (!building_ || !selected) return false;
+    hovered_ = pickStop(simulation, city, camera, width, height, mouse, selected->transport);
+    if (hovered_ == Transit::kNone) return false;
+    return simulation.addStop(line_, hovered_, static_cast<std::uint8_t>(look_));
 }
 
 std::optional<Agent> LinePanel::preview(const Simulation& simulation) const {

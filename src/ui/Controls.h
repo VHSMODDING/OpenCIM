@@ -4,6 +4,7 @@
 #include "ui/Text.h"
 
 #include <array>
+#include <functional>
 #include <cstdint>
 #include <memory>
 #include <optional>
@@ -66,6 +67,11 @@ class TextureRef : public script::Object {
 public:
     std::string className() const override { return "Texture"; }
     Value get(script::Interpreter& in, const std::string& name) override;
+    /// saveToFile(path): a picture made in memory as an uncompressed DDS (the
+    /// small map saved next to a map of the editor, main.script's saveMapData).
+    bool call(script::Interpreter& in, const std::string& name, const std::vector<Value>& args, Value& result) override;
+    /// Writes a file of the game's user folders; set by the engine.
+    static inline std::function<bool(const std::string& path, const std::string& data)> writer;
     std::string path;
     int width = 0, height = 0;
     /// A render target (`new_textureTarget`): the viewport that draws into

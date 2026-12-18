@@ -101,13 +101,19 @@ bool GridPlayer::call(Interpreter& in, const std::string& name, const Args& a, V
             dragging_ = down;
         }
     } else if (name == "canApplyTool") {
-        const bool able = mode_ == kAddStop ? tried_ : builds() || mode_ == kRemove ? project_.valid : mode_ == kSelect;
+        const bool able = mode_ == kAddStop ? tried_ : builds() || mode_ == kRemove || mode_ == kRename ? project_.valid : mode_ == kSelect;
         deciding_ = able && (builds() || mode_ == kRemove);
         result = Value(able);
     } else if (name == "resetTool") {
         cancel();
     } else if (name == "mouseMove") {
         // The scripts ask for it after they set hoverObject, which already did the work.
+    } else if (name == "getWorldPosition") {
+        // The ground under a point of the screen, seen from where the camera
+        // is now (ui.script moves the camera there and back to pan the view).
+        const auto grid = engine.grid();
+        const auto p = grid && grid->city() ? grid->ground(static_cast<float>(arg(a, 0).toFloat()), static_cast<float>(arg(a, 1).toFloat())) : std::nullopt;
+        result = makeVector(p ? grid->toScript(*p) : Vec3{});
     } else if (name == "getNewItems" || name == "getNewObjects" || name == "getReplacedItems" || name == "getReplacedObjects") {
         // What the tool would build and take away: items are types, objects
         // the things themselves.
@@ -129,7 +135,7 @@ void GridPlayer::setMode(std::int64_t mode) {
     line_.reset();
     for (const char* tool : {"toolMode", "toolType", "toolObject", "toolObject2"}) props.erase(tool);
     const std::int64_t old = std::exchange(mode_, mode);
-    if (mode != kSelect && mode != kAddStop && mode != kRemove && !builds()) engine.stub(className() + ".editMode " + std::to_string(mode));
+    if (mode != kSelect && mode != kAddStop && mode != kRemove && mode != kRename && !builds()) engine.stub(className() + ".editMode " + std::to_string(mode));
     engine.interpreter().fire(shared_from_this(), "onModeChange", Value(), {Value(old)});
 }
 
@@ -199,6 +205,8 @@ bool GridPlayer::apply() {
         for (const auto& thing : done.added) thing->destroy();
         grid->preview.clear();
         grid->marked.clear();
+        grid->catchmentOverlay.clear();
+        grid->catchmentPreview.reset();
         dragging_ = false;
         start_.reset();
         return built;
@@ -206,6 +214,15 @@ bool GridPlayer::apply() {
     if (mode_ == kSelect) {
         in.fire(self, "onSelectObject", Value(), {object(hovered_)});
         return true;
+    }
+    if (mode_ == kRename) {
+        // hoverinfo.script has set the names; the editor shows them (objectRenamed).
+        const auto grid = engine.grid();
+        const auto named = std::exchange(project_, {});
+        if (grid)
+            for (const auto& thing : named.replaced) in.fire(grid, "objectRenamed", Value(), {object(thing)});
+        aimRename();
+        return !named.replaced.empty();
     }
     engine.stub(className() + ".applyTool() " + std::to_string(mode_));
     return false;
@@ -224,12 +241,32 @@ void GridPlayer::plan(Project project) {
     if (grid) {
         grid->preview.clear();
         grid->marked.clear();
+        grid->catchmentOverlay.clear();
+        grid->catchmentPreview.reset();
         if (Simulation* sim = grid->simulation()) {
             for (const auto& thing : project_.added) {
                 if (const auto stop = std::dynamic_pointer_cast<GridStop>(thing)) {
                     if (const auto a = sim->stopAgent(stop->site, *stop->planned)) grid->preview.push_back(*a);
                 } else if (const auto piece = std::dynamic_pointer_cast<GridPiece>(thing)) {
                     if (const auto a = sim->pieceAgent(*piece->placement.def, piece->placement.position, piece->placement.yaw)) grid->preview.push_back(*a);
+                }
+            }
+            if (project_.site != Transit::kNone) {
+                const auto& site = sim->transit().sites()[project_.site];
+                grid->catchmentPreview = std::pair{site.position, Transit::catchment(site.way)};
+            } else if (mode_ == kPlace && !project_.metro.pieces.empty() && !project_.metro.way.empty()) {
+                const ObjectDef* def = project_.metro.pieces.front().def;
+                if (def && (def->type == "GRID_ITEM_METRO_STATION" || def->type == "GRID_ITEM_DOCK" ||
+                            def->type == "GRID_ITEM_HELIPORT" || def->stop)) {
+                    grid->catchmentPreview = std::pair{project_.metro.way.front(), Transit::catchment(RoadNetwork::Metro)};
+                }
+            }
+            if (grid->catchmentPreview) {
+                const auto& [centre, reach] = *grid->catchmentPreview;
+                for (const auto& building : grid->city()->placements) {
+                    if (building.def->type != "GRID_ITEM_BUILDING" || !sim->standing(building.item)) continue;
+                    if (Transit::distance(building.position, centre) <= reach)
+                        grid->catchmentOverlay.emplace_back(building.item, 0x7090E060);
                 }
             }
             for (Agent& a : grid->preview) a.marked = !project_.valid;
@@ -335,15 +372,34 @@ GridPlayer::Project GridPlayer::projectTracks() const {
     return p;
 }
 
+std::pair<std::string, int> GridPlayer::placed() const {
+    const std::int64_t mode = whole(*this, "toolMode");
+    const std::string second = Grid::typeName(kept(*this, "toolObject2"));
+    if (second.empty() || !engine.grid() || engine.grid()->type(second).isNull()) return {Grid::typeName(kept(*this, "toolObject")), static_cast<int>(mode & 3)};
+    return {mode & 1 ? second : Grid::typeName(kept(*this, "toolObject")), static_cast<int>(mode >> 1 & 3)};
+}
+
 GridPlayer::Project GridPlayer::projectStation() const {
     Project p;
     const auto at = pointed();
-    const std::string name = Grid::typeName(kept(*this, "toolObject"));
+    const auto [name, turns] = placed();
     if (!at || name.empty()) return p;
     const std::int64_t level = whole(*this, "toolSize");
-    show(p, engine.grid()->simulation()->planStation(name, *at, static_cast<int>(whole(*this, "toolMode") & 3),
-                                                     level < 0 ? static_cast<int>(level) : MetroLayout::kDefaultLevel));
+    show(p, engine.grid()->simulation()->planStation(name, *at, turns, level < 0 ? static_cast<int>(level) : MetroLayout::kDefaultLevel));
     return p;
+}
+
+void GridPlayer::aimRename() {
+    const auto grid = engine.grid();
+    if (!grid || !grid->simulation()) return;
+    const Simulation::Thing thing =
+        grid->simulation()->wholeOf(grid->pickThing(static_cast<float>(engine.mouseX()), static_cast<float>(engine.mouseY()), true));
+    if (thing == project_.thing && !project_.replaced.empty()) return;
+    project_ = {};
+    project_.thing = thing;
+    if (const auto o = thing == Simulation::kNothing ? nullptr : grid->thing(thing)) project_.replaced.push_back(o);
+    project_.valid = !project_.replaced.empty();
+    engine.interpreter().fire(shared_from_this(), "onHoverRename", Value(), {project_.valid ? object(project_.replaced.front()) : Value()});
 }
 
 GridPlayer::Project GridPlayer::projectRemoval(Simulation::Thing thing) const {
@@ -371,18 +427,24 @@ void GridPlayer::aim(bool always) {
     const std::array<std::int64_t, 4> now{static_cast<std::int64_t>(at->x / cell) + 1, static_cast<std::int64_t>(at->z / cell) + 1,
                                           whole(*this, "toolMode") * 64 + whole(*this, "toolType") * 8 + whole(*this, "toolSize"),
                                           start_ ? 1 : 0};
-    if (!always && now == aimed_) return;
+    if (!always && now == aimed_ && mode_ != kCreateStop && mode_ != kPlace) return;
     Project p = mode_ == kCreateStop ? projectStop() : mode_ == kLayRails ? projectRails() : mode_ == kLayTrack ? projectTracks() : projectStation();
     if (mode_ == kCreateStop && !always && p.site == project_.site && !project_.empty()) return; // still the same stop
     plan(std::move(p));
     aimed_ = now;
 }
 
+int GridPlayer::stopTransport() const {
+    if (mode_ == kCreateStop) return static_cast<int>(whole(*this, "toolMode"));
+    return line_ && line_->line() ? line_->line()->transport : -1;
+}
+
 void GridPlayer::pointerMoved() {
     if (deciding_) return;
     if (builds() || mode_ == kRemove) aim();
+    if (mode_ == kRename) return aimRename();
     if (mode_ != kSelect && mode_ != kAddStop) return;
-    if (const auto grid = engine.grid()) hover(grid->pick(engine.mouseX(), engine.mouseY(), mode_ == kAddStop));
+    if (const auto grid = engine.grid()) hover(grid->pick(engine.mouseX(), engine.mouseY(), mode_ == kAddStop, mode_ == kAddStop ? stopTransport() : -1));
 }
 
 void GridPlayer::pointerLeft() {
@@ -407,7 +469,9 @@ void GridPlayer::pressed(int button) {
     Interpreter& in = engine.interpreter();
     if (button == 2) {
         if (mode_ == kPlace) {
-            props["toolMode"] = Value((whole(*this, "toolMode") - 1) & 3); // turns the object
+            // Turns the object; with a second one, through it too (placed()).
+            const bool second = !Grid::typeName(kept(*this, "toolObject2")).empty() && engine.grid() && !engine.grid()->type(Grid::typeName(kept(*this, "toolObject2"))).isNull();
+            props["toolMode"] = Value((whole(*this, "toolMode") - 1) & (second ? 7 : 3));
             aim(true);
         } else if (dragging_) {
             cancel();
@@ -417,6 +481,17 @@ void GridPlayer::pressed(int button) {
     if (button != 0) return;
     if (mode_ == kSelect) {
         if (hovered_) in.fire(shared_from_this(), "onTryApplyTool");
+        return;
+    }
+    if (mode_ == kRename) {
+        if (project_.valid) in.fire(shared_from_this(), "onTryApplyTool");
+        return;
+    }
+    if (mode_ == kAddStop) {
+        // The HUD label uses mouseDown too. Commit here so that a camera
+        // movement or another UI action before release cannot undo the stop.
+        pointerMoved();
+        if (tried_) apply();
         return;
     }
     dragging_ = true;
@@ -435,7 +510,7 @@ void GridPlayer::released(int button) {
     if (button != 0 || !std::exchange(dragging_, false)) return;
     if (builds()) aim();
     // A track needs a way: a click alone lays nothing.
-    const bool ready = mode_ == kAddStop ? hovered_ != nullptr : builds() && !project_.empty();
+    const bool ready = builds() && !project_.empty();
     const auto self = shared_from_this();
     if (ready) engine.interpreter().fire(self, "onTryApplyTool");
     if (deciding_) return;
@@ -444,6 +519,19 @@ void GridPlayer::released(int button) {
 }
 
 // TracerControl
+
+void TracerControl::pointerMoved() {
+    const auto stop = std::dynamic_pointer_cast<GridStop>(kept(*this, "targetModule").object());
+    if (!stop || stop->destroyed) return;
+    // A stop's HUD label can take the mouse before the grid does. Refresh
+    // the line preview even when the label was already under the pointer.
+    for (auto parent = this->parent(); parent; parent = parent->parent()) {
+        const auto player = std::dynamic_pointer_cast<GridPlayer>(parent);
+        if (!player) continue;
+        if (player->addingStops()) player->set(engine.interpreter(), "hoverObject", object(stop));
+        break;
+    }
+}
 
 void TracerControl::follow() {
     const auto grid = engine.grid();

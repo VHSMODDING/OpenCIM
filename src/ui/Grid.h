@@ -88,6 +88,13 @@ public:
     std::shared_ptr<GridStop> stop(std::uint32_t site);
     std::shared_ptr<GridPlace> building(std::uint32_t placement);
     std::shared_ptr<GridCitizen> citizen(std::uint32_t id);
+    /// A citizen's car on the road, by its id in Traffic; null when gone.
+    std::shared_ptr<GridCar> car(std::uint32_t id);
+    /// Someone walking, by Pedestrians::Person::serial; null when gone.
+    std::shared_ptr<GridCharacter> character(std::uint32_t serial);
+    /// The car a citizen drives, or the walk under way, if any.
+    std::shared_ptr<GridCar> carOf(std::uint32_t citizen);
+    std::shared_ptr<GridCharacter> walkerOf(std::uint32_t citizen);
     /// The stops, in the order the scripts count them.
     const std::vector<std::shared_ptr<GridStop>>& stops() const { return stops_; }
 
@@ -103,6 +110,8 @@ public:
     std::vector<Agent> preview;
     /// What the player's tool would take away of the map, to mark it in the view: indices in GridMap::items.
     std::vector<std::uint32_t> marked;
+    std::vector<std::pair<std::uint32_t, std::uint32_t>> catchmentOverlay;
+    std::optional<std::pair<Vec3, float>> catchmentPreview;
     /// In a data mode of `viewMode`, the colour laid over each object of the
     /// map that has a value: items and 0xAARRGGBB. Brought up to date once a second.
     const std::vector<std::pair<std::uint32_t, std::uint32_t>>& dataOverlay();
@@ -125,14 +134,16 @@ public:
     std::optional<Vec3> atHeight(float x, float y, float height) const;
     /// What the bulldozer points at: the closest object whose box the line of
     /// sight goes through. Roads and railways of the city are left out.
-    Simulation::Thing pickThing(float x, float y) const;
+    /// `ways`: the roads and railways too (renaming a street).
+    Simulation::Thing pickThing(float x, float y, bool ways = false) const;
     /// What the player points at: a vehicle, a stop or a building.
-    std::shared_ptr<GridThing> pick(float x, float y, bool stopsOnly);
+    std::shared_ptr<GridThing> pick(float x, float y, bool stopsOnly, int transport = -1);
     /// Size of the main view in window points, if there is one.
     std::optional<std::pair<float, float>> viewSize() const;
 
 private:
-    bool load(script::Interpreter& in, const std::string& path, std::optional<std::uint32_t> day = std::nullopt);
+    /// `made`: a city already made (the editor's new map) instead of the file.
+    bool load(script::Interpreter& in, const std::string& path, std::optional<std::uint32_t> day = std::nullopt, std::unique_ptr<City> made = nullptr);
     void makeLines();
     /// Makes the objects of new stops and tells the scripts (transportStopCreated).
     void makeStops();
@@ -162,10 +173,13 @@ private:
     std::unordered_map<std::uint32_t, std::shared_ptr<GridVehicle>> vehicles_;
     std::unordered_map<std::uint32_t, std::shared_ptr<GridPlace>> places_;
     std::unordered_map<std::uint32_t, std::weak_ptr<GridCitizen>> people_;
+    std::unordered_map<std::uint32_t, std::weak_ptr<GridCar>> cars_;             ///< by Traffic id
+    std::unordered_map<std::uint32_t, std::weak_ptr<GridCharacter>> characters_; ///< by serial
     std::unordered_map<std::uint32_t, std::shared_ptr<GridPiece>> pieces_; ///< by Simulation::Thing
     std::unordered_map<std::uint32_t, std::shared_ptr<GridPiece>> markers_; ///< by item
     mutable std::uint64_t projected_ = 0; ///< the frame projection_ is for
     mutable std::optional<Projection> projection_;
+    mutable Vec3 projectedAt_;            ///< where the camera looked then
     std::map<std::string, ObjectType> types_;
     int width_ = 0, length_ = 0;
     double timeSpeed_ = 1;
@@ -232,9 +246,13 @@ public:
     void pointerLeft() override;
     void pressed(int button) override;
     void released(int button) override;
+    bool showsStopDirections() const { return mode_ == kCreateStop || mode_ == kAddStop || mode_ == kPlace; }
+    int stopTransport() const;
+    bool addingStops() const { return mode_ == kAddStop; }
+    std::uint32_t plannedStopSite() const { return project_.site; }
 
 private:
-    enum Mode : std::int64_t { kSelect = 1, kLayTrack = 6, kPlace = 7, kRemove = 8, kAddStop = 9, kCreateStop = 10, kLayRails = 17 }; ///< GRIDMODE_*
+    enum Mode : std::int64_t { kSelect = 1, kLayTrack = 6, kPlace = 7, kRemove = 8, kAddStop = 9, kCreateStop = 10, kLayRails = 17, kRename = 20 }; ///< GRIDMODE_*
     bool builds() const { return mode_ == kLayTrack || mode_ == kPlace || mode_ == kCreateStop || mode_ == kLayRails; }
     /// Another tool starts with nothing chosen, then onModeChange is fired.
     void setMode(std::int64_t mode);
@@ -263,6 +281,12 @@ private:
     Project projectTracks() const;
     Project projectStation() const;
     Project projectRemoval(Simulation::Thing thing) const;
+    /// The renaming tool: the object under the pointer, told with onHoverRename.
+    void aimRename();
+    /// The object the place tool puts and its quarter turns: with a second
+    /// object (toolObject2), an odd toolMode takes it and the turns are
+    /// toolMode / 2 (FUN_100f7060), otherwise toolMode & 3.
+    std::pair<std::string, int> placed() const;
     void show(Project& project, const MetroLayout::Plan& plan) const;
     /// Where the pointer is on the ground, or on the level of the tool underground.
     std::optional<Vec3> pointed() const;
@@ -291,6 +315,7 @@ class TracerControl : public Control {
 public:
     TracerControl(UiEngine& engine, std::string name) : Control(engine, std::move(name)) {}
     void follow() override;
+    void pointerMoved() override;
 };
 
 /// `new_mapControl`: the small map. Its picture shows the whole city.

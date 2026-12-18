@@ -456,10 +456,16 @@ Value GridPlace::get(Interpreter& in, const std::string& name) {
         if (!grid() || !grid()->city()) return Value(std::string());
         const GridMap& map = grid()->city()->map;
         const std::uint32_t item = grid()->city()->placements[index].item;
+        if (const std::string* given = sim() ? sim()->label(item) : nullptr) return Value(*given);
         return Value(map.labels.size() == map.items.size() && item < map.labels.size() ? map.labels[item] : std::string());
     }
     if (name == "type") return engine.interpreter().member(grid() ? grid()->type(model()) : Value(), "type");
     return GridThing::get(in, name);
+}
+
+void GridPlace::set(Interpreter& in, const std::string& name, const Value& value) {
+    if (name == "name" && sim() && grid()->city()) sim()->setLabel(grid()->city()->placements[index].item, value.toString());
+    GridThing::set(in, name, value);
 }
 
 bool GridPlace::call(Interpreter& in, const std::string& name, const Args& a, Value& result) {
@@ -480,6 +486,11 @@ Value GridPiece::get(Interpreter& in, const std::string& name) {
     return GridThing::get(in, name);
 }
 
+void GridPiece::set(Interpreter& in, const std::string& name, const Value& value) {
+    if (name == "name" && sim() && thing != Simulation::kNothing) sim()->setLabel(thing, value.toString());
+    GridThing::set(in, name, value);
+}
+
 bool GridPiece::call(Interpreter& in, const std::string& name, const Args& a, Value& result) {
     if (name == "getFlags") result = count(thing == Simulation::kNothing ? 0x100000 : 0); // GRID_ITEM_TEMP
     else if (name == "getPos" || name == "getStats") result = count(0);
@@ -487,7 +498,97 @@ bool GridPiece::call(Interpreter& in, const std::string& name, const Args& a, Va
     return true;
 }
 
+// GridCar and GridCharacter
+
+std::optional<Vec3> GridCar::place() const {
+    if (sim()) {
+        if (const auto p = sim()->vehiclePlace(id)) return p->first;
+    }
+    return std::nullopt;
+}
+
+std::string GridCar::model() const {
+    const auto* car = sim() ? sim()->traffic().find(id) : nullptr;
+    return car ? sim()->carModel(car->model) : std::string();
+}
+
+Value GridCar::get(Interpreter& in, const std::string& name) {
+    if (name == "isVehicle") return Value(true);
+    return GridThing::get(in, name);
+}
+
+bool GridCar::call(Interpreter& in, const std::string& name, const Args& a, Value& result) {
+    if (name == "getID") {
+        result = Value(static_cast<std::int64_t>(id));
+        return true;
+    }
+    if (name != "getCitizen") return GridThing::call(in, name, a, result);
+    result = grid() && driver < sim()->citizens().count() ? object(grid()->citizen(driver)) : Value();
+    return true;
+}
+
+const Pedestrians::Person* GridCharacter::person() const {
+    if (!sim()) return nullptr;
+    const auto& people = sim()->pedestrians().people();
+    const auto found = std::find_if(people.begin(), people.end(), [&](const auto& p) { return p.serial == serial; });
+    return found == people.end() ? nullptr : &*found;
+}
+
+std::optional<Vec3> GridCharacter::place() const {
+    const auto* p = person();
+    if (!p) return std::nullopt;
+    return Vec3{p->position.x, grid()->city()->groundHeight(p->position.x, p->position.z), p->position.z};
+}
+
+std::string GridCharacter::model() const {
+    const auto* p = person();
+    return p ? sim()->walkerModel(p->model) : std::string();
+}
+
+Value GridCharacter::get(Interpreter& in, const std::string& name) {
+    if (name == "isCharacter") return Value(true);
+    return GridThing::get(in, name);
+}
+
+bool GridCharacter::call(Interpreter& in, const std::string& name, const Args& a, Value& result) {
+    if (name == "getID") {
+        // The citizen's number, as for names and portraits; a passer-by has its walk's.
+        result = Value(citizen != Pedestrians::kStroller ? GridCitizen::idNumber(citizen) : static_cast<std::int64_t>(serial));
+        return true;
+    }
+    if (name != "getCitizen") return GridThing::call(in, name, a, result);
+    result = grid() && citizen < sim()->citizens().count() ? object(grid()->citizen(citizen)) : Value();
+    return true;
+}
+
 // GridCitizen
+
+std::shared_ptr<GridThing> GridCitizen::carrier() {
+    if (!sim() || id >= sim()->citizens().count()) return nullptr;
+    using State = Citizens::State;
+    const State state = sim()->citizens().info(id).state;
+    if (state == State::Idle) return nullptr;
+    if (state == State::Walking || state == State::ToStop || state == State::FromStop) return grid()->walkerOf(id);
+    if (state == State::Driving) return grid()->carOf(id);
+    for (const auto& line : sim()->transit().lines())
+        for (const auto& v : line.vehicles)
+            if (std::any_of(v.aboard.begin(), v.aboard.end(), [&](const auto& p) { return p.citizen == id; })) return grid()->vehicle(v.id);
+    return nullptr;
+}
+
+void GridCitizen::report() {
+    const auto current = carrier();
+    std::uint64_t key = 0;
+    if (const auto walker = std::dynamic_pointer_cast<GridCharacter>(current)) key = (1ull << 32) | walker->serial;
+    else if (const auto car = std::dynamic_pointer_cast<GridCar>(current)) key = (2ull << 32) | car->id;
+    else if (const auto vehicle = std::dynamic_pointer_cast<GridVehicle>(current)) key = (3ull << 32) | vehicle->id;
+    if (key == carrierKey_) return;
+    const bool first = carrierKey_ == ~0ull;
+    carrierKey_ = key;
+    if (first) return; // the scripts asked what carries it when they took it
+    if (!current) engine.interpreter().fire(shared_from_this(), "onIdle");
+    else engine.interpreter().fire(shared_from_this(), (key >> 32) == 1 ? "onSpawnCharacter" : "onSpawnVehicle", Value(), {object(current)});
+}
 
 bool GridCitizen::call(Interpreter& in, const std::string& name, const Args& a, Value& result) {
     Simulation* s = sim();
@@ -520,6 +621,10 @@ bool GridCitizen::call(Interpreter& in, const std::string& name, const Args& a, 
     } else if (name == "getCarModel") {
         if (info.car >= 0) result = grid()->type(s->carModel(info.car));
     } else if (name == "getVehicle") {
+        if (const auto car = grid()->carOf(id)) {
+            result = object(car);
+            return true;
+        }
         for (const Transit::Line& l : s->transit().lines())
             for (const Transit::Vehicle& v : l.vehicles)
                 if (std::any_of(v.aboard.begin(), v.aboard.end(), [&](const auto& p) { return p.citizen == id; })) {
@@ -527,7 +632,7 @@ bool GridCitizen::call(Interpreter& in, const std::string& name, const Args& a, 
                     return true;
                 }
     } else if (name == "getCharacter") {
-        // People on foot are not objects for the scripts yet.
+        result = object(grid()->walkerOf(id));
     } else if (name == "usedTransport") {
         const unsigned used = ride ? ride->used : 0;
         result = a.empty() ? count(static_cast<std::size_t>(std::popcount(used))) : Value((used >> arg(a, 0).toInt() & 1u) != 0);

@@ -96,7 +96,26 @@ bool Quat::operate(char op, const Value& other, bool left, Value& result) {
     return false;
 }
 
+namespace {
+
+/// A camera's currentPosition: where it is while it glides to its position.
+/// OpenCiM's cameras are where they are told at once, so it is the position
+/// (ui.script reads it and sets it to pan the view).
+bool cameraPosition(const std::string& kind, const std::string& name) {
+    return name == "currentPosition" && (kind == "floatingCamera" || kind == "flyingCamera");
+}
+
+} // namespace
+
+void Stub::set(Interpreter& in, const std::string& name, const Value& value) {
+    Module::set(in, cameraPosition(name_, name) ? "position" : name, value);
+}
+
 Value Stub::get(Interpreter& in, const std::string& name) {
+    if (cameraPosition(name_, name)) {
+        const auto it = props.find("position");
+        return makeVector(it == props.end() ? Vec3{} : vectorOf(it->second));
+    }
     if (const auto it = props.find(name); it != props.end()) return it->second;
     try {
         return Module::get(in, name);

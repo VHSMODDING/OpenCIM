@@ -17,7 +17,7 @@ public:
     /// Draws routes and places for stops over the city, `width` x `height` points large.
     void drawOverlay(const Simulation& simulation, const City& city, const Camera& camera, float width, float height, Vec2 mouse, bool mouseFree);
     /// A click on the city. True if it was used to build.
-    bool click(Simulation& simulation);
+    bool click(Simulation& simulation, const City& city, const Camera& camera, float width, float height, Vec2 mouse);
 
     bool building() const { return building_ || laying_ || metro_ != MetroTool::None; }
     /// Escape: drops the rails' or the track's start, then leaves the tool.

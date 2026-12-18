@@ -972,6 +972,51 @@ Reported: people walk oddly, as if they froze, not smoothly; and whether they co
 - Clicking people and private cars: never done in OpenCiM (lines' vehicles, stops and buildings can be clicked). In the original, the query tool on a walker or a car opens the secondary view on the citizen (`secondaryview.script`, `citizentarget.script`): portrait, name, group, home, occupation, workplace, car, origin, destination, way of travel, pins on the map, camera following them, saving a customer profile. Not built yet.
 - Tests: the pedestrian and walk tests pass.
 
+### 2026-12-18 - Version 0.9 begins: people and cars can be clicked, realistic trips
+
+New version 0.9, "Living city" (ROADMAP.md): the citizens as the player sees and follows them.
+
+- **Clicking people and cars**, as in the original: with the query tool, a walker or a car on the road opens the secondary view on its citizen. The game's own scripts do the rest (`secondaryview.script`, `citizentarget.script`, `bubbletarget.script`, `profiles.script`): portrait, name, group, home, occupation, workplace, car, origin, destination, way of travel, pins on the map, the camera following the person, saving a customer profile.
+  - New objects for the scripts: `GridCar` (a citizen's car on the road, `isVehicle`, `getCitizen`, `getID`, `getModel`) and `GridCharacter` (someone walking, `isCharacter`, `getCitizen`, `getID`, `getModel`); passers-by have no citizen and show their model only. Each walk has a number of its own (`Pedestrians::Person::serial`) so that its object stays the same while it lasts.
+  - `citizen.getCharacter()` and `getVehicle()` now give the walk and the car; the citizens the scripts hold hear `onSpawnCharacter`, `onSpawnVehicle` and `onIdle` when what carries them changes; a car or a walk ends with `onDestroy`, and the camera lets it go.
+  - The pointer picks the closest thing on the screen among the lines' vehicles, the cars, the walkers and the stops (OpenCiM's own way, as before; the engine asks its renderer).
+- **Realistic time, trips** (OpenCiM's option only; the original's time is unchanged): a second of play is about a minute of the day while vehicles move in real time, so a jam lasted hours.
+  - A trip is seen for at most an hour and a half of the day (2 min 15 s at 24 min a day), then ends at once, as the original ends the walks it does not show; a driver standing a minute of play leaves the car (150 s otherwise, as before).
+  - People leave for work a quarter of an hour plus their trip ahead of the start: a straight line 30 % longer, at 1.5 m/s on foot, 9 by car, 7 by line (assumed paces).
+  - Shifts end within an hour either side of their length; workers go out between 18 and 22 h.
+
+Checks:
+
+- `rhythm` on Helsinki, Tuesday 15 January 1980, 24 min a day: cars on the road at 3-4 h 12 (744 before), standing at night 0 (353 to 622 before); car departures 483 at 7-8 h, 192 at 8-9 h, 120 to 170 in the morning, rising from 13 h to 614 at 18-19 h and 693 at 19-20 h, 56 at 2-3 h. The evening stays busier than the morning: going home, the shops and going out add up.
+- In a Helsinki sandbox through the game's scripts: a walker selected shows "Simo Sointu", on foot, home "Immeuble d'appartements"; a driver "Mika Miekkasalmi", hatchback, works at the hospital; no script error.
+- New test: in a sandbox, the query tool and real mouse clicks on a walker and on a car on the screen; the secondary view takes their citizen (name, home, car), follows the car as it drives; no script error.
+- Full suite: 139 of 141 passed (90,317 checks). The two failures were there before: the saved company accounts and the dock placement test.
+
+Missing or still assumed:
+
+- The trip limit, the minute of standing and the paces are OpenCiM's: the original has no time of day.
+- A car whose trip ends early vanishes where it is, as the walks over 250 m do in the original.
+- The mood icon over a selected person (`getCharacterMoodTracer`) is not shown yet.
+
+### 2026-12-18 - Study: what the map editor still needs
+
+Asked: finish the map editor (version 0.8). Measured with `opencim-cli ui-run` in the French interface.
+
+Works today:
+
+- Main menu, Map editor: New map opens "Caractéristiques de la carte" (name, location, first year, size, description); OK loads the editor on an empty 768 x 768 map with the game's toolbars, no script error. Load a map lists `userdata/maps/*.grid`, as the original (empty until a map is saved).
+- Tools already built for games and shared by the editor: selection, metro tracks and stations, tram rails, bus and tram stops, docks, heliports, bulldozer (on what the player built).
+
+Missing (`editor.script`, `main.script`):
+
+- Terrain: raise and lower, level, soften (GRIDMODE 2, 3, 4) with the size and level bars; water on and off (13); pavements (15), fields (16), ruins (19); trees one by one and by brush (14).
+- Roads (5, 18, 11, 12): alleys, small and large roads, avenues, expressways and ramps, crossings, bridges and tunnels, railway tracks; each piece chosen from its neighbours (straight, turns, junctions, diagonals, slopes, dead ends), then the road network rebuilt so that traffic takes them.
+- Objects: buildings, props and markers from the object menus (7), renaming (20), variations (21); the bulldozer on everything of the map.
+- Saving: the map (`userdata/maps/NAME.grid`), its `.scenario` (location, first date, description) and its `.timeline`; the map settings of a loaded map; Play this map.
+- Timeline: each action is kept with the date of the time bar (that is how the original's maps grow by year), undo (`removeLastAction` then the map loaded again with the actions so far), the time bar's days. Reading timelines exists; writing new actions does not.
+
+Proposed order: 1. objects, bulldozer, renaming, saving, loading and playing a map; 2. terrain, water, pavements, fields, ruins, trees; 3. roads, bridges, tunnels, railways and the network; 4. timeline and undo. Each tool follows the engine's rules, read in GSystem.dll first.
+
 ### Current project status
 
 | Version | Status |
@@ -983,6 +1028,7 @@ Reported: people walk oddly, as if they froze, not smoothly; and whether they co
 | 0.5 | Completed: finances, loans, breakdowns, depot, transfers, transport mode choice, trams, rails, metro, boats, helicopters, Tokyo's monorail, realistic city and realistic time options |
 | 0.6 | Completed: interpreter, menus, gameplay, graphics, vehicles and lines, construction and demolition tools, docks and heliports, underground view, saving, secondary view, minimap and its data modes, panels (roads move to the editor in 0.8) |
 | 0.8 | In progress: scenarios and campaign launch, completing a scenario leads to the next, cities grow with their timelines, every scenario task starts and checks without errors; remaining work includes objectives achieved through gameplay, complete original saves (passengers, citizens, vehicles in transit) and the map editor |
+| 0.9 | In progress: walkers and cars can be clicked with their citizen's details, realistic time without endless jams |
 | 1.0 | Not started |
 
 ### Next step

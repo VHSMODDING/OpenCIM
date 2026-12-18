@@ -90,6 +90,7 @@ public:
     void setLongest(float seconds) { longest_ = seconds; }
 
     const std::vector<Person>& people() const { return people_; }
+    const std::vector<Model>& models() const { return models_; }
     const Pavements& pavements() const { return pavements_; }
     Agent agent(const Person& person) const; ///< at height 0
     /// Walking speed of a citizen's model, m/s.

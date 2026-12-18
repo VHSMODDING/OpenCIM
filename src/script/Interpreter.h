@@ -117,6 +117,8 @@ public:
     Value member(const Value& object, const std::string& name);
 
 private:
+    /// The objects whose events are being handled, innermost last.
+    std::vector<std::shared_ptr<Object>> firing_;
     friend class ThreadObject;
     Value execute(const std::shared_ptr<ThreadState>& thread);
     void step(ThreadState& t);

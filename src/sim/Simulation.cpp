@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <map>
 #include <unordered_map>
+#include <unordered_set>
 
 namespace ocim {
 namespace {
@@ -72,6 +73,7 @@ Simulation::Simulation(const Vfs& vfs, const City& city, const Options& options)
         if (p.def->category.find("harbour") != std::string::npos) b.harbour += area;
     }
 
+    timelineDay_ = city.day;
     itemPlacement_.assign(map.items.size(), kNoItem);
     for (std::uint32_t i = 0; i < city.placements.size(); ++i) itemPlacement_[city.placements[i].item] = i;
 
@@ -833,8 +835,9 @@ void Simulation::build(const MetroLayout::Plan& plan) {
         const auto kind = metroKinds_.find(piece.def);
         m.shown = kind != metroKinds_.end();
         if (m.shown) m.kind = kind->second;
-        else log::warning("metro: no model for " + piece.def->name);
-        if (isMetroTrack(*piece.def) || isDockPlatform(*piece.def) || isHeliport(*piece.def)) {
+        else if (!piece.def->meshPath.empty() && piece.def->type != "GRID_ITEM_MARKER") log::warning("metro: no model for " + piece.def->name);
+        if ((isMetroTrack(*piece.def) || isDockPlatform(*piece.def) || isHeliport(*piece.def) || isCarRoad(*piece.def) || isTramTrack(*piece.def)) &&
+            !piece.def->generatedDiagonal) {
             std::tie(m.firstLane, m.laneCount) = network_->addObject(*piece.def, metroLanes(*piece.def), m.place.position, m.place.yaw, city_.map.cellSize);
             if (piece.def->stop) platforms.push_back(ids[i] & ~MetroLayout::kLaid);
         }
@@ -862,6 +865,212 @@ void Simulation::build(const MetroLayout::Plan& plan) {
     }
     transit_->leaveRemoved(*traffic_);
     collectAgents();
+}
+
+std::optional<std::uint16_t> Simulation::builtKind(const ObjectDef& def) {
+    if (const auto it = metroKinds_.find(&def); it != metroKinds_.end()) return it->second;
+    if (def.meshPath.empty() || def.type == "GRID_ITEM_MARKER" || def.type == "GRID_ITEM_SPAWNPOINT" || def.type == "GRID_ITEM_TIMER") return std::nullopt;
+    const auto kind = static_cast<std::uint16_t>(kinds_.size());
+    metroKinds_.emplace(&def, kind);
+    kinds_.push_back({&def, {}});
+    return kind;
+}
+
+namespace {
+constexpr std::uint32_t kPartFlag = 0x2000000;
+std::uint32_t cellKey(int x, int z) { return std::uint32_t(static_cast<std::uint16_t>(x)) << 16 | static_cast<std::uint16_t>(z); }
+bool sameItem(const Timeline::ItemRef& a, const Timeline::ItemRef& b, bool exact) {
+    if (a.name != b.name || a.x != b.x || a.z != b.z || (a.rotation & 3) != (b.rotation & 3)) return false;
+    return !exact || (a.height == b.height && (a.flags & kPartFlag) == (b.flags & kPartFlag));
+}
+} // namespace
+
+void Simulation::indexTimeline() {
+    const GridMap& map = city_.map;
+    if (itemGone_.size() < map.items.size()) itemGone_.resize(map.items.size());
+    if (!timelineCells_.empty()) return;
+    for (std::uint32_t i = 0; i < map.items.size(); ++i) timelineCells_[cellKey(map.items[i].x, map.items[i].z)].push_back(i);
+}
+
+std::optional<Simulation::Thing> Simulation::timelineFind(const Timeline::ItemRef& ref, bool exact) const {
+    const auto it = timelineCells_.find(cellKey(ref.x, ref.z));
+    if (it == timelineCells_.end()) return std::nullopt;
+    for (const Thing t : it->second) {
+        Timeline::ItemRef have;
+        if (t & kBuiltThing) {
+            const LaidMetro& m = metroLaid_[t & ~kBuiltThing];
+            if (m.removed || !m.ref) continue;
+            have = *m.ref;
+        } else {
+            if (t < itemGone_.size() && itemGone_[t]) continue;
+            const GridMap::Item& item = city_.map.items[t];
+            have = {city_.map.names[item.name], static_cast<std::int16_t>(item.x), item.height, static_cast<std::int16_t>(item.z), item.rotation, item.flags};
+        }
+        if (sameItem(have, ref, exact)) return t;
+    }
+    return std::nullopt;
+}
+
+Simulation::TimelineReport Simulation::applyTimeline(const Timeline& timeline, std::uint32_t to) {
+    TimelineReport report;
+    if (to <= timelineDay_) return report;
+    const auto actions = timeline.ordered(timelineDay_ + 1, to);
+    timelineDay_ = to;
+    if (actions.empty()) return report;
+    const GridMap& map = city_.map;
+    indexTimeline();
+    const Timeline::Shapes shapes = timelineShapes(city_.catalog);
+    const auto alive = [&](Thing t) {
+        if (t & kBuiltThing) return (t & ~kBuiltThing) < metroLaid_.size() && !metroLaid_[t & ~kBuiltThing].removed;
+        return t < map.items.size() && !itemGone_[t];
+    };
+    const auto nameOf = [&](Thing t) -> const std::string& {
+        return t & kBuiltThing ? metroLaid_[t & ~kBuiltThing].ref->name : map.names[map.items[t].name];
+    };
+
+    // What a day brings is laid at once, as one plan: what goes, then what comes.
+    MetroLayout::Plan plan;
+    std::vector<Timeline::ItemRef> refs; // by piece of the plan
+    std::unordered_set<Thing> going;
+    const auto pending = [&](const Timeline::ItemRef& ref, bool exact) -> std::optional<std::uint32_t> {
+        for (std::size_t i = refs.size(); i-- > 0;)
+            if (sameItem(refs[i], ref, exact)) return static_cast<std::uint32_t>(i);
+        return std::nullopt;
+    };
+    const auto take = [&](Thing t) {
+        for (const std::uint32_t id : metro_->familyOf(t, true))
+            if (alive(id) && going.insert(id).second) plan.removed.push_back(id);
+    };
+    const auto flush = [&] {
+        if (plan.pieces.empty() && plan.removed.empty()) return;
+        // The stops on what goes: the engine warns of a zoning conflict and
+        // demolishes them (forcedDemolish, FUN_10105560 in mode 1).
+        for (const std::uint32_t id : plan.removed) {
+            std::vector<std::uint32_t> sites;
+            if (const std::uint32_t site = siteOf(id); site != Transit::kNone) sites.push_back(site);
+            const auto [first, count] = id & kBuiltThing ? std::pair{metroLaid_[id & ~kBuiltThing].firstLane, metroLaid_[id & ~kBuiltThing].laneCount}
+                                                         : network_->itemLanes(id);
+            if (count)
+                for (const std::uint32_t site : stopsOn(first, count)) sites.push_back(site);
+            for (const std::uint32_t site : sites) {
+                if (std::find(report.droppedStops.begin(), report.droppedStops.end(), site) != report.droppedStops.end()) continue;
+                if (site < transit_->stops().size() && transit_->stops()[site].built) report.droppedStops.push_back(site);
+                if (siteOf(id) != site) dropStop(site);
+            }
+        }
+        for (const MetroLayout::Piece& piece : plan.pieces) builtKind(*piece.def);
+        const std::uint32_t first = metro_->nextLaid() & ~MetroLayout::kLaid;
+        build(plan);
+        for (std::size_t i = 0; i < refs.size(); ++i) {
+            metroLaid_[first + i].ref = refs[i];
+            timelineCells_[cellKey(refs[i].x, refs[i].z)].push_back(kBuiltThing | static_cast<std::uint32_t>(first + i));
+        }
+        plan = {};
+        refs.clear();
+        going.clear();
+    };
+    // FUN_10105a50: a new road or building takes the place of the trees under it.
+    const auto clearTrees = [&](const Timeline::ItemRef& ref) {
+        const auto shape = shapes(ref.name);
+        if (!shape || (shape->kind != Timeline::Shape::Way && shape->kind != Timeline::Shape::Building)) return;
+        const auto cells = [](const Timeline::Shape& s, int rotation) {
+            if (s.diagonal) return std::pair{s.width + s.length, s.width + s.length};
+            return rotation & 1 ? std::pair{s.length, s.width} : std::pair{s.width, s.length};
+        };
+        const auto [w, l] = cells(*shape, ref.rotation);
+        for (int z = ref.z - 1; z < ref.z + l; ++z)
+            for (int x = ref.x - 1; x < ref.x + w; ++x) {
+                const auto it = timelineCells_.find(cellKey(x, z));
+                if (it == timelineCells_.end()) continue;
+                for (const Thing t : it->second) {
+                    if (!alive(t) || (t & kBuiltThing && !metroLaid_[t & ~kBuiltThing].ref)) continue;
+                    const auto tree = shapes(nameOf(t));
+                    if (!tree || tree->kind != Timeline::Shape::Tree) continue;
+                    const Timeline::ItemRef other = t & kBuiltThing ? *metroLaid_[t & ~kBuiltThing].ref
+                                                                     : Timeline::ItemRef{{}, static_cast<std::int16_t>(map.items[t].x), map.items[t].height,
+                                                                                         static_cast<std::int16_t>(map.items[t].z), map.items[t].rotation, 0};
+                    if (std::abs(other.height - ref.height) > 256) continue;
+                    const auto [tw, tl] = cells(*tree, other.rotation);
+                    if (other.x < ref.x + w && ref.x < other.x + tw && other.z < ref.z + l && ref.z < other.z + tl) take(t);
+                }
+            }
+    };
+
+    std::uint32_t day = actions.front().first;
+    for (const auto& [when, a] : actions) {
+        if (when != day) {
+            flush();
+            day = when;
+        }
+        switch (a->type) {
+        case Timeline::Add:
+        case Timeline::AddChild: {
+            const ObjectDef* def = city_.catalog.find(a->item.name);
+            if (!def) {
+                ++report.skipped;
+                break;
+            }
+            MetroLayout::Piece piece{def, a->item.x, a->item.z, a->item.height, a->item.rotation & 3};
+            if (a->parent) {
+                if (const auto k = pending(*a->parent, false)) {
+                    piece.parent = *k;
+                } else if (const auto t = timelineFind(*a->parent, false)) {
+                    piece.parentId = *t;
+                } else {
+                    ++report.missing; // the engine skips it too
+                    break;
+                }
+            }
+            clearTrees(a->item);
+            plan.pieces.push_back(piece);
+            refs.push_back(a->item);
+            ++report.added;
+            break;
+        }
+        case Timeline::Remove: {
+            if (pending(a->item, false)) flush();
+            if (const auto t = timelineFind(a->item, false); t && !going.contains(*t)) {
+                take(*t);
+                ++report.removed;
+            } else {
+                ++report.missing;
+            }
+            break;
+        }
+        case Timeline::Label8:
+        case Timeline::Label16:
+            if (pending(a->item, true)) flush();
+            if (const auto t = timelineFind(a->item, true)) {
+                labels_[*t] = a->label;
+                ++report.labelled;
+            } else {
+                ++report.missing;
+            }
+            break;
+        default:
+            ++report.skipped; // ground strokes, water and flags: not during the game here
+            break;
+        }
+    }
+    flush();
+    return report;
+}
+
+std::optional<std::uint32_t> Simulation::timelineConflict(const Timeline& timeline, std::uint32_t from, std::uint32_t to) {
+    indexTimeline();
+    for (const auto& [day, a] : timeline.ordered(from, to)) {
+        if (a->type != Timeline::Remove) continue;
+        const auto t = timelineFind(a->item, false);
+        if (!t) continue;
+        for (const std::uint32_t id : metro_->familyOf(*t, true)) {
+            const auto [first, count] = id & kBuiltThing ? std::pair{metroLaid_[id & ~kBuiltThing].firstLane, metroLaid_[id & ~kBuiltThing].laneCount}
+                                                         : network_->itemLanes(id);
+            if (!count) continue;
+            for (const std::uint32_t site : stopsOn(first, count))
+                if (!transit_->stops()[site].original && conflicts_.insert(site).second) return site;
+        }
+    }
+    return std::nullopt;
 }
 
 std::size_t Simulation::metroPieces() const {
@@ -1112,7 +1321,8 @@ GridMap Simulation::saveMap() const {
             const std::uint32_t parent = kept[item.parent - 1];
             item.parent = parent == kNoItem ? 0 : parent + 1;
         }
-        kept[i] = add(item, labelled ? old.labels[i] : std::string());
+        const auto given = labels_.find(static_cast<Thing>(i)); // the timeline's, since the start
+        kept[i] = add(item, given != labels_.end() ? given->second : labelled ? old.labels[i] : std::string());
     }
 
     // Rails belong to the road under them, as in the original's saved games.
@@ -1153,6 +1363,13 @@ GridMap Simulation::saveMap() const {
         const LaidMetro& m = metroLaid_[k];
         if (m.removed || !m.place.def) continue;
         GridMap::Item item = itemOf(m.place, map.cellSize);
+        if (m.ref) { // as the timeline gave it
+            item.x = static_cast<std::uint16_t>(m.ref->x);
+            item.z = static_cast<std::uint16_t>(m.ref->z);
+            item.height = m.ref->height;
+            item.rotation = static_cast<std::uint8_t>(m.ref->rotation & 3);
+            item.flags = m.ref->flags;
+        }
         item.name = named(m.place.def->name);
         const std::uint32_t parent = metro_->parentOf(k | MetroLayout::kLaid);
         if (parent != MetroLayout::kNone) {
@@ -1160,10 +1377,11 @@ GridMap Simulation::saveMap() const {
             const std::uint32_t at = p != laidItem.end() ? p->second : parent & MetroLayout::kLaid || parent >= kept.size() ? kNoItem : kept[parent];
             if (at != kNoItem) {
                 item.parent = at + 1;
-                item.flags |= GridMap::Item::kPart;
+                if (!m.ref) item.flags |= GridMap::Item::kPart;
             }
         }
-        laidItem[k] = add(item, {});
+        const auto given = labels_.find(kBuiltThing | k);
+        laidItem[k] = add(item, given != labels_.end() ? given->second : std::string());
         if (m.site != Transit::kNone) siteItem[m.site] = laidItem[k];
     }
 

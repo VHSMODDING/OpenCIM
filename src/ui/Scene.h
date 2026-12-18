@@ -45,11 +45,38 @@ public:
     }
 };
 
+/// `$window.video.new_textureTarget(width, height, ...)`: a picture that the
+/// viewport it is added to as an effect draws into. getTexture gives it.
+class TextureTarget : public Stub {
+public:
+    TextureTarget(UiEngine& engine, std::shared_ptr<TextureRef> texture) : Stub(engine, "textureTarget"), texture(std::move(texture)) {}
+    Value get(script::Interpreter& in, const std::string& name) override;
+    bool call(script::Interpreter& in, const std::string& name, const std::vector<Value>& args, Value& result) override;
+    std::shared_ptr<TextureRef> texture;
+};
+
 /// `new_scene()`: holds the grid and the parts of the 3D view.
 class Scene : public Stub {
 public:
     explicit Scene(UiEngine& engine) : Stub(engine, "scene") { visible = true; }
     bool call(script::Interpreter& in, const std::string& name, const std::vector<Value>& args, Value& result) override;
+};
+
+/// `new_object(scene)` and `new_fixedCamera(scene)`: a model, or the camera,
+/// of a small 3D scene of the interface (the trams of the main menu). Kept
+/// as values for the renderer; other calls go to Stub.
+class SceneObject : public Stub {
+public:
+    SceneObject(UiEngine& engine, std::string name) : Stub(engine, std::move(name)) {}
+    Value get(script::Interpreter& in, const std::string& name) override;
+    void set(script::Interpreter& in, const std::string& name, const Value& value) override;
+    bool call(script::Interpreter& in, const std::string& name, const std::vector<Value>& args, Value& result) override;
+    std::string mesh;         ///< loadFromFile, without the leading slash
+    Vec3 position;
+    Quat orientation;
+    std::uint32_t color = 0;  ///< colorize, ARGB; 0: none
+    float fov = 60;           ///< cameras: degrees, top to bottom (assumed)
+    float minDistance = 1, maxDistance = 1000;
 };
 
 Vec3 vectorOf(const Value& v);

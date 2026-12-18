@@ -2,6 +2,7 @@
 #include "game/City.h"
 
 #include "core/Log.h"
+#include "core/Text.h"
 #include "game/Palettes.h"
 
 #include <set>
@@ -83,8 +84,52 @@ GridMap::Item itemOf(const Placement& p, float cellSize) {
     return item;
 }
 
+Timeline::Shapes timelineShapes(const ObjectCatalog& catalog) {
+    return [&catalog](const std::string& name) -> std::optional<Timeline::Shape> {
+        const ObjectDef* def = catalog.find(name);
+        if (!def) return std::nullopt;
+        Timeline::Shape s;
+        s.width = def->width;
+        s.length = def->length;
+        s.diagonal = def->generatedDiagonal;
+        if (def->type == "GRID_ITEM_TREE") s.kind = Timeline::Shape::Tree;
+        else if (def->type == "GRID_ITEM_BUILDING") s.kind = Timeline::Shape::Building;
+        else if (def->type != "GRID_ITEM_MARKER" && def->type != "GRID_ITEM_SPAWNPOINT" && def->type != "GRID_ITEM_TIMER" && def->type != "GRID_ITEM_NONE" &&
+                 def->type != "GRID_ITEM_SUBWAY_METRO" && !def->type.empty())
+            s.kind = Timeline::Shape::Way;
+        return s;
+    };
+}
+
 City City::load(const Vfs& vfs, std::string_view mapPath) {
-    City city(GridMap::parse(vfs.read(mapPath)), ObjectCatalog::forMap(vfs, mapPath));
+    return build(GridMap::parse(vfs.read(mapPath)), ObjectCatalog::forMap(vfs, mapPath), vfs, mapPath);
+}
+
+City City::load(const Vfs& vfs, std::string_view mapPath, std::uint32_t day) {
+    GridMap map = GridMap::parse(vfs.read(mapPath));
+    ObjectCatalog catalog = ObjectCatalog::forMap(vfs, mapPath);
+    const std::string timelinePath = stripExtension(mapPath) + ".timeline";
+    std::uint32_t at = 0;
+    if (vfs.exists(timelinePath)) {
+        try {
+            const Timeline timeline = Timeline::parse(vfs.read(timelinePath));
+            at = std::max(day, timeline.savedDay);
+            if (day > timeline.savedDay) {
+                const Timeline::Report r = timeline.apply(map, timeline.savedDay + 1, day, timelineShapes(catalog));
+                log::info("timeline " + timelinePath + ": days " + std::to_string(timeline.savedDay + 1) + " to " + std::to_string(day) + ", " +
+                          std::to_string(r.added) + " objects added, " + std::to_string(r.removed) + " removed, " + std::to_string(r.missing) + " not found");
+            }
+        } catch (const std::exception& e) {
+            log::warning("timeline " + timelinePath + ": " + e.what());
+        }
+    }
+    City city = build(std::move(map), std::move(catalog), vfs, mapPath);
+    city.day = at;
+    return city;
+}
+
+City City::build(GridMap gridMap, ObjectCatalog objects, const Vfs& vfs, std::string_view mapPath) {
+    City city(std::move(gridMap), std::move(objects));
     city.path = mapPath;
     static std::uint64_t loaded = 0;
     city.serial = ++loaded;

@@ -86,8 +86,13 @@ public:
     Value method(const std::shared_ptr<Object>& object, const std::string& name) const;
     /// Runs the handlers set for an event of the object. `filter` is the
     /// value between brackets (a key's name), null for events without one.
-    /// Returns how many ran.
-    int fire(const std::shared_ptr<Object>& object, const std::string& event, const Value& filter = Value(), const std::vector<Value>& args = {});
+    /// Returns how many ran. Handlers set after `handlersBefore` (a value of
+    /// handlerSerial()) are left out: an input event reaches only those set
+    /// before it happened.
+    int fire(const std::shared_ptr<Object>& object, const std::string& event, const Value& filter = Value(), const std::vector<Value>& args = {},
+             std::uint64_t handlersBefore = UINT64_MAX);
+    /// The number of event handlers set so far.
+    std::uint64_t handlerSerial() const { return handlerSerial_; }
 
     /// Lets the threads go on: `skip_frame` returns `seconds`.
     void update(double seconds);
@@ -122,6 +127,7 @@ private:
     void report(const std::string& what);
 
     std::unordered_map<std::string, Native> natives_;
+    std::uint64_t handlerSerial_ = 0;
     std::unordered_map<std::string, Value> constants_;
     std::unordered_map<std::string, std::shared_ptr<Unit>> units_;
     std::list<std::shared_ptr<ThreadState>> threads_;

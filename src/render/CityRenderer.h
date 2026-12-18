@@ -64,14 +64,52 @@ public:
     void hideItem(std::uint32_t item);
     /// Objects of the map shown in red, by their index in GridMap::items; the others no longer are.
     void markItems(const std::vector<std::uint32_t>& items);
+    /// Objects of the map with a colour laid over them (a data mode of the
+    /// small map): items and 0xAARRGGBB, the alpha saying how much. The others lose theirs.
+    void overlayItems(const std::vector<std::pair<std::uint32_t, std::uint32_t>>& items);
     /// Shows one .object file alone. Returns its radius in metres.
     float setSingleObject(const std::string& meshPath);
     void clear();
 
+    /// Models placed freely, as a 3D scene of the interface has them (the
+    /// trams of the main menu). Replaces those of the last call. `tint`
+    /// colours them all (colorize); cut-out textures stay cut out.
+    struct Loose {
+        std::string mesh;
+        Vec3 position;
+        float yaw = 0;
+        Vec3 tint{1, 1, 1};
+    };
+    void setLoose(const std::vector<Loose>& objects);
+    /// Draws the objects only, over what the window already shows, in the
+    /// rectangle at `x`, `y` (pixels from the bottom left).
+    RenderStats drawOver(const Camera& camera, int x, int y, int width, int height, const RenderOptions& options);
+
     RenderStats draw(const Camera& camera, int width, int height, float seconds, const RenderOptions& options);
 
+    /// Draws the city as `camera` sees it into the bottom left `width` x
+    /// `height` pixels of a picture of `textureWidth` x `textureHeight`, as the
+    /// game's render targets are, and gives that picture's GL texture. Call it
+    /// after draw(): it uses the shadows of the main view.
+    GLuint drawToTexture(const Camera& camera, int textureWidth, int textureHeight, int width, int height, float seconds, const RenderOptions& options);
+
+    /// Draws the loose models alone (setLoose) into a picture of `width` x
+    /// `height` on a clear background, and reads it back: RGBA bytes, rows
+    /// from the bottom.
+    std::vector<std::uint32_t> drawLooseToPixels(const Camera& camera, int width, int height, const RenderOptions& options);
+
 private:
-    struct Instance { float x, y, z, yaw, scaleX, scaleZ, pitch, red, green, blue; };
+    GLuint shotTarget_ = 0, shotTexture_ = 0, shotDepth_ = 0;
+    int shotWidth_ = 0, shotHeight_ = 0;
+    void drawScene(const Camera& camera, float aspect, float seconds, const RenderOptions& options, GLuint shadowMap, RenderStats& stats);
+    GLuint lastShadows_ = 0;
+    GLuint snapTarget_ = 0, snapTexture_ = 0, snapDepth_ = 0;
+    int snapWidth_ = 0, snapHeight_ = 0;
+
+    struct Instance {
+        float x, y, z, yaw, scaleX, scaleZ, pitch, red, green, blue;
+        float overlay[4] = {0, 0, 0, 0}; ///< colour laid over, and how much
+    };
     struct Part {
         GLsizei count = 0;
         std::uint32_t first = 0;
@@ -92,6 +130,7 @@ private:
     };
     static constexpr float kMark = 4; ///< added to the tint of what is shown in red
     std::vector<std::uint32_t> marked_;
+    std::vector<std::pair<std::uint32_t, std::uint32_t>> overlaid_;
     std::unordered_map<std::uint32_t, std::pair<std::size_t, std::size_t>> itemInstance_; ///< item: batch, instance
     struct Batch {
         const GpuMesh* mesh = nullptr;
@@ -121,7 +160,7 @@ private:
     const GpuMesh* loadMesh(const std::string& path);
     /// `mesh`: the main or the lighter one of `object`; `vertices`: its own, or a pose.
     void upload(GpuMesh& target, const ObjectMesh& object, const Mesh& mesh, const std::vector<Vertex>& vertices);
-    std::vector<Part> loadParts(const GpuMesh& mesh, const std::string& meshPath, const ObjectDef* def, unsigned variation);
+    std::vector<Part> loadParts(const GpuMesh& mesh, const std::string& meshPath, const ObjectDef* def, unsigned variation, bool tint = false);
     void drawTerrain(const Camera& camera, const Frustum& frustum, RenderStats& stats);
     void drawWater(float seconds, bool underground, RenderStats& stats);
     /// Blocks dug out for the underground view, from the tunnels there are now.
@@ -160,6 +199,7 @@ private:
 
     std::unordered_map<std::string, GpuMesh> meshes_;
     std::vector<Batch> batches_;
+    std::unordered_map<std::string, std::size_t> looseBatch_; ///< see setLoose
     std::vector<std::size_t> agentBatch_; ///< first batch of each agent kind
     std::vector<Instance> visible_;
     GLuint instanceBuffer_ = 0;

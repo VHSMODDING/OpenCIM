@@ -16,9 +16,11 @@
 #include "sim/Transit.h"
 
 #include <array>
+#include <map>
 #include <memory>
 #include <optional>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace ocim {
@@ -209,6 +211,32 @@ public:
     float stopAppeal(std::uint32_t site, std::uint8_t look) const;
     std::optional<Agent> stopAgent(std::uint32_t site, std::uint8_t look) const;
 
+    /// The map's timeline during the game (game.script's onDay, FUN_10105560 in
+    /// mode 0): the changes of the days after timelineDay() up to `to`. What is
+    /// added is laid as the player's pieces are, without paying; what is removed
+    /// goes as with the bulldozer. Ground strokes and flags are left out (*assumed*).
+    struct TimelineReport {
+        std::size_t added = 0, removed = 0, labelled = 0, missing = 0, skipped = 0;
+        std::vector<std::uint32_t> droppedStops; ///< stops of the player that stood on what went
+    };
+    TimelineReport applyTimeline(const Timeline& timeline, std::uint32_t to);
+    /// A stop of the player that a removal of [from, to] will take away, each
+    /// reported once: the engine's zoning conflict (FUN_10105560 in mode 1, which
+    /// marks the planned items). Only removals are looked at (*assumed*).
+    std::optional<std::uint32_t> timelineConflict(const Timeline& timeline, std::uint32_t from, std::uint32_t to);
+    /// The last day of the timeline in the city: the map's own at the start.
+    std::uint32_t timelineDay() const { return timelineDay_; }
+    /// Whether an item of the map was taken away.
+    bool gone(std::uint32_t item) const { return item < itemGone_.size() && itemGone_[item]; }
+    /// Where a laid piece stands, markers included, or none once removed.
+    std::optional<Placement> laidPlace(Thing thing) const {
+        const std::uint32_t i = thing & ~kBuiltThing;
+        if (!(thing & kBuiltThing) || i >= metroLaid_.size() || metroLaid_[i].removed || !metroLaid_[i].place.def) return std::nullopt;
+        return metroLaid_[i].place;
+    }
+    /// Labels the timeline gave since the start, by thing, in the order of the things.
+    const std::map<Thing, std::string>& timelineLabels() const { return labels_; }
+
     std::size_t suggestedDrivers() const { return suggestedDrivers_; }
 
     float hour() const { return hour_; } ///< 0 to 24
@@ -254,6 +282,7 @@ private:
         std::uint32_t firstLane = 0, laneCount = 0;
         std::uint32_t site = Transit::kNone; ///< of a platform
         bool removed = false;
+        std::optional<Timeline::ItemRef> ref; ///< as the timeline added it
     };
     std::unique_ptr<MetroLayout> metro_;
     std::vector<LaidMetro> metroLaid_; ///< by id, without MetroLayout::kLaid
@@ -261,6 +290,15 @@ private:
     mutable std::unordered_map<const ObjectDef*, std::vector<RoadNetwork::TileLane>> metroLanes_;
     std::vector<std::uint32_t> removedItems_;
     std::vector<bool> itemGone_;
+    std::uint32_t timelineDay_ = 0;
+    std::map<Thing, std::string> labels_;
+    std::unordered_set<std::uint32_t> conflicts_; ///< stops already reported by timelineConflict
+    std::unordered_map<std::uint32_t, std::vector<Thing>> timelineCells_; ///< map items and the timeline's pieces, by cell
+    void indexTimeline();
+    /// The thing an action of the timeline names, among those still standing.
+    std::optional<Thing> timelineFind(const Timeline::ItemRef& ref, bool exact) const;
+    /// The kind that shows a model laid during the game, made if needed.
+    std::optional<std::uint16_t> builtKind(const ObjectDef& def);
     std::vector<std::uint32_t> itemPlacement_; ///< index in City::placements by item, kNoItem if none
     void hideItem(std::uint32_t item);
     /// Takes away and adds the pieces of a plan, without paying.

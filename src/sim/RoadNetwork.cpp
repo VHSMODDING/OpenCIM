@@ -333,7 +333,7 @@ RoadNetwork RoadNetwork::build(const Vfs& vfs, const City& city) {
             }
         }
         const auto lanes = network.addObject(*p.def, it->second, p.position, p.yaw, city.map.cellSize);
-        if (!isCarRoad(*p.def)) network.itemLanes_[p.item] = lanes;
+        network.itemLanes_[p.item] = lanes;
     }
     network.addWater(city.map);
     network.addFlights(city.map.cellSize);

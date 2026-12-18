@@ -55,6 +55,7 @@ public:
     /// their job at each plan, chances of the reasons, weight of prices.
     void setJoblessRate(int percent) { joblessRate_ = static_cast<std::uint32_t>(std::clamp(percent, 0, 100)); }
     CitizenRules& rules() { return rules_; }
+    const CitizenRules& rules() const { return rules_; }
 
     /// The eras whose cars are in use (`modelMask` of the scripts). Who owns
     /// another car changes it little by little.
@@ -74,6 +75,10 @@ public:
     void moveStop(std::uint32_t from, std::uint32_t to) {
         for (auto& [citizen, journey] : journeys_) journey.moveStop(from, to);
     }
+
+    /// setClusterData of the scenarios: a value for each cell of the map, z * width + x.
+    /// Citizens then only work and visit where the value is that of their home.
+    void setClusters(std::vector<std::uint8_t> clusters);
 
     std::size_t count() const { return citizens_.size(); }
     std::size_t owners() const { return owners_; }
@@ -108,6 +113,9 @@ public:
         std::uint32_t home = kNowhere, work = kNowhere, start = kNowhere, target = kNowhere;
     };
     Info info(std::uint32_t citizen) const;
+    /// How much the people of a building, by its index in the city's
+    /// placements, take the lines: 0 to 15 (FUN_100d18f0), 0 if nobody lives there.
+    unsigned popularity(std::uint32_t placement) const;
     /// Trips by line ended since the last call, and the kinds of line taken, a bit each.
     struct Ride { std::uint32_t citizen = 0, start = kNowhere, target = kNowhere; std::uint8_t used = 0; };
     std::vector<Ride> takeRides() { return std::exchange(rides_, {}); }
@@ -125,6 +133,10 @@ private:
         std::uint32_t placement = kNowhere; ///< in the city
         std::array<Places::Duty, kCitizenKinds> duties;
         std::array<std::uint16_t, kCitizenKinds> works;
+        std::uint8_t barred = 0; ///< kinds that never visit it
+        std::uint32_t cell = 0;  ///< z * width + x of its item
+        /// Trips from there by line and otherwise since popularity was last set (FUN_100d18f0).
+        std::uint8_t lineTrips = 0, otherTrips = 0, popularity = 0;
     };
     /// Buildings to draw from, by number of places.
     struct Pool {
@@ -149,8 +161,11 @@ private:
     /// Draws a vehicle for a duty, or an own car (None): a model, -1 for no car.
     std::int16_t drawVehicle(const Citizen& c, Visit duty);
     /// Draws a building by its places, favouring those close to home.
-    std::uint32_t near(const Pool& pool, std::uint32_t home);
+    std::uint32_t near(const Pool& pool, std::uint32_t home, std::uint8_t kind);
+    /// A trip set out from a building, by line or not.
+    void countTrip(std::uint32_t building, bool byLine);
     bool closeEnough(std::uint32_t home, std::uint32_t place);
+    std::uint8_t cluster(const Building& b) const { return b.cell < clusters_.size() ? clusters_[b.cell] : 0; }
     void findWork(Citizen& c);
     void dismiss(Citizen& c);
     void makePlan(Citizen& c);
@@ -169,6 +184,8 @@ private:
     std::uint32_t joblessRate_ = 2; ///< economy.script with a fair economy
     Tint tint_;
     std::vector<Building> buildings_;
+    std::vector<std::uint8_t> clusters_;
+    std::unordered_map<std::uint32_t, std::uint32_t> byPlacement_; ///< building of a placement
     std::array<Pool, kVisitKinds> visits_;
     std::vector<ParkingSpot> parking_;
     std::vector<Choice> choices_;

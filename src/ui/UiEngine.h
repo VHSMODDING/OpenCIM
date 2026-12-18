@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
+#include "core/Math.h"
 #include "script/Interpreter.h"
 #include "ui/Controls.h"
 #include "ui/Sound.h"
@@ -11,6 +12,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace ocim::ui {
@@ -120,6 +122,25 @@ public:
     /// Seconds updated so far: what the timer of the shaders says.
     double seconds() const { return seconds_; }
 
+    /// A picture a script asked for with renderViewport: the models of a small
+    /// scene seen from its camera, drawn by the embedding into `texture`
+    /// (its pixels, rows from the bottom as the engine's render targets).
+    struct SceneShot {
+        struct Model {
+            std::string mesh; ///< .object file, without the leading slash
+            Vec3 position;
+            float yaw = 0;
+            std::uint32_t color = 0; ///< colorize, ARGB; 0: none
+        };
+        std::shared_ptr<TextureRef> texture;
+        std::vector<Model> models;
+        Vec3 target; ///< the camera's, as an orbit
+        float tilt = 0, direction = 0, distance = 10, fovDegrees = 60, farPlane = 1000;
+    };
+    void addSceneShot(SceneShot shot);
+    /// The pictures asked for since the last call; the embedding draws them.
+    std::vector<SceneShot> takeSceneShots() { return std::exchange(sceneShots_, {}); }
+
     /// Extra natives an embedding adds (the city, sounds). Called by start()
     /// after the engine's own.
     std::function<void(UiEngine&)> extend;
@@ -152,6 +173,7 @@ private:
     int width_ = 1024, height_ = 768;
     SoundOutput* output_ = nullptr;
     std::map<std::string, int> stubbed_;
+    std::vector<SceneShot> sceneShots_;
     std::vector<std::pair<std::weak_ptr<script::Object>, std::function<void(double)>>> tickers_;
     bool sounds_ = false;
     float master_ = 1, listener_ = 1;

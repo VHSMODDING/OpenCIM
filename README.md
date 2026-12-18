@@ -23,7 +23,7 @@ OpenCiM reimplements the game engine and loads the cities, vehicles, textures an
 
 OpenCiM is an independent community project, in the spirit of other open-source game engine reimplementations. It uses C++20, SDL3 and OpenGL 4.1, with a shared engine for the graphical application and command-line tools.
 
-The [development journal](port-project.md), written in French, records the work as it progresses.
+The [development journal](port-project.md) records the work as it progresses.
 
 ---
 

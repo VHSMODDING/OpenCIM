@@ -66,7 +66,11 @@ private:
     MachineDef def_;
     std::string path_;
     int current_ = -1;
-    int previous_ = -1; ///< the last named state left, for back transitions
+    /// The named states that led to the current one, oldest first, for back
+    /// transitions. Coming again to a state of the list forgets those after
+    /// it: Settings > Graphics > the restart message > Settings, then back,
+    /// goes to what opened Settings, not to the message.
+    std::vector<int> history_;
     unsigned visit_ = 0; ///< counts arrivals, so an old timeout does nothing
 };
 

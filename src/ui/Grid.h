@@ -4,6 +4,7 @@
 #include "sim/Simulation.h"
 #include "ui/Scene.h"
 #include "ui/TransitObjects.h"
+#include "ui/UiEngine.h"
 
 #include <map>
 #include <optional>
@@ -28,6 +29,14 @@ public:
     /// The loaded city, or null before loadFromFile.
     City* city() const { return city_.get(); }
     Simulation* simulation() const { return sim_.get(); }
+    /// The timeline of the map (`$timeline.applyChanges`): while the city has not
+    /// run yet, it is loaded again as it is on that day. Returns whether it was.
+    bool timelineTo(script::Interpreter& in, std::uint32_t day);
+    /// Once the city runs: the changes up to `to` happen in it (game.script's
+    /// onDay). The stops they take away fire forcedDemolish. With `ahead`, also
+    /// where the plans of the next days meet a stop of the player, or undefined.
+    script::Value applyTimeline(script::Interpreter& in, const Timeline& timeline, std::uint32_t to, std::uint32_t ahead);
+    bool running() const { return ran_; }
     /// Simulates `seconds` of the scene, times the speed of the game
     /// (`timeSpeed`: 0, 1, 4 or 10).
     void advance(double seconds);
@@ -40,10 +49,12 @@ public:
     /// turned by `orientation` around `position` at `offset` distance.
     struct View {
         Vec3 target;
-        float tilt = 0.855f, direction = 0, distance = 150, fovDegrees = 40;
+        float tilt = 0.855f, direction = 0, distance = 150, fovDegrees = 40, farPlane = 0;
     };
     /// The view of the visible viewport that shows this grid's scene, if any.
     std::optional<View> view() const;
+    /// What a camera of the scripts sees (new_floatingCamera), in map metres.
+    std::optional<View> cameraView(const Stub& camera) const;
 
     /// Types given by loadGridObject: name, model, lower detail model.
     struct ObjectType {
@@ -81,6 +92,9 @@ public:
     std::vector<Agent> preview;
     /// What the player's tool would take away of the map, to mark it in the view: indices in GridMap::items.
     std::vector<std::uint32_t> marked;
+    /// In a data mode of `viewMode`, the colour laid over each object of the
+    /// map that has a value: items and 0xAARRGGBB. Brought up to date once a second.
+    const std::vector<std::pair<std::uint32_t, std::uint32_t>>& dataOverlay();
     /// A piece that is only shown, for the tool that builds it.
     std::shared_ptr<GridPiece> plannedPiece(const Placement& placement);
     /// The object of something that stands in the city, or null.
@@ -103,9 +117,11 @@ public:
     Simulation::Thing pickThing(float x, float y) const;
     /// What the player points at: a vehicle, a stop or a building.
     std::shared_ptr<GridThing> pick(float x, float y, bool stopsOnly);
+    /// Size of the main view in window points, if there is one.
+    std::optional<std::pair<float, float>> viewSize() const;
 
 private:
-    bool load(script::Interpreter& in, const std::string& path);
+    bool load(script::Interpreter& in, const std::string& path, std::optional<std::uint32_t> day = std::nullopt);
     void makeLines();
     /// Makes the objects of new stops and tells the scripts (transportStopCreated).
     void makeStops();
@@ -122,7 +138,11 @@ private:
     void describe(script::Interpreter& in, const std::shared_ptr<Stub>& type, const std::string& model, const std::string& source, const std::vector<Value>& args);
 
     std::unique_ptr<City> city_;
-    std::string picture_; ///< the map seen from above (<map>.dds), or ""
+    std::string path_;  ///< the map loaded
+    bool ran_ = false;  ///< whether the city has lived since it was loaded
+    std::vector<std::pair<std::uint32_t, std::uint32_t>> overlay_;
+    std::int64_t overlayMode_ = 0;
+    double overlayTime_ = -1;
     std::unique_ptr<Simulation> sim_;
     std::shared_ptr<GridLink> link_;
     std::shared_ptr<Stub> citizens_;
@@ -132,6 +152,7 @@ private:
     std::unordered_map<std::uint32_t, std::shared_ptr<GridPlace>> places_;
     std::unordered_map<std::uint32_t, std::weak_ptr<GridCitizen>> people_;
     std::unordered_map<std::uint32_t, std::shared_ptr<GridPiece>> pieces_; ///< by Simulation::Thing
+    std::unordered_map<std::uint32_t, std::shared_ptr<GridPiece>> markers_; ///< by item
     mutable std::uint64_t projected_ = 0; ///< the frame projection_ is for
     mutable std::optional<Projection> projection_;
     std::map<std::string, ObjectType> types_;
@@ -139,6 +160,7 @@ private:
     double timeSpeed_ = 1;
     bool disableEvents_ = false;
     unsigned modelMask_ = 0;
+    std::uint32_t draw_ = 1; ///< random draws of getRandomItem
 };
 
 /// A type of object a map may use (loadGridObject): its size, places and
@@ -146,6 +168,8 @@ private:
 class GridType : public Stub {
 public:
     using Stub::Stub;
+    std::string model;       ///< its mesh, as loadGridObject gives it
+    std::uint32_t color = 0; ///< colorize, ARGB; 0: none
     Value get(script::Interpreter& in, const std::string& name) override;
     bool call(script::Interpreter& in, const std::string& name, const std::vector<Value>& args, Value& result) override;
 
@@ -168,6 +192,8 @@ public:
 private:
     Grid& grid_;
     Random random_{7};
+    std::vector<std::uint8_t> clusters_; ///< setClusterData until the map is there
+    std::uint32_t clustersWidth_ = 0;
     std::array<std::optional<float>, kCitizenKinds> significance_;
     std::array<std::optional<CitizenRules::Reasons>, kCitizenKinds> reasons_;
     std::array<std::optional<float>, kVisitKinds> duties_;
@@ -231,7 +257,7 @@ private:
     /// waiting for an answer to a dialog. What was planned stays as it is.
     bool deciding_ = false;
     bool told_ = false; ///< the scripts last heard of a project that was not empty
-    std::int64_t mode_ = 0;
+    std::int64_t mode_ = kSelect; ///< the engine starts with the selection, the toolbar's default tool
     std::shared_ptr<GridThing> hovered_;
     std::shared_ptr<GridLine> line_; ///< toolLine
     bool tried_ = false;
@@ -255,12 +281,33 @@ public:
     bool call(script::Interpreter& in, const std::string& name, const std::vector<Value>& args, Value& result) override;
 };
 
+/// `new_mapViewport(map)`: on the small map, the outline of the ground its
+/// `viewport` (the main view) shows.
+class MapViewport : public Control {
+public:
+    MapViewport(UiEngine& engine) : Control(engine, "mapViewport") {}
+    void strokes(std::vector<Stroke>& out) const override;
+};
+
+/// `new_mapRoute(map)`: on the small map, the way of its `route`, a line, in
+/// the colour of the line's path, blinking (metro/shaders/path/route.vertex).
+class MapRoute : public Control {
+public:
+    MapRoute(UiEngine& engine) : Control(engine, "mapRoute") {}
+    void strokes(std::vector<Stroke>& out) const override;
+};
+
 /// `new_mapItem(map)`: a pin on the small map, on targetModule or targetPos.
 class MapItem : public Control {
 public:
     MapItem(UiEngine& engine, std::string name) : Control(engine, std::move(name)) {}
     void follow() override;
 };
+
+/// What renderViewport draws: the models of the viewport's scene (its own
+/// objects, and the types of the grid lent to it as `owner`) seen from its
+/// camera, into the picture of its effect. False when there is nothing to draw.
+bool sceneShot(UiEngine& engine, const Viewport& viewport, UiEngine::SceneShot& shot);
 
 void installGrid(UiEngine& engine);
 

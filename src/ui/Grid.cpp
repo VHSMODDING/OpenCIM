@@ -2,8 +2,10 @@
 #include "ui/Grid.h"
 
 #include "core/Log.h"
+#include "formats/Bmp.h"
 #include "core/Text.h"
 #include "render/Camera.h"
+#include "sim/MapPicture.h"
 #include "ui/UiEngine.h"
 
 #include <algorithm>
@@ -83,6 +85,7 @@ bool Grid::call(Interpreter& in, const std::string& name, const Args& a, Value& 
             t.object->visible = true;
             t.object->props["idName"] = Value(type);
         }
+        if (const auto g = std::dynamic_pointer_cast<GridType>(t.object)) g->model = t.model;
         describe(in, t.object, t.model, t.lod, a);
         result = object(t.object);
         return true;
@@ -100,16 +103,85 @@ bool Grid::call(Interpreter& in, const std::string& name, const Args& a, Value& 
         result = Value(list);
         return true;
     }
-    if (name == "findItem") {
-        // The first object of that type on the map.
-        const std::string type = typeName(arg(a, 0));
+    if (name == "findItem" || name == "getRandomItem") {
         result = Value();
-        if (city_)
-            for (std::size_t i = 0; i < city_->placements.size(); ++i)
-                if (city_->placements[i].def->name == type) {
-                    result = object(building(static_cast<std::uint32_t>(i)));
-                    break;
+        if (!city_ || !sim_) return true;
+        const bool random = name == "getRandomItem";
+        if (std::dynamic_pointer_cast<Bag>(arg(a, 0).object())) {
+            // FUN_100b9e80, FUN_100b6060: an object of that type, the first one
+            // or one drawn at random.
+            const std::string type = typeName(arg(a, 0));
+            std::vector<Simulation::Thing> found;
+            for (const Placement& p : city_->placements)
+                if (p.def->name == type && sim_->standing(p.item)) {
+                    found.push_back(p.item);
+                    if (!random) break;
                 }
+            if (found.empty() || random)
+                for (const Simulation::Thing t : sim_->builtThings())
+                    if (const auto p = sim_->standing(t); p && p->def->name == type) found.push_back(t);
+            if (found.empty()) return true;
+            // The engine draws a cell of its object grid at random and takes the first
+            // object of the type there; here each object has the same chance (*assumed*).
+            draw_ = draw_ * 214013u + 2531011u;
+            const auto t = found[random ? ((draw_ >> 16) & 0x7FFF) % found.size() : 0];
+            if (const auto o = thing(t)) result = object(o);
+            return true;
+        }
+        if (random) {
+            // getRandomItem(GRID_VISIT_*, GRID_CITIZEN_*, min, max): a building whose
+            // homes, jobs or visitors for that kind are within the range.
+            const auto group = arg(a, 0).toInt(), kind = arg(a, 1).toInt();
+            const auto low = arg(a, 2).toInt(), high = arg(a, 3).toInt();
+            std::vector<std::uint32_t> found;
+            for (std::size_t i = 0; i < city_->placements.size(); ++i) {
+                const Placement& p = city_->placements[i];
+                if (p.def->type != "GRID_ITEM_BUILDING" || !sim_->standing(p.item) || kind < 0 || kind >= static_cast<std::int64_t>(kCitizenKinds)) continue;
+                const Places& places = p.def->places;
+                std::int64_t n = 0;
+                if (group == 1) n = places.homes[static_cast<std::size_t>(kind)];
+                else if (group == 2) n = places.works[static_cast<std::size_t>(kind)];
+                else if (places.barred >> kind & 1) continue;
+                else if (group >= 3 && group <= 5) n = places.visitors(static_cast<Visit>(group - 2)); // shopping, leisure, government
+                else continue;
+                if (n >= low && n <= high) found.push_back(static_cast<std::uint32_t>(i));
+            }
+            if (found.empty()) return true;
+            draw_ = draw_ * 214013u + 2531011u;
+            result = object(building(found[((draw_ >> 16) & 0x7FFF) % found.size()]));
+            return true;
+        }
+        // FUN_100b9e80: the object with that label, such as a street name or a
+        // "$marker" of the scenarios; with a position, the one within 1 m of it.
+        const std::string label = arg(a, 0).toString();
+        const GridMap& map = city_->map;
+        if (map.labels.size() != map.items.size()) return true;
+        const bool near = a.size() > 1;
+        const Vec3 at = near ? toMap(vectorOf(arg(a, 1))) : Vec3{};
+        // The labels the timeline gave during the game come instead of the map's.
+        const auto& given = sim_->timelineLabels();
+        const auto found = [&](Simulation::Thing t, const Placement& p) {
+            if (near && length(p.position - at) >= 1.0f) return false;
+            if (p.def->type == "GRID_ITEM_MARKER") {
+                // Markers of the editor carry places of the scenarios; nothing shows them.
+                auto& marker = markers_[t];
+                if (!marker) marker = std::make_shared<GridPiece>(engine, link_, p, Simulation::kNothing);
+                result = object(marker);
+                return true;
+            }
+            if (!sim_->standing(t)) return false;
+            if (const auto o = thing(t)) result = object(o);
+            return true;
+        };
+        for (std::uint32_t i = 0; i < map.items.size(); ++i) {
+            const auto g = given.find(i);
+            if ((g != given.end() ? g->second : map.labels[i]) != label || sim_->gone(i)) continue;
+            const ObjectDef* def = city_->catalog.find(map.names[map.items[i].name]);
+            if (def && found(i, placeItem(map.items[i], *def, map.cellSize))) return true;
+        }
+        for (auto g = given.lower_bound(Simulation::kBuiltThing); g != given.end(); ++g)
+            if (g->second == label)
+                if (const auto p = sim_->laidPlace(g->first); p && found(g->first, *p)) return true;
         return true;
     }
     if (name == "getAreaY") {
@@ -154,14 +226,16 @@ bool Grid::call(Interpreter& in, const std::string& name, const Args& a, Value& 
         return true;
     }
     if (name == "renderMap") {
-        // The engine draws the map seen from above into the texture. Each map
-        // comes with that picture (`<map>.dds`, the menus' preview): it stands
-        // in for the drawing, whatever the data mode (assumed).
-        if (const auto t = std::dynamic_pointer_cast<TextureRef>(arg(a, 0).object()); t && city_) {
-            if (!picture_.empty()) {
-                t->path = picture_;
-                std::tie(t->width, t->height) = engine.textureSize(picture_);
+        // renderMap(texture, width, height, mode): the engine draws the map
+        // from above into the texture, 256 x 256 pixels whatever the size asked.
+        if (const auto t = std::dynamic_pointer_cast<TextureRef>(arg(a, 0).object()); t && city_ && sim_) {
+            t->pixels = mappicture::draw(*city_, *sim_, static_cast<std::uint32_t>(arg(a, 3).toInt()));
+            t->width = t->height = mappicture::kSize;
+            if (!t->path.starts_with("pixels:")) {
+                static int serial = 0;
+                t->path = "pixels:" + std::to_string(++serial);
             }
+            ++t->revision;
         }
         result = Value();
         return true;
@@ -225,6 +299,11 @@ bool GridType::call(Interpreter& in, const std::string& name, const Args& a, Val
         result = name == get ? Value(at < list.size() ? list[at] : std::int64_t{0}) : Value();
         return true;
     };
+    if (name == "colorize") {
+        color = static_cast<std::uint32_t>(arg(a, 0).toInt());
+        result = Value();
+        return true;
+    }
     if (name == "addVisitPlaces" && at == 8) { // GRID_VISIT_EMERGENCY: injuries, fire and police (FUN_100e8500)
         for (std::size_t v = 9; v <= 11; ++v) visits_[v] += arg(a, 1).toInt();
         result = Value();
@@ -234,7 +313,86 @@ bool GridType::call(Interpreter& in, const std::string& name, const Args& a, Val
            places(visits_, "addVisitPlaces", "getVisitPlaces") || Stub::call(in, name, a, result);
 }
 
-bool Grid::load(Interpreter& in, const std::string& path) {
+bool sceneShot(UiEngine& engine, const Viewport& viewport, UiEngine::SceneShot& shot) {
+    const auto target = viewport.effect.lock();
+    const auto scene = std::dynamic_pointer_cast<Module>(viewport.scene.object());
+    const auto eye = std::dynamic_pointer_cast<SceneObject>(viewport.camera.object());
+    if (!target || !scene || !eye || target->texture->target) return false;
+    shot.texture = target->texture;
+    const auto clean = [](std::string mesh) {
+        while (!mesh.empty() && mesh.front() == '/') mesh.erase(0, 1);
+        return mesh;
+    };
+    const auto yawOf = [](const Value& v) {
+        const auto q = std::dynamic_pointer_cast<Quat>(v.object());
+        return q ? 2.0f * std::atan2(q->y, q->w) : 0.0f; // turned about the vertical only
+    };
+    for (const auto& child : scene->children) {
+        if (child->destroyed || !child->visible) continue;
+        UiEngine::SceneShot::Model m;
+        if (const auto o = std::dynamic_pointer_cast<SceneObject>(child)) {
+            if (o == eye || o->mesh.empty()) continue;
+            m.mesh = o->mesh;
+            m.position = o->position;
+            m.yaw = 2.0f * std::atan2(o->orientation.y, o->orientation.w);
+            m.color = o->color;
+        } else if (const auto t = std::dynamic_pointer_cast<GridType>(child)) {
+            if (t->model.empty()) continue;
+            m.mesh = clean(t->model);
+            const auto it = t->props.find("orientation");
+            m.yaw = it == t->props.end() ? 0.0f : yawOf(it->second);
+            if (const auto p = t->props.find("position"); p != t->props.end()) m.position = vectorOf(p->second);
+            m.color = t->color;
+        } else {
+            continue;
+        }
+        if (!engine.vfs().exists(m.mesh)) continue;
+        shot.models.push_back(std::move(m));
+    }
+    if (shot.models.empty()) return false;
+    // The camera as the scripts turn it, quat(tilt, X) * quat(direction, Y),
+    // at `offset` from its position (see cameraView).
+    const auto prop = [&](const char* name) -> Value {
+        const auto it = eye->props.find(name);
+        return it == eye->props.end() ? Value() : it->second;
+    };
+    shot.target = eye->position;
+    if (const auto off = std::dynamic_pointer_cast<Vector>(prop("offset").object())) shot.distance = std::max(0.01f, length(off->v));
+    const Quat& q = eye->orientation;
+    shot.tilt = 2.0f * std::atan2(q.x, q.w);
+    shot.direction = 2.0f * std::atan2(q.y, q.w);
+    if (shot.tilt > kPi) shot.tilt -= 2 * kPi;
+    if (shot.tilt < -kPi) shot.tilt += 2 * kPi;
+    if (shot.tilt < 0) {
+        shot.tilt = -shot.tilt;
+        shot.direction += kPi;
+    }
+    shot.fovDegrees = eye->fov;
+    shot.farPlane = viewport.props.contains("maxDistance") ? static_cast<float>(viewport.props.at("maxDistance").toFloat()) : eye->maxDistance;
+    return true;
+}
+
+bool Grid::timelineTo(Interpreter& in, std::uint32_t day) {
+    if (!city_ || ran_ || path_.empty() || day <= city_->day) return false;
+    const std::string path = path_;
+    return load(in, path, day);
+}
+
+Value Grid::applyTimeline(Interpreter& in, const Timeline& timeline, std::uint32_t to, std::uint32_t ahead) {
+    if (!sim_ || !city_) return Value::undefined();
+    const auto report = sim_->applyTimeline(timeline, to);
+    if (report.added || report.removed || report.labelled)
+        log::info("timeline: day " + std::to_string(to) + ", " + std::to_string(report.added) + " added, " + std::to_string(report.removed) + " removed, " +
+                  std::to_string(report.labelled) + " labels, " + std::to_string(report.missing) + " not found, " + std::to_string(report.skipped) +
+                  " left out");
+    for (const std::uint32_t site : report.droppedStops) in.fire(shared_from_this(), "forcedDemolish", Value(), {object(stop(site))});
+    if (!ahead) return Value::undefined();
+    const auto site = sim_->timelineConflict(timeline, to + 1, to + ahead);
+    if (!site) return Value::undefined();
+    return makeVector(toScript(sim_->transit().sites()[*site].position));
+}
+
+bool Grid::load(Interpreter& in, const std::string& path, std::optional<std::uint32_t> day) {
     const std::string file = path.starts_with("/") ? path.substr(1) : path;
     // A saved game, or a map of the player: their folder becomes part of the game's files.
     if (toLower(file).starts_with("userdata/") && file.rfind('/') != std::string::npos) engine.mountUserFolder(file.substr(0, file.rfind('/')));
@@ -244,8 +402,21 @@ bool Grid::load(Interpreter& in, const std::string& path) {
         return false;
     }
     in.fire(shared_from_this(), "onLoadProgress", Value(), {Value(0.0)});
+    // What the scripts were given of the city before stands for nothing now.
+    for (const auto& s : stops_) s->destroy();
+    for (const auto& [key, o] : places_) o->destroy();
+    for (const auto& [key, o] : markers_) o->destroy();
+    for (const auto& [key, o] : pieces_) o->destroy();
+    for (const auto& [key, o] : vehicles_) o->destroy();
+    stops_.clear();
+    places_.clear();
+    pieces_.clear();
+    markers_.clear();
+    vehicles_.clear();
+    people_.clear();
+    overlay_.clear();
     try {
-        city_ = std::make_unique<City>(City::load(engine.vfs(), file));
+        city_ = std::make_unique<City>(day ? City::load(engine.vfs(), file, *day) : City::load(engine.vfs(), file));
         in.fire(shared_from_this(), "onLoadProgress", Value(), {Value(0.5)});
         sim_ = std::make_unique<Simulation>(engine.vfs(), *city_, Simulation::Options{1, modelMask_, false}); // presimulate.script fills the streets
     } catch (const std::exception& e) {
@@ -254,22 +425,14 @@ bool Grid::load(Interpreter& in, const std::string& path) {
         city_.reset();
         return false;
     }
+    path_ = path;
+    ran_ = false;
     sim_->setScripted(true); // money, prices and wear are the scripts' business
     std::static_pointer_cast<GridCitizens>(citizens_)->apply();
     width_ = static_cast<int>(city_->map.width);
     length_ = static_cast<int>(city_->map.depth);
     makeLines();
     makeStops();
-    // A saved game has no picture of its own: that of its city, by the $cityID of its map.scenario.
-    picture_ = file.substr(0, file.rfind('.')) + ".dds";
-    if (!engine.vfs().exists(picture_)) {
-        picture_.clear();
-        const std::string scenario = file.substr(0, file.rfind('.')) + ".scenario";
-        const std::string id = engine.vfs().exists(scenario) ? scanAssignment(engine.vfs().readText(scenario), "$cityID") : "";
-        const std::string city = id.size() > 2 && id.front() == '"' ? id.substr(1, id.size() - 2) : "";
-        for (const auto& [key, f] : engine.vfs().files())
-            if (!city.empty() && key.ends_with("/maps/" + toLower(city) + ".dds")) picture_ = f.path;
-    }
     log::info("grid: " + path + ", " + std::to_string(width_) + " x " + std::to_string(length_) + " cells, " +
               std::to_string(city_->placements.size()) + " objects");
     in.fire(shared_from_this(), "onLoadProgress", Value(), {Value(1.0)});
@@ -292,38 +455,47 @@ std::optional<Grid::View> Grid::view() const {
         if (!vp->visible || vp->destroyed) continue;
         const auto camera = std::dynamic_pointer_cast<Stub>(vp->camera.object());
         if (!camera || vp->scene.isNull()) continue;
-        const auto prop = [&](const char* name) -> Value {
-            const auto it = camera->props.find(name);
-            return it == camera->props.end() ? Value() : it->second;
-        };
-        View v;
-        // The scripts' coordinates are metres from the middle of the map
-        // (ui.script keeps the camera within 1.465 x the cells of the centre).
-        const Vec3 p = vectorOf(prop("position"));
-        const float halfW = static_cast<float>(city_->map.width) * city_->map.cellSize * 0.5f;
-        const float halfL = static_cast<float>(city_->map.depth) * city_->map.cellSize * 0.5f;
-        v.target = {p.x + halfW, p.y, p.z + halfL};
-        if (const auto off = std::dynamic_pointer_cast<Vector>(prop("offset").object())) v.distance = length(off->v);
-        // ui.script always turns it as quat(tilt, X) * quat(direction, Y):
-        // for that product x/w = tan(tilt/2) and y/w = tan(direction/2).
-        if (const auto q = std::dynamic_pointer_cast<Quat>(prop("orientation").object())) {
-            v.tilt = 2.0f * std::atan2(q->x, q->w);
-            v.direction = 2.0f * std::atan2(q->y, q->w);
-            if (v.tilt > kPi) v.tilt -= 2 * kPi;
-            if (v.tilt < -kPi) v.tilt += 2 * kPi;
-            if (v.tilt < 0) { // the other sign of the same rotation
-                v.tilt = -v.tilt;
-                v.direction += kPi;
-            }
-        }
-        if (const Value f = prop("fov"); f.isNumber()) v.fovDegrees = static_cast<float>(f.toFloat());
-        return v;
+        return cameraView(*camera);
     }
     return std::nullopt;
 }
 
+std::optional<Grid::View> Grid::cameraView(const Stub& camera) const {
+    if (!city_) return std::nullopt;
+    const auto prop = [&](const char* name) -> Value {
+        const auto it = camera.props.find(name);
+        return it == camera.props.end() ? Value() : it->second;
+    };
+    View v;
+    // The scripts' coordinates are metres from the middle of the map
+    // (ui.script keeps the camera within 1.465 x the cells of the centre).
+    // A camera with a target follows it: its position is then from the
+    // target (secondaryview.script).
+    const Vec3 p = vectorOf(prop("position"));
+    const auto followed = std::dynamic_pointer_cast<GridThing>(prop("target").object());
+    if (const auto at = followed ? followed->place() : std::nullopt) v.target = *at + p;
+    else v.target = toMap(p);
+    if (const auto off = std::dynamic_pointer_cast<Vector>(prop("offset").object())) v.distance = length(off->v);
+    // The scripts always turn it as quat(tilt, X) * quat(direction, Y):
+    // for that product x/w = tan(tilt/2) and y/w = tan(direction/2).
+    if (const auto q = std::dynamic_pointer_cast<Quat>(prop("orientation").object())) {
+        v.tilt = 2.0f * std::atan2(q->x, q->w);
+        v.direction = 2.0f * std::atan2(q->y, q->w);
+        if (v.tilt > kPi) v.tilt -= 2 * kPi;
+        if (v.tilt < -kPi) v.tilt += 2 * kPi;
+        if (v.tilt < 0) { // the other sign of the same rotation
+            v.tilt = -v.tilt;
+            v.direction += kPi;
+        }
+    }
+    if (const Value f = prop("fov"); f.isNumber()) v.fovDegrees = static_cast<float>(f.toFloat());
+    if (const Value f = prop("maxDistance"); f.isNumber()) v.farPlane = static_cast<float>(f.toFloat());
+    return v;
+}
+
 void Grid::advance(double seconds) {
     if (!sim_ || seconds * timeSpeed_ <= 0) return;
+    ran_ = true;
     sim_->update(static_cast<float>(seconds * timeSpeed_));
     report(seconds * timeSpeed_);
 }
@@ -578,13 +750,30 @@ Simulation::Thing Grid::pickThing(float x, float y) const {
     };
     for (const Placement& p : city_->placements)
         if (!cityWay(*p.def) && sim_->standing(p.item)) consider(p.item, p);
-    for (const Simulation::Thing t : sim_->builtThings()) consider(t, *sim_->standing(t));
+    for (const Simulation::Thing t : sim_->builtThings())
+        if (const auto p = sim_->standing(t); p && !cityWay(*p->def)) consider(t, *p); // roads of the timeline as those of the map
     for (const auto& s : stops_)
         if (const Simulation::Thing t = sim_->thingOf(s->site); t == (Simulation::kStopThing | s->site))
             if (const auto p = sim_->standing(t)) consider(t, *p);
     // The pillar of a bridge stands for the bridge.
     const auto whole = sim_->standing(sim_->wholeOf(best));
     return whole && !cityWay(*whole->def) ? sim_->wholeOf(best) : Simulation::kNothing;
+}
+
+const std::vector<std::pair<std::uint32_t, std::uint32_t>>& Grid::dataOverlay() {
+    const auto it = props.find("viewMode");
+    const std::int64_t mode = it != props.end() && it->second.isNumber() ? it->second.toInt() : 0;
+    if (!city_ || !sim_ || !(mode & mappicture::kModeMask)) {
+        overlay_.clear();
+        overlayMode_ = mode;
+        return overlay_;
+    }
+    if (mode != overlayMode_ || engine.seconds() - overlayTime_ >= 1 || engine.seconds() < overlayTime_) {
+        overlay_ = mappicture::overlay(*city_, *sim_, static_cast<std::uint32_t>(mode));
+        overlayMode_ = mode;
+        overlayTime_ = engine.seconds();
+    }
+    return overlay_;
 }
 
 bool Grid::underground() const {
@@ -677,6 +866,12 @@ std::optional<Vec3> Grid::ground(float x, float y) const {
     return std::nullopt;
 }
 
+std::optional<std::pair<float, float>> Grid::viewSize() const {
+    const auto p = projection();
+    if (!p) return std::nullopt;
+    return std::pair{p->width, p->height};
+}
+
 std::shared_ptr<GridThing> Grid::pick(float x, float y, bool stopsOnly) {
     if (!sim_ || !city_) return nullptr;
     // Vehicles and stops are small: the closest on the screen, within a size
@@ -758,6 +953,9 @@ void GridCitizens::apply() {
     copy(rules.priceSignificance, significance_);
     copy(rules.reasons, reasons_);
     copy(rules.dutyProbability, duties_);
+    if (!clusters_.empty() && grid_.city() && clustersWidth_ == grid_.city()->map.width &&
+        clusters_.size() == std::size_t(grid_.city()->map.width) * grid_.city()->map.depth)
+        s->citizens().setClusters(std::exchange(clusters_, {}));
 }
 
 bool GridCitizens::call(Interpreter& in, const std::string& name, const Args& a, Value& result) {
@@ -771,6 +969,36 @@ bool GridCitizens::call(Interpreter& in, const std::string& name, const Args& a,
         if (name == "setPriceSignificance") significance_[kind] = real(1);
         else reasons_[kind] = CitizenRules::Reasons{real(1), real(2), real(3), real(4)};
         apply();
+        return true;
+    }
+    if (name == "setClusterData") {
+        // FUN_100ce8d0: an image of the map, a cell a pixel; its first channel
+        // splits the city (the Berlin wall of scenario 4).
+        result = Value();
+        const std::string path = arg(a, 0).toString();
+        const std::string file = path.starts_with("/") ? path.substr(1) : path;
+        if (!engine.vfs().exists(file)) return true;
+        try {
+            const BmpImage image = BmpImage::parse(engine.vfs().read(file));
+            clusters_.resize(std::size_t(image.width) * image.height);
+            for (std::size_t i = 0; i < clusters_.size(); ++i) clusters_[i] = image.rgba[i * 4];
+            clustersWidth_ = image.width;
+        } catch (const std::exception& e) {
+            log::warning("setClusterData " + path + ": " + e.what());
+        }
+        apply();
+        return true;
+    }
+    if (name == "getCharacter") {
+        // A model of that kind of citizen among those of the years in use
+        // (game.script's addCharacter): the scenarios take its portraits.
+        result = Value();
+        if (!s) return true;
+        const auto kind = static_cast<int>(arg(a, 0).toInt());
+        std::vector<const std::string*> models;
+        for (const CitizenRules::Character& c : s->citizens().rules().characters)
+            if (c.citizen == kind && (c.eras & grid_.modelMask())) models.push_back(&c.model);
+        if (!models.empty()) result = grid_.type(*models[random_.below(static_cast<std::uint32_t>(models.size()))]);
         return true;
     }
     if (name == "findCitizen" || name == "getRandomCitizen") {
@@ -830,9 +1058,9 @@ bool GridCitizens::call(Interpreter& in, const std::string& name, const Args& a,
 namespace {
 
 /// `new_gridTimeline()`: the changes a map goes through over the years
-/// (`<map>.timeline`, roads and buildings the city adds). OpenCiM does not
-/// read that file yet, so the timeline has no change: nothing to apply, no
-/// marked day, no action, which is what a map without a timeline gives.
+/// (`<map>.timeline`, see docs/formats/timeline.md). When the scripts apply
+/// them as the map is loaded, the city is built as it is on that day. Changes
+/// that come while the game runs are not applied yet.
 class GridTimeline : public Stub {
 public:
     GridTimeline(UiEngine& engine) : Stub(engine, "gridTimeline") { visible = true; }
@@ -845,19 +1073,43 @@ public:
         else Stub::set(in, name, value);
     }
     bool call(Interpreter& in, const std::string& name, const Args& a, Value& result) override {
+        const auto day = [&](std::size_t i) { return static_cast<std::uint32_t>(std::max<std::int64_t>(0, arg(a, i).toInt())); };
         if (name == "loadFromFile") {
-            log::warning("timeline: the changes of " + arg(a, 0).toString() + " are not applied yet");
-            loaded_ = engine.readFile(arg(a, 0).toString()).value_or("");
+            const std::string path = arg(a, 0).toString();
             result = Value(false);
+            timeline_.reset();
+            const auto text = engine.readFile(path);
+            if (!text) return true;
+            try {
+                bytes_.assign(text->begin(), text->end());
+                timeline_ = Timeline::parse(bytes_);
+                currentDay_ = timeline_->savedDay;
+                result = Value(true);
+            } catch (const std::exception& e) {
+                log::warning("timeline " + path + ": " + e.what());
+            }
         } else if (name == "applyChanges") {
-            result = Value::undefined(); // no zone conflict, nothing changed
+            // FUN_10105560: the days from the first argument to the second. The
+            // engine also marks what comes within the third (182 days) and, with a
+            // fourth, returns where the city's plans meet the player's network.
+            result = Value::undefined();
+            if (!timeline_) return true;
+            const std::uint32_t to = day(1);
+            const auto grid = engine.grid();
+            if (!grid || grid->timelineTo(in, to)) return true;
+            if (grid->running()) result = grid->applyTimeline(in, *timeline_, to, a.size() > 3 && arg(a, 3).truthy() ? day(2) : 0);
         } else if (name == "checkDay") {
-            result = Value(false);
+            // Whether a day, or a day of a range, changes the city (the editor's time bar).
+            const std::uint32_t from = day(0);
+            result = Value(timeline_ && timeline_->changes(from, a.size() > 1 ? day(1) : from));
         } else if (name == "getActions") {
             result = Value(std::make_shared<script::List>());
         } else if (name == "saveToFile") {
-            // Kept as it was read: its changes are not applied yet.
-            result = Value(engine.writeFile(arg(a, 0).toString(), loaded_, false));
+            // As read, with the day the saved map is at: the changes after it come again.
+            Bytes out = bytes_;
+            const auto grid = engine.grid();
+            if (timeline_ && grid && grid->city()) Timeline::setSavedDay(out, grid->simulation() ? grid->simulation()->timelineDay() : grid->city()->day);
+            result = Value(!out.empty() && engine.writeFile(arg(a, 0).toString(), std::string(out.begin(), out.end()), false));
         } else if (name == "clear" || name == "removeAction" || name == "removeDay" || name == "removeLastAction" ||
                    name == "removeRedundantActions") {
             result = Value();
@@ -869,7 +1121,8 @@ public:
 
 private:
     std::int64_t currentDay_ = 0;
-    std::string loaded_; ///< the file as read
+    std::optional<Timeline> timeline_;
+    Bytes bytes_;               ///< the file as read
 };
 
 } // namespace

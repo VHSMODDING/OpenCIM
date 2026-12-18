@@ -41,6 +41,7 @@ void TextureCache::clear() {
     for (auto& [path, t] : textures_)
         if (t.id != white_.id) glDeleteTextures(1, &t.id);
     textures_.clear();
+    revisions_.clear();
 }
 
 void TextureCache::setAnisotropy(int samples) {
@@ -64,6 +65,23 @@ const TextureCache::Texture& TextureCache::get(const std::string& path) {
         log::warning("texture " + path + ": " + e.what());
     }
     return textures_[key] = t;
+}
+
+const TextureCache::Texture& TextureCache::pixels(const std::string& key, int width, int height, const std::uint32_t* rgba, unsigned revision) {
+    Texture& t = textures_[key];
+    if (t.id != 0 && revisions_[key] == revision && t.width == width && t.height == height) return t;
+    if (t.id == 0) glGenTextures(1, &t.id);
+    t.width = width;
+    t.height = height;
+    revisions_[key] = revision;
+    glBindTexture(GL_TEXTURE_2D, t.id);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    return t;
 }
 
 TextureCache::Texture TextureCache::upload(const std::string& path) const {

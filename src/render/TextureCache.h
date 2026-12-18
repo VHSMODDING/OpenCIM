@@ -24,6 +24,8 @@ public:
     /// A missing or unreadable texture is logged once and replaced by white().
     const Texture& get(const std::string& path);
     const Texture& white() const { return white_; }
+    /// A picture made in memory (RGBA bytes), uploaded again when `revision` changes.
+    const Texture& pixels(const std::string& key, int width, int height, const std::uint32_t* rgba, unsigned revision);
     /// Samples along slanted surfaces, 0 or 1 for none. Also changes the textures already loaded.
     void setAnisotropy(int samples);
     void clear();
@@ -36,6 +38,7 @@ private:
     float anisotropy_ = 1, maxAnisotropy_ = 1;
     Texture white_;
     std::unordered_map<std::string, Texture> textures_;
+    std::unordered_map<std::string, unsigned> revisions_; ///< of the pictures made in memory
 };
 
 } // namespace ocim

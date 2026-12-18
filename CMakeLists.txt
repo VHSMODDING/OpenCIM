@@ -40,6 +40,7 @@ add_library(opencim_engine STATIC
   src/formats/Bmp.cpp
   src/formats/Dds.cpp
   src/formats/GridMap.cpp
+  src/formats/Timeline.cpp
   src/formats/Material.cpp
   src/formats/ObjectMesh.cpp
   src/formats/Skeleton.cpp
@@ -55,6 +56,7 @@ add_library(opencim_engine STATIC
   src/game/Texts.cpp
   src/game/WalkCycle.cpp
   src/sim/Citizens.cpp
+  src/sim/MapPicture.cpp
   src/sim/Company.cpp
   src/sim/Pedestrians.cpp
   src/sim/RoadNetwork.cpp
@@ -74,6 +76,7 @@ add_library(opencim_engine STATIC
   src/ui/Controls.cpp
   src/ui/Font.cpp
   src/ui/Graph.cpp
+  src/ui/FreeCamera.cpp
   src/ui/GraphicsMenu.cpp
     src/ui/Grid.cpp
     src/ui/GridPlayer.cpp

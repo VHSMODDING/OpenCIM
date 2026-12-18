@@ -123,7 +123,7 @@ bool StateMachine::perform(Interpreter& in, const std::string& action) {
     for (std::size_t i = 0; i < def_.transitions.size(); ++i) {
         const MachineDef::Transition& t = def_.transitions[i];
         if (t.from == current_ && t.action == action && holds(in, i)) {
-            if (std::getenv("OPENCIM_TRACE_STATES")) std::fprintf(stderr, "%s: %s\n", path_.c_str(), action.c_str());
+            if (std::getenv("OPENCIM_TRACE_STATES")) std::fprintf(stderr, "%s: %s from %s\n", path_.c_str(), action.c_str(), def_.states[static_cast<std::size_t>(current_)].name.c_str());
             take(in, i);
             return true;
         }
@@ -146,13 +146,12 @@ void StateMachine::take(Interpreter& in, std::size_t i) {
     const MachineDef::State& from = def_.states[static_cast<std::size_t>(current_)];
     int to = t.to;
     if (t.back) {
-        if (previous_ < 0) return;
-        to = previous_;
+        auto it = std::find(history_.rbegin(), history_.rend(), current_);
+        if (it != history_.rend()) ++it;
+        if (it == history_.rend()) return;
+        to = *it;
     }
-    if (!from.name.empty()) {
-        previous_ = current_;
-        in.fire(self, "exit", Value(from.name));
-    }
+    if (!from.name.empty()) in.fire(self, "exit", Value(from.name));
     // The code runs between leaving and entering (assumed order).
     if (!t.code.empty()) in.evaluate(t.code, path_ + "#" + std::to_string(i), self);
     if (!destroyed) arrive(in, to);
@@ -163,7 +162,11 @@ void StateMachine::arrive(Interpreter& in, int state) {
     const unsigned visit = ++visit_;
     const MachineDef::State& s = def_.states[static_cast<std::size_t>(state)];
     const auto self = shared_from_this();
-    if (!s.name.empty()) in.fire(self, "enter", Value(s.name));
+    if (!s.name.empty()) {
+        if (const auto seen = std::find(history_.begin(), history_.end(), state); seen != history_.end()) history_.erase(seen + 1, history_.end());
+        else history_.push_back(state);
+        in.fire(self, "enter", Value(s.name));
+    }
     if (destroyed || visit != visit_) return; // a handler moved on already
     if (s.flags & MachineDef::Final) {
         in.fire(self, "onEnd");

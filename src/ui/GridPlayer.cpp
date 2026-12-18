@@ -482,4 +482,65 @@ void MapItem::follow() {
     top = p ? std::round(p->z / (m.depth * m.cellSize) * map->height - height / 2) : kAway;
 }
 
+namespace {
+
+/// Where a point of the map shows on the small map `map`, from its corner.
+std::pair<float, float> onMap(const Grid& grid, const Control& map, Vec3 p) {
+    const GridMap& m = grid.city()->map;
+    return {static_cast<float>(p.x / (m.width * m.cellSize) * map.width), static_cast<float>(p.z / (m.depth * m.cellSize) * map.height)};
+}
+
+} // namespace
+
+void MapViewport::strokes(std::vector<Stroke>& out) const {
+    const auto grid = engine.grid();
+    const auto map = std::dynamic_pointer_cast<Control>(parent());
+    if (!grid || !grid->city() || !map) return;
+    const auto size = grid->viewSize();
+    if (!size) return;
+    // The corners of the view on the ground; towards the sky, the farthest the
+    // camera shows instead (assumed: the engine's outline is not documented).
+    const std::array<std::pair<float, float>, 4> corners{{{0, 0}, {size->first, 0}, {size->first, size->second}, {0, size->second}}};
+    std::array<std::pair<float, float>, 4> at{};
+    for (std::size_t i = 0; i < corners.size(); ++i) {
+        auto p = grid->ground(corners[i].first, corners[i].second);
+        if (!p) p = grid->atHeight(corners[i].first, corners[i].second, 0);
+        if (!p) return;
+        at[i] = onMap(*grid, *map, *p);
+    }
+    for (std::size_t i = 0; i < at.size(); ++i) {
+        const auto& a = at[i];
+        const auto& b = at[(i + 1) % at.size()];
+        out.push_back({a.first, a.second, b.first, b.second, 0xFFFFFFFF, 1});
+    }
+}
+
+void MapRoute::strokes(std::vector<Stroke>& out) const {
+    const auto grid = engine.grid();
+    const auto map = std::dynamic_pointer_cast<Control>(parent());
+    const auto line = std::dynamic_pointer_cast<GridLine>(kept(*this, "route").object());
+    if (!grid || !grid->city() || !grid->simulation() || !map || !line || line->destroyed) return;
+    const Transit::Line* l = line->line();
+    if (!l || l->stops.empty()) return;
+    // linepanel.script colours the path by the kind of line (pathMaterial.diffuse).
+    std::uint32_t color = 0xC040A0FF;
+    if (const auto material = std::dynamic_pointer_cast<Bag>(kept(*line, "pathMaterial").object()))
+        if (const Value d = kept(*material, "diffuse"); d.isNumber()) color = static_cast<std::uint32_t>(d.toInt());
+    const float pulse = 0.5f + 0.5f * static_cast<float>(std::sin(engine.seconds() * 6.0));
+    color = (static_cast<std::uint32_t>(static_cast<float>(color >> 24) * pulse) << 24) | (color & 0xFFFFFF);
+    const RoadNetwork& network = grid->simulation()->network();
+    const auto& sites = grid->simulation()->transit().sites();
+    std::vector<Vec3> points;
+    for (std::size_t i = 0; i < l->stops.size(); ++i) {
+        points.push_back(sites[l->stops[i]].position);
+        if (i < l->hops.size())
+            for (const std::uint32_t segment : l->hops[i].route) points.push_back(network.segments()[segment].to);
+    }
+    if (l->closed) points.push_back(sites[l->stops.front()].position);
+    for (std::size_t i = 1; i < points.size(); ++i) {
+        const auto a = onMap(*grid, *map, points[i - 1]), b = onMap(*grid, *map, points[i]);
+        out.push_back({a.first, a.second, b.first, b.second, color, 2});
+    }
+}
+
 } // namespace ocim::ui

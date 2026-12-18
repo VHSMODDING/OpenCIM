@@ -2,6 +2,7 @@
 #pragma once
 #include "core/Math.h"
 #include "formats/GridMap.h"
+#include "formats/Timeline.h"
 #include "game/Location.h"
 #include "game/ObjectCatalog.h"
 
@@ -27,6 +28,9 @@ struct Placement {
 class City {
 public:
     static City load(const Vfs& vfs, std::string_view mapPath);
+    /// The map as the city is on that day (since 1 January 1920): its timeline
+    /// (<map>.timeline) applied from the day the map was saved.
+    static City load(const Vfs& vfs, std::string_view mapPath, std::uint32_t day);
 
     City(City&&) = default;
     City& operator=(City&&) = default;
@@ -42,6 +46,7 @@ public:
     /// Every area cover() changed, in order.
     std::vector<std::array<std::uint32_t, 4>> changedCells;
     std::size_t unresolved = 0; ///< items whose name is in no environment script
+    std::uint32_t day = 0; ///< the day of the timeline the map is at, 0 without one
 
     /// An object that covers the ground was built or taken away. Adds the
     /// cells touched to changedCells: first x and z, then those after the last.
@@ -53,7 +58,11 @@ public:
 
 private:
     City(GridMap m, ObjectCatalog c) : map(std::move(m)), catalog(std::move(c)) {}
+    static City build(GridMap map, ObjectCatalog catalog, const Vfs& vfs, std::string_view mapPath);
 };
+
+/// What a timeline must know of the objects of a catalog.
+Timeline::Shapes timelineShapes(const ObjectCatalog& catalog);
 
 /// Where an item's mesh goes. Verified against the original maps, see
 /// docs/formats/grid.md ("Placing objects").

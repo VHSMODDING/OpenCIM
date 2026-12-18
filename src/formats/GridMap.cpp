@@ -57,6 +57,9 @@ void parseItems(GridMap& map, ByteReader r) {
             }
         } else if (type == 0x07020310) {
             map.labels = splitLabels(c.view(c.remaining()));
+        } else if (type == 0x07020300) {
+            // Older layout, on 7 scenario maps: one label per item, not padded.
+            map.labels = splitNames(c.view(c.remaining()), itemCount);
         }
     }
     if (map.names.size() != nameCount || map.items.size() != itemCount) throw FormatError("grid: incomplete item section");

@@ -92,6 +92,15 @@ private:
     /// The game's city under its interface: draws it if a grid is loaded
     /// and a viewport shows it. False when there is nothing to draw.
     bool drawUiScene(int pixelsW, int pixelsH, float seconds);
+    /// A small 3D scene of the interface (the trams of the main menu), see UiRenderer::SceneDrawer.
+    bool drawMenuScene(const ui::Viewport& viewport, int x, int y, int width, int height);
+    /// The picture of a render target of the interface: the city as the
+    /// viewport's camera sees it (the secondary view). 0: nothing drawn.
+    GLuint drawTargetScene(const ui::Viewport& viewport, int width, int height);
+    /// Draws the pictures the scripts asked for with renderViewport (the vehicles of the shop).
+    void drawSceneShots();
+    float uiSeconds_ = 0;    ///< time of the city's last frame
+    bool uiCityDrawn_ = false; ///< the city was drawn in this frame
 
     AppOptions options_;
     SDL_Window* window_ = nullptr;
@@ -106,8 +115,11 @@ private:
     std::unique_ptr<Soundscape> sound_;
     std::unique_ptr<ui::UiEngine> ui_;          ///< the game's own interface, when shown
     std::unique_ptr<UiRenderer> uiRenderer_;
+    std::unique_ptr<CityRenderer> menuRenderer_; ///< for drawMenuScene, apart from the city's
+    std::unique_ptr<CityRenderer> shotRenderer_; ///< for drawSceneShots
     std::unique_ptr<ui::SoundOutput> uiSound_;
     std::uint64_t uiCity_ = 0; ///< City::serial of the grid's city the renderer holds
+    std::size_t uiKinds_ = 0;  ///< kinds of the simulation the renderer knows (the timeline adds some)
     std::vector<MapInfo> maps_;
     std::optional<City> city_;
     std::unique_ptr<Simulation> simulation_; ///< refers to city_

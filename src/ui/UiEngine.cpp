@@ -9,6 +9,7 @@
 #include "script/StateMachine.h"
 #include "ui/Clock.h"
 #include "ui/Constants.h"
+#include "ui/FreeCamera.h"
 #include "ui/GraphicsMenu.h"
 #include "ui/Grid.h"
 #include "ui/Scene.h"
@@ -177,6 +178,8 @@ std::optional<std::string> UiEngine::readFile(const std::string& pathIn) const {
     }
     if (!vfs_.exists(path)) return std::nullopt;
     if (toLower(path).ends_with("ui/menus/graphics.script")) return extendGraphicsMenu(vfs_.readText(path));
+    if (toLower(path).ends_with("ui/menus/controls.script")) return extendControlsMenu(vfs_.readText(path));
+    if (toLower(path).ends_with("metro/scripts/ui.script")) return extendGameUi(vfs_.readText(path));
     return vfs_.readText(path);
 }
 
@@ -380,7 +383,9 @@ void UiEngine::install() {
     control("new_pinControl", [this] { return std::make_shared<TracerControl>(*this, "pinControl"); });
     control("new_mapControl", [this] { return std::make_shared<MapControl>(*this, "mapControl"); });
     control("new_mapItem", [this] { return std::make_shared<MapItem>(*this, "mapItem"); });
-    for (const char* kind : {"new_textControl", "new_gaugeControl", "new_pointerControl", "new_mapViewport", "new_mapRoute", "new_tracerOrganizer"})
+    control("new_mapViewport", [this] { return std::make_shared<MapViewport>(*this); });
+    control("new_mapRoute", [this] { return std::make_shared<MapRoute>(*this); });
+    for (const char* kind : {"new_textControl", "new_gaugeControl", "new_pointerControl", "new_tracerOrganizer"})
         control(kind, [this, kind] { return std::make_shared<Control>(*this, std::string(kind).substr(4)); });
 
     control("new_graphControl", [this] { return std::make_shared<GraphControl>(*this); });
@@ -718,7 +723,10 @@ void UiEngine::mouseWheel(float steps) {
 }
 
 void UiEngine::sendKey(const std::string& event, const std::string& name) {
-    if (window_) in_.fire(window_, event, Value(name));
+    // A handler set while the key is handled does not get it too: Esc in the
+    // game opens the pause menu, whose own Esc would close it at once.
+    const std::uint64_t before = in_.handlerSerial();
+    if (window_) in_.fire(window_, event, Value(name), {}, before);
     const auto desktop = inputDesktop();
     if (!desktop) return;
     // The active control and the controls holding it, up to its desktop.
@@ -732,7 +740,7 @@ void UiEngine::sendKey(const std::string& event, const std::string& name) {
     }
     if (chain.empty()) chain.push_back(desktop);
     for (const auto& m : chain)
-        if (!m->destroyed) in_.fire(m, event, Value(name));
+        if (!m->destroyed) in_.fire(m, event, Value(name), {}, before);
 }
 
 void UiEngine::key(const std::string& name, bool down, bool repeat) {
@@ -752,6 +760,18 @@ void UiEngine::text(const std::string& utf8) {
     const auto e = std::dynamic_pointer_cast<EditControl>(active_.lock());
     if (!e || e->destroyed || !inputDesktop()) return;
     for (std::size_t i = 0; i < utf8.size();) e->type(in_, nextChar(utf8, i));
+}
+
+void UiEngine::addSceneShot(SceneShot shot) {
+    // A picture asked for again before it was drawn: only the last asking counts.
+    for (SceneShot& s : sceneShots_)
+        if (s.texture == shot.texture) {
+            s = std::move(shot);
+            return;
+        }
+    // Without an embedding to draw them (tests, the command line), only the latest are kept.
+    if (sceneShots_.size() >= 256) sceneShots_.erase(sceneShots_.begin());
+    sceneShots_.push_back(std::move(shot));
 }
 
 bool UiEngine::clickText(const std::string& text) {

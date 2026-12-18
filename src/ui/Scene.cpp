@@ -128,6 +128,40 @@ bool Scene::call(Interpreter& in, const std::string& name, const Args& a, Value&
     return true;
 }
 
+Value SceneObject::get(Interpreter& in, const std::string& name) {
+    if (name == "position") return makeVector(position);
+    if (name == "orientation") return Value(std::static_pointer_cast<script::Object>(std::make_shared<Quat>(orientation)));
+    if (name == "fov") return Value(static_cast<double>(fov));
+    if (name == "minDistance") return Value(static_cast<double>(minDistance));
+    if (name == "maxDistance") return Value(static_cast<double>(maxDistance));
+    return Stub::get(in, name);
+}
+
+void SceneObject::set(Interpreter& in, const std::string& name, const Value& value) {
+    if (name == "position") position = vectorOf(value);
+    else if (name == "orientation") {
+        if (const auto q = std::dynamic_pointer_cast<Quat>(value.object())) orientation = *q;
+    } else if (name == "fov") fov = static_cast<float>(value.toFloat());
+    else if (name == "minDistance") minDistance = static_cast<float>(value.toFloat());
+    else if (name == "maxDistance") maxDistance = static_cast<float>(value.toFloat());
+    else Stub::set(in, name, value);
+}
+
+bool SceneObject::call(Interpreter& in, const std::string& name, const Args& a, Value& result) {
+    if (name == "loadFromFile") {
+        mesh = arg(a, 0).toString();
+        if (mesh.starts_with('/')) mesh.erase(0, 1);
+        result = Value(true);
+        return true;
+    }
+    if (name == "colorize") {
+        color = static_cast<std::uint32_t>(arg(a, 0).toInt());
+        result = Value();
+        return true;
+    }
+    return Stub::call(in, name, a, result);
+}
+
 void installScene(UiEngine& engine) {
     Interpreter& in = engine.interpreter();
     in.define("vector", [](Interpreter&, const Args& a) {
@@ -169,7 +203,15 @@ void installScene(UiEngine& engine) {
         s->attach(std::dynamic_pointer_cast<Module>(arg(a, 0).object()));
         return Value(std::static_pointer_cast<script::Object>(s));
     });
-    for (const char* kind : {"new_sky", "new_sun", "new_light", "new_object", "new_moveableObject", "new_fixedCamera",
+    for (const char* kind : {"new_object", "new_fixedCamera"}) {
+        const std::string name = std::string(kind).substr(4);
+        in.define(kind, [&engine, name](Interpreter&, const Args& a) {
+            auto s = std::make_shared<SceneObject>(engine, name);
+            s->attach(std::dynamic_pointer_cast<Module>(arg(a, 0).object()));
+            return Value(std::static_pointer_cast<script::Object>(s));
+        });
+    }
+    for (const char* kind : {"new_sky", "new_sun", "new_light", "new_moveableObject",
                              "new_floatingCamera", "new_flyingCamera", "new_particleEngine", "new_particleEmitter",
                              "new_emittingParticleEmitter", "new_mover", "new_module", "new_boatContrain",
                              "new_achievements"}) {

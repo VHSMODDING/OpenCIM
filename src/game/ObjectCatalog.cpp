@@ -226,6 +226,11 @@ Places Places::parse(std::string_view script) {
     Places p;
     const auto add = [](std::uint16_t& place, int n) { place = static_cast<std::uint16_t>(std::clamp(place + n, 0, 65535)); };
     for (const ScriptCall& call : scanCalls(script)) {
+        if (call.function == "preventVisitors") {
+            for (const std::string& raw : call.raw)
+                if (const int kind = citizenKind(raw); kind >= 0) p.barred = static_cast<std::uint8_t>(p.barred | 1u << kind);
+            continue;
+        }
         if (call.raw.size() < 2) continue;
         const int count = intArg(call, 1), kind = citizenKind(call.raw[0]);
         const auto k = static_cast<std::size_t>(std::max(kind, 0));

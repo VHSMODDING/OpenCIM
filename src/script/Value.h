@@ -132,6 +132,7 @@ public:
         std::string name;
         Value filter; ///< null: any
         std::shared_ptr<Callable> body;
+        std::uint64_t serial = 0; ///< order in which handlers were set, over all objects
     };
     std::vector<Handler> handlers;
 };

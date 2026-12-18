@@ -1,0 +1,87 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#pragma once
+#include "core/ByteReader.h"
+#include "formats/GridMap.h"
+
+#include <cstdint>
+#include <functional>
+#include <optional>
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace ocim {
+
+/// A map's timeline (`<map>.timeline`): what the city builds, demolishes and
+/// renames, day after day from 1 January 1920. See docs/formats/timeline.md.
+struct Timeline {
+    /// An object of the map, as an action names it.
+    struct ItemRef {
+        std::string name;
+        std::int16_t x = 0, height = 0, z = 0, rotation = 0;
+        std::uint32_t flags = 0; ///< the item's flags when added; else its part flag (0x2000000) or 0
+    };
+    enum Type : std::uint32_t {
+        Group = 0x07081010,
+        Add = 0x07081020,
+        AddChild = 0x07081030, ///< added with a parent
+        Remove = 0x07081040,
+        Ground = 0x07081050, ///< a stroke of the editor's ground brush
+        Water = 0x07081060,
+        Label8 = 0x07081070,  ///< a label in Latin-1
+        Label16 = 0x07081071, ///< a label in UTF-8
+        Value = 0x07081080, ///< the low bits of an item's flags (texture variation...)
+    };
+    struct Action {
+        std::uint32_t type = 0;
+        ItemRef item;
+        std::optional<ItemRef> parent;
+        std::uint32_t value = 0;
+        std::string label; ///< UTF-8
+        // Ground brush: kind, radius in cells, strength, cells it went over.
+        std::int8_t brush = 0, radius = 0;
+        std::int16_t strength = 0;
+        std::vector<std::pair<std::int16_t, std::int16_t>> points;
+    };
+    struct Changes {
+        std::string name;
+        std::vector<Action> actions; ///< in the file's order; applied from the last
+    };
+    struct Day {
+        std::uint32_t day = 0; ///< since 1 January 1920
+        std::vector<Changes> groups; ///< applied from the last; a lone action is a group of one
+    };
+
+    std::uint32_t lastDay = 0;  ///< first header field, past the last day (*assumed*)
+    std::uint32_t savedDay = 0; ///< the day the map file was saved at
+    std::vector<Day> days;      ///< in the file's order
+
+    static Timeline parse(ByteView data);
+    /// The same file, saved at another day.
+    static void setSavedDay(Bytes& file, std::uint32_t day);
+
+    /// What apply() did, and what it could not find.
+    struct Report {
+        std::size_t added = 0, removed = 0, labelled = 0, valued = 0, strokes = 0, missing = 0, unknownNames = 0;
+        std::vector<std::string> notFound; ///< the first actions that found nothing, described
+    };
+    /// What apply() needs to know of an object: its cells and what it is.
+    struct Shape {
+        int width = 1, length = 1; ///< cells, before rotation
+        bool diagonal = false;     ///< a block on the diagonal, in a square of width + length
+        enum Kind { Way, Tree, Building, Other } kind = Other;
+    };
+    using Shapes = std::function<std::optional<Shape>(const std::string& name)>;
+
+    /// Applies the changes of the days in [from, to] to the map, as the engine's
+    /// applyChanges does (FUN_10105560 with mode 0). Saved lines keep their stops.
+    /// With shapes, a road or a building that is added takes away the trees under it.
+    Report apply(GridMap& map, std::uint32_t from, std::uint32_t to, const Shapes& shapes = {}) const;
+    /// The actions of the days in [from, to] in the order the engine applies them:
+    /// day after day, each day's groups from the last, each group from its last action.
+    std::vector<std::pair<std::uint32_t, const Action*>> ordered(std::uint32_t from, std::uint32_t to) const;
+    /// Whether a day of [from, to] changes something.
+    bool changes(std::uint32_t from, std::uint32_t to) const;
+};
+
+} // namespace ocim

@@ -72,6 +72,10 @@ Citizens::Citizens(const City& city, const CitizenRules& rules, const RoadNetwor
         b.placement = static_cast<std::uint32_t>(&p - city.placements.data());
         b.duties = p.def->places.duties;
         b.works = p.def->places.works;
+        b.barred = p.def->places.barred;
+        const GridMap::Item& item = city.map.items[p.item];
+        b.cell = std::uint32_t(item.z) * city.map.width + item.x;
+        byPlacement_[b.placement] = index;
         for (std::uint8_t k = 0; k < kCitizenKinds; ++k) {
             homes.insert(homes.end(), p.def->places.homes[k], {index, k});
             freeWork_[k].insert(freeWork_[k].end(), p.def->places.works[k], index);
@@ -132,16 +136,46 @@ void Citizens::setDrivers(std::size_t count) {
 }
 
 bool Citizens::closeEnough(std::uint32_t home, std::uint32_t place) {
+    // FUN_100ce420, FUN_100ce5d0: with the scenario's clusters, only places of the
+    // home's cluster, by the value at the cell of each item.
+    if (!clusters_.empty() && cluster(buildings_[home]) != cluster(buildings_[place])) return false;
     const float cells2 = flat2(buildings_[home].position, buildings_[place].position) / (cellSize_ * cellSize_);
     return random_.unit() <= kNear2 / (kNear2 + cells2);
 }
 
-std::uint32_t Citizens::near(const Pool& pool, std::uint32_t home) {
+std::uint32_t Citizens::near(const Pool& pool, std::uint32_t home, std::uint8_t kind) {
     for (int i = 0; i < kDraws; ++i) {
         const std::uint32_t b = pool.pick(random_);
-        if (b == kNone || closeEnough(home, b)) return b;
+        // FUN_100d18f0: a building may keep some kinds of visitors away.
+        if (b == kNone || (closeEnough(home, b) && !(buildings_[b].barred >> kind & 1))) return b;
     }
     return kNone;
+}
+
+void Citizens::countTrip(std::uint32_t building, bool byLine) {
+    // FUN_100d18f0: the 16th trip by line from a building makes it as popular
+    // as can be; the 16th other trip sets its popularity from the share of
+    // trips by line. Both counts start again.
+    if (building >= buildings_.size()) return;
+    Building& b = buildings_[building];
+    if (byLine) {
+        if (b.lineTrips == 15) {
+            b.popularity = 15;
+            b.lineTrips = b.otherTrips = 0;
+        } else {
+            ++b.lineTrips;
+        }
+    } else if (b.otherTrips == 15) {
+        b.popularity = static_cast<std::uint8_t>(std::min(0xF000u, (static_cast<unsigned>(b.lineTrips) << 16) / (b.lineTrips + 15u)) >> 12);
+        b.lineTrips = b.otherTrips = 0;
+    } else {
+        ++b.otherTrips;
+    }
+}
+
+unsigned Citizens::popularity(std::uint32_t placement) const {
+    const auto it = byPlacement_.find(placement);
+    return it == byPlacement_.end() ? 0 : buildings_[it->second].popularity;
 }
 
 void Citizens::findWork(Citizen& c) {
@@ -181,6 +215,18 @@ void Citizens::removeBuilding(std::uint32_t placement) {
     }
 }
 
+void Citizens::setClusters(std::vector<std::uint8_t> clusters) {
+    clusters_ = std::move(clusters);
+    if (clusters_.empty()) return;
+    // The saved citizens of such a scenario work in their own cluster: those
+    // made here who do not look again (*assumed*, the engine only checks new picks).
+    for (Citizen& c : citizens_)
+        if (c.work != kNone && cluster(buildings_[c.home]) != cluster(buildings_[c.work])) {
+            dismiss(c);
+            findWork(c);
+        }
+}
+
 void Citizens::dismiss(Citizen& c) {
     freeWork_[c.kind].push_back(c.work);
     c.work = kNone;
@@ -217,7 +263,7 @@ void Citizens::makePlan(Citizen& c) {
 }
 
 std::uint32_t Citizens::destination(const Citizen& c, Stop stop) {
-    const auto visit = [&](Visit v) { return near(visits_[static_cast<std::size_t>(v)], c.home); };
+    const auto visit = [&](Visit v) { return near(visits_[static_cast<std::size_t>(v)], c.home, c.kind); };
     switch (stop) {
     case Stop::Home: return c.home;
     case Stop::Work: return c.work;
@@ -313,12 +359,12 @@ void Citizens::leave(std::uint32_t id, Traffic& traffic, Pedestrians& pedestrian
     const float cycle = random_.range(rules_.minCycle, rules_.maxCycle);
     if (c.tries == 0) c.target = destination(c, stop);
     const auto skip = [&] {
+        // FUN_100d18f0 then FUN_100cc6c0: nowhere to go, or already there.
+        // The stop is done and the cycle is not restarted: the next one is
+        // tried on the next turn, a second later.
         c.tries = 0;
-        c.timer = cycle;
-        // At home the citizen thinks of something else. Elsewhere the way home
-        // is what remains.
-        if (c.place == c.home) c.planned = 0;
-        else if (stop != Stop::Home && c.planned > 1) --c.planned;
+        c.timer = 0;
+        --c.planned;
     };
     if (c.target == kNone || c.target == c.place) return skip();
 
@@ -372,7 +418,9 @@ void Citizens::leave(std::uint32_t id, Traffic& traffic, Pedestrians& pedestrian
             ++trips_.canTravel[c.kind];
             if (line->cost - line->fare < other) ++trips_.priceTooHigh[c.kind];
         };
-        if (line && line->cost < (car ? std::min(walk, *car) : walk)) {
+        const bool byLine = line && line->cost < (car ? std::min(walk, *car) : walk);
+        if (c.tries == 0) countTrip(c.place, byLine);
+        if (byLine) {
             ++trips_.travel[c.kind];
             ++trips_.canTravel[c.kind];
             left = ride(id, line->journey, pedestrians, transit);

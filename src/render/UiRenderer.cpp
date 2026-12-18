@@ -28,9 +28,18 @@ const char* kFragment = R"(
 in vec2 vUv;
 in vec4 vColour;
 uniform sampler2D image;
+uniform sampler2D mask;
+uniform int masked;
 out vec4 colour;
 void main() {
-    colour = texture(image, vUv) * vColour;
+    if (masked == 1) {
+        // The game's metro/ui/secondaryview/viewport.fragment.
+        vec4 c = texture(image, vUv);
+        vec4 m = texture(mask, vUv);
+        colour = vec4(c.rgb * m.g + vec3(0.227) * m.b, m.r) * vColour;
+    } else {
+        colour = texture(image, vUv) * vColour;
+    }
 }
 )";
 
@@ -69,13 +78,22 @@ UiRenderer::~UiRenderer() {
 
 void UiRenderer::flush() {
     if (batch_.empty()) return;
-    glBindTexture(GL_TEXTURE_2D, batchTexture_);
     const GLint wrap = batchRepeat_ ? GL_REPEAT : GL_CLAMP_TO_EDGE;
+    if (batchMask_) {
+        gl::ActiveTexture(GL_TEXTURE1);
+        glBindTexture(GL_TEXTURE_2D, batchMask_);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, wrap);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, wrap);
+        gl::ActiveTexture(GL_TEXTURE0);
+        shader_->set("masked", 1);
+    }
+    glBindTexture(GL_TEXTURE_2D, batchTexture_);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, wrap);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, wrap);
     gl::BindBuffer(GL_ARRAY_BUFFER, vbo_);
     gl::BufferData(GL_ARRAY_BUFFER, static_cast<GLsizeiptr>(batch_.size() * sizeof(Vertex)), batch_.data(), GL_STREAM_DRAW);
     glDrawArrays(GL_TRIANGLES, 0, static_cast<GLsizei>(batch_.size()));
+    if (batchMask_) shader_->set("masked", 0);
     batch_.clear();
 }
 
@@ -93,10 +111,11 @@ void UiRenderer::quad(GLuint texture, bool repeat, float x0, float y0, float x1,
     const std::uint32_t c = rgba(argb, opacity);
     if ((c >> 24) == 0) return;
     if (x1 < clip_.x0 || x0 > clip_.x1 || y1 < clip_.y0 || y0 > clip_.y1) return;
-    if (texture != batchTexture_ || repeat != batchRepeat_) {
+    if (texture != batchTexture_ || repeat != batchRepeat_ || mask_ != batchMask_) {
         flush();
         batchTexture_ = texture;
         batchRepeat_ = repeat;
+        batchMask_ = mask_;
     }
     batch_.push_back({x0, y0, u0, v0, c});
     batch_.push_back({x1, y0, u1, v0, c});
@@ -106,18 +125,19 @@ void UiRenderer::quad(GLuint texture, bool repeat, float x0, float y0, float x1,
     batch_.push_back({x0, y1, u0, v1, c});
 }
 
-void UiRenderer::line(float x0, float y0, float x1, float y1, std::uint32_t argb, float opacity) {
-    // One point wide: the middle of the pixels it crosses.
+void UiRenderer::line(float x0, float y0, float x1, float y1, std::uint32_t argb, float opacity, float width) {
+    // One point wide by default: the middle of the pixels it crosses.
     const std::uint32_t c = rgba(argb, opacity);
     const float length = std::hypot(x1 - x0, y1 - y0);
     if ((c >> 24) == 0 || length < 0.001f) return;
     const GLuint white = textures_.white().id;
-    if (white != batchTexture_ || batchRepeat_) {
+    if (white != batchTexture_ || batchRepeat_ || batchMask_) {
         flush();
         batchTexture_ = white;
         batchRepeat_ = false;
+        batchMask_ = 0;
     }
-    const float nx = -(y1 - y0) / length * 0.5f, ny = (x1 - x0) / length * 0.5f;
+    const float nx = -(y1 - y0) / length * 0.5f * width, ny = (x1 - x0) / length * 0.5f * width;
     const Vertex a{x0 + nx, y0 + ny, 0, 0, c}, b{x1 + nx, y1 + ny, 0, 0, c}, d{x1 - nx, y1 - ny, 0, 0, c}, e{x0 - nx, y0 - ny, 0, 0, c};
     for (const Vertex& v : {a, b, d, a, d, e}) batch_.push_back(v);
 }
@@ -145,17 +165,7 @@ void UiRenderer::draw(ui::UiEngine& engine, int width, int height, int pixelsW, 
     }
     const auto window = engine.window();
     if (!window) return;
-    glDisable(GL_DEPTH_TEST);
-    glDisable(GL_CULL_FACE);
-    glEnable(GL_BLEND);
-    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-    glEnable(GL_SCISSOR_TEST);
-    shader_->use();
-    shader_->set("screen", Vec2{static_cast<float>(width_), static_cast<float>(height_)});
-    shader_->set("image", 0);
-    gl::ActiveTexture(GL_TEXTURE0);
-    gl::BindVertexArray(vao_);
-    batchTexture_ = 0;
+    begin();
     setClip({0, 0, static_cast<float>(width_), static_cast<float>(height_)});
     for (const auto& v : window->video->viewports)
         if (v->visible && !v->destroyed) control(engine, v, 0, 0, 1, clip_);
@@ -164,24 +174,77 @@ void UiRenderer::draw(ui::UiEngine& engine, int width, int height, int pixelsW, 
     gl::BindVertexArray(0);
 }
 
+void UiRenderer::begin() {
+    glViewport(0, 0, pixelsW_, pixelsH_);
+    glDisable(GL_DEPTH_TEST);
+    glDisable(GL_CULL_FACE);
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    glEnable(GL_SCISSOR_TEST);
+    shader_->use();
+    shader_->set("screen", Vec2{static_cast<float>(width_), static_cast<float>(height_)});
+    shader_->set("image", 0);
+    shader_->set("mask", 1);
+    shader_->set("masked", 0);
+    gl::ActiveTexture(GL_TEXTURE0);
+    gl::BindVertexArray(vao_);
+    batchTexture_ = batchMask_ = 0;
+}
+
 void UiRenderer::control(ui::UiEngine& engine, const std::shared_ptr<ui::Control>& c, double ox, double oy, float opacity, Clip clip) {
     const auto x0 = static_cast<float>(ox + c->left), y0 = static_cast<float>(oy + c->top);
     const float x1 = x0 + static_cast<float>(c->width), y1 = y0 + static_cast<float>(c->height);
     opacity *= std::clamp(c->visibility, 0.0f, 1.0f);
     if (opacity <= 0.001f) return;
     const GLuint white = textures_.white().id;
-    const bool viewport = std::dynamic_pointer_cast<ui::Viewport>(c) != nullptr;
+    const auto viewport = std::dynamic_pointer_cast<ui::Viewport>(c);
     c->syncImage();
 
-    if (!viewport || !c->image.empty()) {
+    bool scene = false;
+    if (viewport && sceneDrawer_) {
+        // Its scene goes where it is in the order of the controls: over those
+        // drawn before, under those after. Its picture is that scene, through
+        // an effect (animation.script), so it is not drawn as well.
+        flush();
+        const float sx = static_cast<float>(pixelsW_) / static_cast<float>(width_), sy = static_cast<float>(pixelsH_) / static_cast<float>(height_);
+        const auto px = static_cast<int>(std::lround(x0 * sx)), py = static_cast<int>(std::lround(y1 * sy));
+        const auto pw = static_cast<int>(std::lround((x1 - x0) * sx)), ph = static_cast<int>(std::lround((y1 - y0) * sy));
+        scene = sceneDrawer_(*viewport, px, pixelsH_ - py, pw, ph);
+        if (scene) {
+            begin();
+            setClip(clip_);
+        }
+    }
+
+    if (!scene && (!viewport || !c->image.empty())) {
         std::uint32_t back = c->background;
         if (c->hotBackground && engine.hovered() == c) back = c->hotBackground;
         if (!c->image.empty()) {
-            const TextureCache::Texture& t = textures_.get(c->image);
+            GLuint picture = 0;
+            if (c->imageRef && c->imageRef->target) {
+                // Drawn now by the 3D side, from its viewport's camera.
+                const auto source = c->imageRef->source.lock();
+                if (source && targetDrawer_) {
+                    flush();
+                    picture = targetDrawer_(*source, c->imageRef->width, c->imageRef->height);
+                    begin();
+                    setClip(clip_);
+                }
+            } else if (c->imageRef && c->imageRef->path.starts_with("pixels:")) {
+                // Made in memory; nothing yet: not drawn.
+                const auto& t = *c->imageRef;
+                if (!t.pixels.empty()) picture = textures_.pixels(t.path, t.width, t.height, t.pixels.data(), t.revision).id;
+            } else {
+                picture = textures_.get(c->image).id;
+            }
+            // The game's shader of the secondary view: its mask cuts the
+            // corners and darkens the band under the quick information.
+            if (c->shader == "metro/ui/secondaryview/viewport.shader" && !c->image2.empty()) mask_ = textures_.get(c->image2).id;
             const float u0 = c->cropLeft, v0 = c->cropTop;
             const float u1 = u0 + c->cropWidth * c->tileX, v1 = v0 + c->cropHeight * c->tileY;
             const bool repeat = std::min(u0, u1) < -0.001f || std::max(u0, u1) > 1.001f || std::min(v0, v1) < -0.001f || std::max(v0, v1) > 1.001f;
-            quad(t.id, repeat, x0, y0, x1, y1, u0, v0, u1, v1, back ? back : 0xFFFFFFFF, opacity);
+            if (picture) quad(picture, repeat, x0, y0, x1, y1, u0, v0, u1, v1, back ? back : 0xFFFFFFFF, opacity);
+            mask_ = 0;
         } else if (back >> 24) {
             quad(white, false, x0, y0, x1, y1, 0, 0, 1, 1, back, opacity);
         }
@@ -192,6 +255,11 @@ void UiRenderer::control(ui::UiEngine& engine, const std::shared_ptr<ui::Control
         if (c->borderSides & 2) quad(white, false, x0, y1 - b, x1, y1, 0, 0, 1, 1, c->borderColor, opacity);
         if (c->borderSides & 4) quad(white, false, x0, y0, x0 + b, y1, 0, 0, 1, 1, c->borderColor, opacity);
         if (c->borderSides & 8) quad(white, false, x1 - b, y0, x1, y1, 0, 0, 1, 1, c->borderColor, opacity);
+    }
+    {
+        std::vector<ui::Control::Stroke> strokes;
+        c->strokes(strokes);
+        for (const auto& l : strokes) line(x0 + l.x0, y0 + l.y0, x0 + l.x1, y0 + l.y1, l.color, opacity, l.width);
     }
     if (const auto g = std::dynamic_pointer_cast<ui::GraphControl>(c)) {
         const auto drawing = g->drawing();

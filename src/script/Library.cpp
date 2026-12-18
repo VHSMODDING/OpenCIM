@@ -346,7 +346,11 @@ bool commonMethod(Interpreter& in, const std::shared_ptr<Object>& o, const std::
         result = Value();
     } else if (n == "getFunction") {
         // Missing: undefined, scripts test it (`if (!defined $f) return;`).
-        result = in.method(o, arg(a, 0).toString());
+        // Only the object's own script: scenario.script's callFunction asks
+        // each part of a scenario for its own, and a script loaded by
+        // another sees that one's functions too.
+        const std::string name = arg(a, 0).toString();
+        result = o->unit && o->unit->named.contains(name) ? in.method(o, name) : Value::undefined();
         if (result.isNull()) result = Value::undefined();
     } else if (n == "exportVariables") {
         const auto so = std::dynamic_pointer_cast<ScriptObject>(o);

@@ -12,6 +12,8 @@
 #include "core/Paths.h"
 #include "script/Parser.h"
 #include "ui/UiEngine.h"
+#include "formats/Timeline.h"
+#include "sim/MapPicture.h"
 #include "sim/Metro.h"
 #include "sim/Rails.h"
 #include "sim/Simulation.h"
@@ -57,6 +59,12 @@ Usage: opencim-cli [--game DIR] [--verbose] COMMAND
                      run the game's interface for SEC seconds without a window,
                      acting once a second (wait:SEC to wait more), and list
                      what it shows
+  minimap MAP OUT [MODE] [SEC]
+                     draw the small map as the engine does into a BMP file, in a
+                     GRID_VIEW_* data mode (0x10000 homes ... 0x80000 popularity)
+  timeline [MAP] [YEAR]
+                     apply the timeline of a map (every map without MAP) up to
+                     1 January of YEAR (2020), and report what its actions found
   scripts [TEXT]     parse every game script whose path contains TEXT, report failures
   walks MAP...       check the passengers of saved games against the walking distances of the engine
   jobs MAP...        compare who has a job in saved games and in OpenCiM
@@ -483,6 +491,67 @@ int simulate(const Vfs& vfs, const std::string& path, int seconds) {
     return 0;
 }
 
+/// The small map of a map as the engine draws it, in a data mode, as a BMP file.
+int timeline(const Vfs& vfs, const std::string& only, int year) {
+    // Days since 1 January 1920, leap years included.
+    std::uint32_t until = 0;
+    for (int y = 1920; y < year; ++y) until += (y % 4 == 0 && (y % 100 != 0 || y % 400 == 0)) ? 366 : 365;
+    int status = 0;
+    for (const auto& [key, file] : vfs.files()) {
+        if (!key.ends_with(".timeline") || (!only.empty() && file.path != only && file.path != stripExtension(only) + ".timeline")) continue;
+        const std::string grid = stripExtension(file.path) + ".grid";
+        if (!vfs.exists(grid)) continue;
+        try {
+            const Timeline t = Timeline::parse(vfs.read(file));
+            GridMap map = GridMap::parse(vfs.read(grid));
+            const ObjectCatalog catalog = ObjectCatalog::forMap(vfs, grid);
+            const std::size_t before = map.items.size();
+            const Timeline::Report r = t.apply(map, t.savedDay + 1, until, timelineShapes(catalog));
+            std::printf("%-44s saved day %5u, %3zu days: %6zu added, %6zu removed, %5zu labels, %5zu values, %5zu strokes, %4zu not found, %3zu new names; %zu -> %zu items\n",
+                        file.path.c_str(), t.savedDay, t.days.size(), r.added, r.removed, r.labelled, r.valued, r.strokes, r.missing, r.unknownNames, before,
+                        map.items.size());
+            if (!only.empty())
+                for (const std::string& m : r.notFound) std::printf("  not found: %s\n", m.c_str());
+        } catch (const std::exception& e) {
+            std::printf("%s: %s\n", file.path.c_str(), e.what());
+            status = 1;
+        }
+    }
+    return status;
+}
+
+int minimap(const Vfs& vfs, const std::string& path, const std::string& out, std::uint32_t mode, int seconds) {
+    const City city = City::load(vfs, path);
+    Simulation sim(vfs, city);
+    for (int t = 0; t < seconds; ++t) sim.update(1);
+    const std::vector<std::uint32_t> pixels = mappicture::draw(city, sim, mode);
+    const int n = mappicture::kSize;
+    std::string bmp(54, '\0');
+    const auto put = [&](std::size_t at, std::uint32_t v, int bytes) {
+        for (int i = 0; i < bytes; ++i) bmp[at + i] = static_cast<char>(v >> (8 * i) & 0xFF);
+    };
+    bmp[0] = 'B';
+    bmp[1] = 'M';
+    put(2, 54 + n * n * 4, 4);
+    put(10, 54, 4);
+    put(14, 40, 4);
+    put(18, n, 4);
+    put(22, static_cast<std::uint32_t>(-n), 4); // from the top
+    put(26, 1, 2);
+    put(28, 32, 2);
+    for (const std::uint32_t p : pixels) {
+        // RGBA to BGRA, alpha left out (as over a black panel).
+        const std::uint32_t a = p >> 24;
+        const auto c = [&](int shift) { return static_cast<char>((p >> shift & 0xFF) * a / 255); };
+        bmp += {c(16), c(8), c(0), static_cast<char>(0xFF)};
+    }
+    std::ofstream(out, std::ios::binary) << bmp;
+    std::size_t valued = 0;
+    for (const int v : mappicture::dataValues(city, sim, mode)) valued += v >= 0;
+    std::printf("%s: %zu objects with a value\n", out.c_str(), valued);
+    return 0;
+}
+
 void reportLines(const Simulation& sim) {
     const Transit& transit = sim.transit();
     for (const Transit::Line& l : transit.lines()) {
@@ -613,6 +682,10 @@ int run(std::vector<std::string> args) {
     if (command == "scripts") return scriptStudy(vfs, args.size() > 1 ? toLower(args[1]) : std::string());
     if (command == "simulate" && args.size() > 1) return simulate(vfs, args[1], args.size() > 2 ? std::atoi(args[2].c_str()) : 60);
     if (command == "line" && args.size() > 4) return buildLine(vfs, args);
+    if (command == "timeline") return timeline(vfs, args.size() > 1 ? args[1] : std::string(), args.size() > 2 ? std::atoi(args[2].c_str()) : 2020);
+    if (command == "minimap" && args.size() > 2)
+        return minimap(vfs, args[1], args[2], args.size() > 3 ? static_cast<std::uint32_t>(std::stoul(args[3], nullptr, 0)) : 0,
+                       args.size() > 4 ? std::atoi(args[4].c_str()) : 0);
     if (command == "economy") {
         if (args.size() > 1) return economy(vfs, args[1]);
         int status = 0;

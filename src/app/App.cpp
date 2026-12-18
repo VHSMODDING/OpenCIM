@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "app/App.h"
 #include "ui/Grid.h"
+#include "ui/Scene.h"
 
 #include "core/Log.h"
 #include "core/Paths.h"
@@ -371,6 +372,8 @@ void App::startOriginalUi() {
     if (!vfs_ || ui_) return;
     ui_ = std::make_unique<ui::UiEngine>(*vfs_, userDataDir() / "userdata");
     uiRenderer_ = std::make_unique<UiRenderer>(*textures_);
+    uiRenderer_->setSceneDrawer([this](const ui::Viewport& v, int x, int y, int w, int h) { return drawMenuScene(v, x, y, w, h); });
+    uiRenderer_->setTargetDrawer([this](const ui::Viewport& v, int w, int h) { return drawTargetScene(v, w, h); });
     if (sound_ && sound_->available()) {
         uiSound_ = std::make_unique<MixerOutput>(sound_->mixer());
         ui_->setSoundOutput(uiSound_.get());
@@ -403,20 +406,27 @@ void App::startOriginalUi() {
 }
 
 bool App::drawUiScene(int pixelsW, int pixelsH, float seconds) {
+    uiCityDrawn_ = false;
+    uiSeconds_ = seconds;
     const auto grid = ui_ ? ui_->grid() : nullptr;
     if (!grid || !grid->city() || !renderer_) return false;
     const auto view = grid->view();
     if (!view) return false;
-    if (uiCity_ != grid->city()->serial) {
+    const bool newCity = uiCity_ != grid->city()->serial;
+    if (newCity) {
         renderer_->setCity(*grid->city());
-        std::vector<CityRenderer::AgentKind> kinds;
-        for (const Simulation::Kind& k : grid->simulation()->kinds()) kinds.push_back({k.def, k.walk ? &*k.walk : nullptr});
-        renderer_->setAgentKinds(kinds);
         uiCity_ = grid->city()->serial;
         hiddenItems_ = changedCells_ = 0;
     }
+    if (newCity || uiKinds_ != grid->simulation()->kinds().size()) {
+        std::vector<CityRenderer::AgentKind> kinds;
+        for (const Simulation::Kind& k : grid->simulation()->kinds()) kinds.push_back({k.def, k.walk ? &*k.walk : nullptr});
+        renderer_->setAgentKinds(kinds);
+        uiKinds_ = kinds.size();
+    }
     showChanges(*grid->city(), *grid->simulation());
     renderer_->markItems(grid->marked);
+    renderer_->overlayItems(grid->dataOverlay());
     if (!grid->preview.empty()) {
         std::vector<Agent> agents = grid->preview; // first: they win over the same model at the same place
         agents.insert(agents.end(), grid->simulation()->agents().begin(), grid->simulation()->agents().end());
@@ -434,6 +444,118 @@ bool App::drawUiScene(int pixelsW, int pixelsH, float seconds) {
     render_.underground = grid->underground();
     stats_ = renderer_->draw(camera, pixelsW, pixelsH, seconds, render_);
     render_.underground = false;
+    uiCityDrawn_ = true;
+    return true;
+}
+
+GLuint App::drawTargetScene(const ui::Viewport& viewport, int width, int height) {
+    const auto grid = ui_ ? ui_->grid() : nullptr;
+    if (!uiCityDrawn_ || !grid || !renderer_) return 0;
+    const auto eye = std::dynamic_pointer_cast<ui::Stub>(viewport.camera.object());
+    if (!eye) return 0;
+    const auto view = grid->cameraView(*eye);
+    if (!view) return 0;
+    Camera camera;
+    camera.target = view->target;
+    camera.pitch = view->tilt;
+    camera.yaw = view->direction;
+    camera.distance = view->distance;
+    camera.fovY = view->fovDegrees * kPi / 180.0f;
+    camera.farPlane = std::max(camera.farPlane, view->distance * 2);
+    const int w = std::clamp(static_cast<int>(std::lround(viewport.width)), 1, width), h = std::clamp(static_cast<int>(std::lround(viewport.height)), 1, height);
+    RenderOptions options = render_;
+    options.scale = 1;
+    options.samples = 0;
+    return renderer_->drawToTexture(camera, width, height, w, h, uiSeconds_, options);
+}
+
+namespace {
+
+/// Turns `v` by the rotation `q`.
+Vec3 rotate(const ui::Quat& q, Vec3 v) {
+    const Vec3 u{q.x, q.y, q.z};
+    const Vec3 t = cross(u, v) * 2.0f;
+    return v + t * q.w + cross(u, t);
+}
+
+} // namespace
+
+void App::drawSceneShots() {
+    if (!ui_) return;
+    for (const ui::UiEngine::SceneShot& shot : ui_->takeSceneShots()) {
+        if (!shot.texture || shot.texture->width <= 0 || shot.texture->height <= 0) continue;
+        std::vector<CityRenderer::Loose> objects;
+        for (const auto& m : shot.models) {
+            CityRenderer::Loose l;
+            l.mesh = m.mesh;
+            l.position = m.position;
+            l.yaw = m.yaw;
+            if (m.color) l.tint = Vec3{static_cast<float>(m.color >> 16 & 255), static_cast<float>(m.color >> 8 & 255), static_cast<float>(m.color & 255)} * (1.0f / 255);
+            objects.push_back(std::move(l));
+        }
+        if (!shotRenderer_) shotRenderer_ = std::make_unique<CityRenderer>(*vfs_, *textures_);
+        shotRenderer_->setLoose(objects);
+        Camera camera;
+        camera.target = shot.target;
+        camera.pitch = shot.tilt;
+        camera.yaw = shot.direction;
+        camera.distance = shot.distance;
+        camera.fovY = shot.fovDegrees * kPi / 180.0f;
+        camera.farPlane = std::max(shot.farPlane, shot.distance * 2);
+        RenderOptions options;
+        // objectlist/renderer.script: its sun's colours and magnitude, at 8:30
+        // in the morning. The direction, from over the camera, is assumed.
+        const Vec3 toEye = normalize(camera.eye() - camera.target);
+        options.light.toSun = normalize(toEye + Vec3{0.3f, 1.0f, 0.0f});
+        options.light.sunColor = Vec3{1.0f, 0xF8 / 255.0f, 0xDD / 255.0f} * 1.25f;
+        options.light.ambient = Vec3{0x22 / 255.0f, 0x22 / 255.0f, 0x22 / 255.0f} * 2.5f;
+        options.fogStart = 1e6f; // its sky is hidden
+        shot.texture->pixels = shotRenderer_->drawLooseToPixels(camera, shot.texture->width, shot.texture->height, options);
+        ++shot.texture->revision;
+    }
+}
+
+bool App::drawMenuScene(const ui::Viewport& viewport, int x, int y, int width, int height) {
+    const auto scene = std::dynamic_pointer_cast<ui::Scene>(viewport.scene.object());
+    const auto eye = std::dynamic_pointer_cast<ui::SceneObject>(viewport.camera.object());
+    if (!scene || !eye || scene->destroyed) return false;
+    // The city's scene is drawn by drawUiScene.
+    for (const auto& child : scene->children)
+        if (std::dynamic_pointer_cast<ui::Grid>(child)) return false;
+    std::vector<CityRenderer::Loose> objects;
+    for (const auto& child : scene->children) {
+        const auto o = std::dynamic_pointer_cast<ui::SceneObject>(child);
+        if (!o || o->destroyed || !o->visible || o->mesh.empty() || !vfs_->exists(o->mesh)) continue;
+        CityRenderer::Loose l;
+        l.mesh = o->mesh;
+        l.position = o->position;
+        l.yaw = 2.0f * std::atan2(o->orientation.y, o->orientation.w); // turned about the vertical only
+        if (o->color) l.tint = Vec3{static_cast<float>(o->color >> 16 & 255), static_cast<float>(o->color >> 8 & 255), static_cast<float>(o->color & 255)} * (1.0f / 255);
+        objects.push_back(std::move(l));
+    }
+    if (objects.empty()) return false;
+    if (!menuRenderer_) menuRenderer_ = std::make_unique<CityRenderer>(*vfs_, *textures_);
+    menuRenderer_->setLoose(objects);
+
+    // The engine's camera looks along its -z, turned by its orientation.
+    // Here the orbiting camera gives the same view from a point in front.
+    const Vec3 forward = normalize(rotate(eye->orientation, {0, 0, -1}));
+    Camera camera;
+    camera.distance = 100;
+    camera.target = eye->position + forward * camera.distance;
+    camera.pitch = std::asin(std::clamp(-forward.y, -1.0f, 1.0f));
+    camera.yaw = std::atan2(-forward.x, -forward.z);
+    camera.fovY = eye->fov * kPi / 180.0f;
+    camera.farPlane = eye->maxDistance;
+    RenderOptions options;
+    // The colours animation.script gives its sun, diffuse and ambient. The
+    // direction (from the front left, as the painting is lit) and the
+    // strength are assumed: its clock says 6 in the morning, its magnitude 3.
+    options.light.toSun = normalize(Vec3{0.5f, 0.6f, -0.6f});
+    options.light.sunColor = Vec3{1.0f, 0xE0 / 255.0f, 0xC0 / 255.0f} * 1.2f;
+    options.light.ambient = Vec3{0x40 / 255.0f, 0x38 / 255.0f, 0x30 / 255.0f} * 2.0f;
+    options.fogStart = 1e6f; // its sky, which has the fog, is hidden
+    menuRenderer_->drawOver(camera, x, y, width, height, options);
     return true;
 }
 
@@ -444,6 +566,8 @@ void App::stopOriginalUi() {
     uiSettingsWrites_ = 0;
     ui_.reset(); // first: its sounds stop through uiSound_
     uiRenderer_.reset();
+    menuRenderer_.reset();
+    shotRenderer_.reset();
     uiSound_.reset();
     if (window_) {
         SDL_StopTextInput(window_);
@@ -761,6 +885,7 @@ int App::takeScreenshot() {
         startOriginalUi();
         const auto shoot = [&](const std::string& file) {
             const bool scene = drawUiScene(w, h, 0);
+            drawSceneShots();
             uiRenderer_->draw(*ui_, w, h, w, h, !scene);
             return saveScreenshot(w, h, file);
         };
@@ -874,6 +999,7 @@ int App::run() {
             SDL_GetWindowSize(window_, &w, &h);
             SDL_GetWindowSizeInPixels(window_, &pw, &ph);
             const bool scene = drawUiScene(pw, ph, static_cast<float>(now % 1'000'000'000'000ull) * 1e-9f);
+            drawSceneShots();
             uiRenderer_->draw(*ui_, w, h, pw, ph, !scene);
             SDL_GL_SwapWindow(window_);
             continue;

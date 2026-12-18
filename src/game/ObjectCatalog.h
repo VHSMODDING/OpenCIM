@@ -33,6 +33,8 @@ struct Places {
     std::array<std::uint16_t, kCitizenKinds> homes{}, works{};
     std::array<Duty, kCitizenKinds> duties{};
     std::array<std::uint16_t, kVisitKinds> visits{};
+    /// Kinds of citizens who never come as visitors, a bit each (preventVisitors, FUN_100e8610).
+    std::uint8_t barred = 0;
     std::uint16_t visitors(Visit v) const { return visits[static_cast<std::size_t>(v)]; }
 
     bool any() const;

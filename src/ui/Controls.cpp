@@ -2,6 +2,7 @@
 #include "ui/Controls.h"
 
 #include "script/Interpreter.h"
+#include "ui/Grid.h"
 #include "ui/Scene.h"
 #include "ui/UiEngine.h"
 
@@ -156,6 +157,34 @@ void Module::destroy() {
 }
 
 // TextureRef
+
+// TextureTarget
+
+Value TextureTarget::get(script::Interpreter& in, const std::string& name) {
+    if (name == "width") return Value(static_cast<std::int64_t>(texture->width));
+    if (name == "height") return Value(static_cast<std::int64_t>(texture->height));
+    return Stub::get(in, name);
+}
+
+bool TextureTarget::call(script::Interpreter& in, const std::string& name, const Args& a, Value& result) {
+    if (name == "getTexture") {
+        result = Value(std::static_pointer_cast<script::Object>(texture));
+        return true;
+    }
+    if (name == "resetTexture") {
+        // A new picture to draw into; the last one stays as it was drawn
+        // (objectlist/renderer.script: one picture per vehicle of the shop).
+        static int serial = 0;
+        auto t = std::make_shared<TextureRef>();
+        t->path = "pixels:shot" + std::to_string(++serial);
+        t->width = texture->width;
+        t->height = texture->height;
+        texture = t;
+        result = Value(std::static_pointer_cast<script::Object>(t));
+        return true;
+    }
+    return Stub::call(in, name, a, result);
+}
 
 Value TextureRef::get(script::Interpreter& in, const std::string& name) {
     if (name == "width") return Value(static_cast<std::int64_t>(width));
@@ -434,7 +463,20 @@ bool Viewport::call(script::Interpreter& in, const std::string& name, const Args
         result = Value();
         return true;
     }
-    if (name == "addEffect" || name == "removeEffect" || name == "clearEffects" || name == "mirror" || name == "setViewportRect") {
+    if (name == "addEffect" || name == "removeEffect") {
+        if (const auto t = std::dynamic_pointer_cast<TextureTarget>(arg(a, 0).object())) {
+            if (name == "addEffect") {
+                t->texture->source = std::static_pointer_cast<Viewport>(shared_from_this());
+                effect = t;
+            } else {
+                if (t->texture->source.lock() == shared_from_this()) t->texture->source.reset();
+                if (effect.lock() == t) effect.reset();
+            }
+        }
+        result = Value();
+        return true;
+    }
+    if (name == "clearEffects" || name == "mirror" || name == "setViewportRect") {
         result = Value();
         return true;
     }
@@ -535,9 +577,13 @@ bool EditControl::key(script::Interpreter& in, const std::string& name) {
 
 bool Video::call(script::Interpreter&, const std::string& name, const Args& a, Value& result) {
     if (name == "renderViewport") {
-        // Draws a viewport into a texture (secondary view, vehicle pictures).
-        engine.stub("Video.renderViewport()");
+        // Draws a viewport into its texture now: the vehicles of the shop.
+        // The embedding does the drawing; a viewport of the city is drawn live instead.
         result = Value();
+        if (const auto v = std::dynamic_pointer_cast<Viewport>(arg(a, 0).object())) {
+            UiEngine::SceneShot shot;
+            if (sceneShot(engine, *v, shot)) engine.addSceneShot(std::move(shot));
+        }
         return true;
     }
     if (name == "getEffectTimer") {
@@ -552,6 +598,18 @@ bool Video::call(script::Interpreter&, const std::string& name, const Args& a, V
         t->path = path;
         std::tie(t->width, t->height) = engine.textureSize(path);
         result = Value(std::static_pointer_cast<script::Object>(t));
+        return true;
+    }
+    if (name == "new_textureTarget") {
+        // A picture the 3D side draws into: the viewport given it by addEffect.
+        static int serial = 0;
+        auto t = std::make_shared<TextureRef>();
+        t->path = "target:" + std::to_string(++serial);
+        t->width = static_cast<int>(arg(a, 0).toInt());
+        t->height = static_cast<int>(arg(a, 1).toInt());
+        t->target = true;
+        auto holder = std::make_shared<TextureTarget>(engine, t);
+        result = Value(std::static_pointer_cast<script::Object>(holder));
         return true;
     }
     if (name.starts_with("new_")) {

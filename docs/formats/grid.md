@@ -34,7 +34,8 @@ chunks:
 |---|---|
 | `0x07020100` | Names, each ended by NUL |
 | `0x07020210` | Items, 16 bytes each |
-| `0x07020310` | Labels such as street names, padded to 4 bytes. One per item, except on 7 scenario maps where there are fewer; how those map to items is unknown |
+| `0x07020310` | Labels such as street names, padded to 4 bytes. One per item |
+| `0x07020300` | The older layout of the labels, on 7 scenario maps: one per item too, each ended by NUL, without padding |
 
 Item:
 
@@ -157,6 +158,10 @@ the first entry.
 Measured on those records, or read in the engine where a function is quoted. OpenCiM does the same unless noted.
 
 - **Cycle**: the timer is set to 300 to 600 s at departure and runs during the trip.
+- **A stop with nowhere to go** (`FUN_100d18f0`, `FUN_100cc6c0`): when the place of a stop is missing or is where the
+  citizen already is, the stop is done without starting a new cycle; the next one is tried a second later.
+- **Opening hours** (`FUN_100d18f0`): for visits of types 3 to 5 to a building with hours (`+0x3c0`), the timer follows
+  those hours, 10 s at least. OpenCiM does not do this yet.
 - **Plans** (`FUN_100cbd50`, `FUN_100cbdf0`): three draws among work, shopping, leisure and government, with the chances of
   `setReasonProbability`. A reason drawn twice counts once. Without a job, work is never drawn.
 - **Choice of a place** (`FUN_100ce5d0`): up to 32 random places, each taken with the chance `131072 / (131072 + d * d)`,
@@ -454,7 +459,39 @@ Cars on the road after 10 minutes in OpenCiM, compared with the saved games:
 | 6 | 847 | 603 | 616 | | 12 | 1,003 | 641 | 682 |
 
 "Before": car owners always drove; "now": the engine's choice between line, car and walking. The remaining difference
-is not explained. No factor was added to hide it.
+is not explained. With a stop with nowhere to go no longer waiting a whole cycle (December 2026), scenario 1
+has 795 cars and scenario 7 has 659, 762 and 645 just before; the table was measured earlier. No factor was added to hide it.
+
+## Small map
+
+`renderMap(texture, width, height, mode)` draws the small map into a texture of 256 x 256 pixels, whatever size is
+asked (`FUN_100b6240` counts what each pixel covers, `FUN_100b71f0` colours it). OpenCiM does the same in
+`sim/MapPicture.cpp`.
+
+- **Ground**: a noise between two greens (the C library's generator from seed 0, one draw a pixel), then fields
+  (attribute `0x20`), the `0x40` surface, water (`0x2000`) and paved yards (`0x08`), each mixed by the share of the
+  pixel's cells it covers. Trees count over 5 x 5 cells around them, then buildings, then roads, rails and other ways.
+- **Lines**: the ways of the lines in the colour of their kind (bus, tram, metro, boat, helicopter), with a black border.
+- **Data modes** (`GRID_VIEW_*`, the second byte of `mode`; bits 12-14 the kind of citizen plus one, or the kind of
+  stop plus one): each building or way gets a value from 0 to 255 (`FUN_100eafd0`), shown from red through yellow to
+  green (`FUN_100e7c90`):
+
+| Mode | Value |
+|---|---|
+| Homes, jobs | Places for the kind (or all kinds) x 1024 / cells covered |
+| Shopping, leisure (x 2048), government (x 1024) | Visitor places / cells covered; nothing for a kind kept away |
+| Traffic | 255 less the traffic on the way; the engine counts it per way, OpenCiM takes the cars on its cells now (*assumed*) |
+| Catchment | How far inside the reach of the best stop of the kind the building's middle is, against a quarter of its size |
+| Popularity | The building's popularity x 16 |
+
+In a data mode the main view also gets each object's colour over it, a quarter opaque (`FUN_100ec350`).
+
+**Popularity** (`FUN_100d18f0`): each building counts the trips that start there, by line and otherwise. The 16th trip
+by line makes it as popular as can be (15); the 16th other trip sets it from the share of trips by line. Both counts
+then start again.
+
+**Visitors kept away** (`preventVisitors`, `FUN_100e8610`): a building may refuse some kinds of citizens as visitors, a
+bit each; they never choose it for a visit (`FUN_100d18f0`).
 
 ## Underground view
 

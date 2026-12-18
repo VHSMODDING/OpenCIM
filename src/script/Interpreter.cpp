@@ -342,13 +342,14 @@ void ScriptObject::set(Interpreter& in, const std::string& name, const Value& va
     else Object::set(in, name, value);
 }
 
-int Interpreter::fire(const std::shared_ptr<Object>& object, const std::string& event, const Value& filter, const std::vector<Value>& args) {
+int Interpreter::fire(const std::shared_ptr<Object>& object, const std::string& event, const Value& filter, const std::vector<Value>& args,
+                      std::uint64_t handlersBefore) {
     if (!object || object->destroyed) return 0;
     // Copied: a handler may add or remove handlers.
     const std::vector<Object::Handler> handlers = object->handlers;
     int ran = 0;
     for (const Object::Handler& h : handlers) {
-        if (h.name != event) continue;
+        if (h.name != event || h.serial > handlersBefore) continue;
         if (!h.filter.isNull() && !(h.filter == filter)) continue;
         if (h.body->self && h.body->self->destroyed && h.body->self != object) {
             if (std::getenv("OPENCIM_TRACE_STATES")) std::fprintf(stderr, "skip %s: script gone\n", event.c_str());
@@ -804,7 +805,7 @@ void Interpreter::step(ThreadState& t) {
             const auto o = target.object();
             if (!o) throw ScriptError("event " + names(in.b) + " on " + target.toString());
             c->implicit = target;
-            o->handlers.push_back({names(in.b), filter, c});
+            o->handlers.push_back({names(in.b), filter, c, ++handlerSerial_});
         } else {
             auto nt = std::make_shared<ThreadState>();
             nt->group = pop().toString();

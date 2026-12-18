@@ -1,0 +1,437 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "formats/Timeline.h"
+
+#include <algorithm>
+#include <cmath>
+#include <map>
+#include <unordered_map>
+
+namespace ocim {
+namespace {
+
+constexpr std::uint32_t kTimeline = 0x07080000, kDay = 0x07081000;
+constexpr std::uint32_t kPart = 0x2000000;
+constexpr std::uint32_t kKeptFlags = 0x72500000; ///< the item flags a value leaves alone
+
+Timeline::ItemRef readRef(ByteReader& r) {
+    Timeline::ItemRef ref;
+    ref.name = r.fixedString(32);
+    ref.x = r.i16();
+    ref.height = r.i16();
+    ref.z = r.i16();
+    ref.rotation = r.i16();
+    ref.flags = r.u32();
+    return ref;
+}
+
+void appendUtf8(std::string& out, std::uint32_t c) {
+    if (c < 0x80) {
+        out += static_cast<char>(c);
+    } else if (c < 0x800) {
+        out += static_cast<char>(0xC0 | (c >> 6));
+        out += static_cast<char>(0x80 | (c & 0x3F));
+    } else {
+        out += static_cast<char>(0xE0 | (c >> 12));
+        out += static_cast<char>(0x80 | ((c >> 6) & 0x3F));
+        out += static_cast<char>(0x80 | (c & 0x3F));
+    }
+}
+
+Timeline::Action readAction(std::uint32_t type, ByteReader r) {
+    Timeline::Action a;
+    a.type = type;
+    switch (type) {
+    case Timeline::Add:
+    case Timeline::AddChild:
+    case Timeline::Remove:
+        a.item = readRef(r);
+        if (type == Timeline::AddChild) a.parent = readRef(r);
+        break;
+    case Timeline::Value:
+        a.item = readRef(r);
+        a.value = r.u32();
+        break;
+    case Timeline::Label8:
+    case Timeline::Label16:
+        a.item = readRef(r);
+        // 0x07081070: one byte a character (Latin-1); 0x07081071: UTF-8, as the
+        // labels of the maps (FUN_10101200 widens the first, converts the second).
+        while (!r.atEnd())
+            if (const std::uint8_t c = r.u8()) {
+                if (type == Timeline::Label8) appendUtf8(a.label, c);
+                else a.label += static_cast<char>(c);
+            } else {
+                break;
+            }
+        break;
+    case Timeline::Ground: {
+        a.brush = static_cast<std::int8_t>(r.u8());
+        a.radius = static_cast<std::int8_t>(r.u8());
+        const std::uint16_t count = r.u16();
+        a.strength = r.i16();
+        r.skip(2);
+        for (std::uint16_t i = 0; i < count; ++i) {
+            const std::int16_t x = r.i16();
+            a.points.emplace_back(x, r.i16());
+        }
+        break;
+    }
+    case Timeline::Water:
+        a.item.x = r.i16();
+        r.skip(2);
+        a.item.z = r.i16();
+        a.value = r.u16();
+        break;
+    default:
+        break;
+    }
+    return a;
+}
+
+/// The map's items as the actions find them: by cell, those still there.
+class Items {
+public:
+    explicit Items(GridMap& map) : map_(map), alive_(map.items.size(), true) {
+        for (std::size_t i = 0; i < map.names.size(); ++i) names_.emplace(map.names[i], static_cast<std::uint16_t>(i));
+        if (map.labels.size() != map.items.size()) map.labels.resize(map.items.size());
+        for (std::size_t i = 0; i < map.items.size(); ++i) byCell_[key(map.items[i].x, map.items[i].z)].push_back(static_cast<std::uint32_t>(i));
+        for (std::size_t i = 0; i < map.items.size(); ++i)
+            if (map.items[i].parent) children_[map.items[i].parent - 1].push_back(static_cast<std::uint32_t>(i));
+    }
+
+    /// The item an action names: same object, cell and rotation; with `exact`, also
+    /// the same height and part flag (FUN_101041e0, FUN_10103fc0).
+    std::optional<std::uint32_t> find(const Timeline::ItemRef& ref, bool exact) const {
+        const auto name = names_.find(ref.name);
+        if (name == names_.end()) return std::nullopt;
+        const auto it = byCell_.find(key(static_cast<std::uint16_t>(ref.x), static_cast<std::uint16_t>(ref.z)));
+        if (it == byCell_.end()) return std::nullopt;
+        for (const std::uint32_t i : it->second) {
+            const GridMap::Item& item = map_.items[i];
+            if (!alive_[i] || item.name != name->second || item.rotation != (ref.rotation & 3)) continue;
+            if (exact && (item.height != ref.height || (item.flags & kPart) != (ref.flags & kPart))) continue;
+            return i;
+        }
+        return std::nullopt;
+    }
+
+    std::uint32_t add(const Timeline::ItemRef& ref, std::optional<std::uint32_t> parent) {
+        auto [name, added] = names_.emplace(ref.name, static_cast<std::uint16_t>(map_.names.size()));
+        if (added) map_.names.push_back(ref.name);
+        GridMap::Item item;
+        item.name = name->second;
+        item.rotation = static_cast<std::uint8_t>(ref.rotation & 3);
+        item.x = static_cast<std::uint16_t>(ref.x);
+        item.z = static_cast<std::uint16_t>(ref.z);
+        item.height = ref.height;
+        item.parent = parent ? *parent + 1 : 0;
+        item.flags = ref.flags;
+        const auto index = static_cast<std::uint32_t>(map_.items.size());
+        map_.items.push_back(item);
+        map_.labels.emplace_back();
+        alive_.push_back(true);
+        byCell_[key(item.x, item.z)].push_back(index);
+        if (parent) children_[*parent].push_back(index);
+        return index;
+    }
+
+    /// Removes an item with what belongs to it (*assumed*: rails on a road go with it).
+    void remove(std::uint32_t i) {
+        if (!alive_[i]) return;
+        alive_[i] = false;
+        if (const auto it = children_.find(i); it != children_.end())
+            for (const std::uint32_t c : it->second) remove(c);
+    }
+
+    /// Drops the removed items for good; parents and saved lines follow.
+    void compact() {
+        std::vector<std::uint32_t> moved(map_.items.size(), 0xFFFFFFFF);
+        std::vector<GridMap::Item> items;
+        std::vector<std::string> labels;
+        for (std::size_t i = 0; i < map_.items.size(); ++i) {
+            if (!alive_[i]) continue;
+            moved[i] = static_cast<std::uint32_t>(items.size());
+            GridMap::Item item = map_.items[i];
+            if (item.parent) item.parent = moved[item.parent - 1] == 0xFFFFFFFF ? 0 : moved[item.parent - 1] + 1;
+            items.push_back(item);
+            labels.push_back(std::move(map_.labels[i]));
+        }
+        for (GridMap::SavedLine& line : map_.lines) {
+            std::vector<std::uint32_t> stops;
+            for (const std::uint32_t s : line.stops)
+                if (s < moved.size() && moved[s] != 0xFFFFFFFF) stops.push_back(moved[s]);
+            line.stops = std::move(stops);
+        }
+        map_.items = std::move(items);
+        map_.labels = std::move(labels);
+    }
+
+    bool knows(const std::string& name) const { return names_.count(name) != 0; }
+
+    /// FUN_10105a50: a new road or building takes the place of what it overlaps
+    /// (FUN_100ea530). Only trees are taken away here: the timelines remove the
+    /// rest themselves, while the trees of the maps were drawn again since.
+    void clearTrees(std::uint32_t added, const Timeline::Shapes& shapes) {
+        const GridMap::Item& item = map_.items[added];
+        const auto shape = shapes(map_.names[item.name]);
+        if (!shape || (shape->kind != Timeline::Shape::Way && shape->kind != Timeline::Shape::Building)) return;
+        const auto [w, l] = cells(*shape, item.rotation);
+        for (int z = item.z - 1; z < item.z + l; ++z)
+            for (int x = item.x - 1; x < item.x + w; ++x) {
+                const auto it = byCell_.find(key(static_cast<std::uint16_t>(x), static_cast<std::uint16_t>(z)));
+                if (it == byCell_.end()) continue;
+                for (const std::uint32_t i : it->second) {
+                    if (!alive_[i] || i == added) continue;
+                    const GridMap::Item& other = map_.items[i];
+                    const auto tree = shapes(map_.names[other.name]);
+                    if (!tree || tree->kind != Timeline::Shape::Tree || std::abs(other.height - item.height) > 256) continue;
+                    const auto [tw, tl] = cells(*tree, other.rotation);
+                    if (other.x < item.x + w && item.x < other.x + tw && other.z < item.z + l && item.z < other.z + tl) remove(i);
+                }
+            }
+    }
+
+private:
+    static std::uint32_t key(std::uint16_t x, std::uint16_t z) { return std::uint32_t(x) << 16 | z; }
+    static std::pair<int, int> cells(const Timeline::Shape& s, unsigned rotation) {
+        if (s.diagonal) return {s.width + s.length, s.width + s.length};
+        return rotation & 1 ? std::pair{s.length, s.width} : std::pair{s.width, s.length};
+    }
+
+    GridMap& map_;
+    std::vector<bool> alive_;
+    std::unordered_map<std::string, std::uint16_t> names_;
+    std::unordered_map<std::uint32_t, std::vector<std::uint32_t>> byCell_;
+    std::unordered_map<std::uint32_t, std::vector<std::uint32_t>> children_;
+};
+
+/// The ground brush of the editor (FUN_10101800, mode 0).
+class Brush {
+public:
+    explicit Brush(GridMap& map) : map_(map) {}
+
+    void stroke(const Timeline::Action& a) {
+        const int r = a.radius;
+        const int r2 = r * r;
+        const auto weight = [&](int d2) {
+            // (sin((t + 0.5) pi) + 1) / 2, t the squared distance over the squared radius.
+            const float t = static_cast<float>(d2) / static_cast<float>(std::max(1, r2));
+            return (std::sin((t + 0.5f) * 3.14159265f) + 1.0f) * 0.5f;
+        };
+        // The cells on both sides of the middle count as at distance 0.
+        const auto near = [](int d) { return d >= 1 ? d - 1 : d; };
+        const int kind = a.brush;
+        for (const auto& [px, pz] : a.points) {
+            if (kind == 0x14 || kind == 0x16) {
+                for (int dz = -r; dz <= r + 1; ++dz)
+                    for (int dx = -r; dx <= r + 1; ++dx) {
+                        GridMap::Cell* c = cell(px + dx, pz + dz);
+                        const int d2 = near(dz) * near(dz) + near(dx) * near(dx);
+                        if (!c || d2 > r2 || (c->attributes & 0x1000)) continue;
+                        const float w = weight(d2);
+                        if (kind == 0x14) {
+                            c->height = static_cast<std::int16_t>(std::max(-0x600, c->height + static_cast<int>(static_cast<float>(a.strength) * w)));
+                        } else if (!(c->attributes & 0x28)) {
+                            // Grass wear; the engine draws (rand() & 31) + 68 where 84 stands.
+                            const int worn = static_cast<int>(84.0f * static_cast<float>(a.strength) * w * -0.0001f);
+                            const int v = std::clamp(static_cast<int>(c->attributes & 7) - worn, 0, 7);
+                            c->attributes = static_cast<std::uint16_t>((c->attributes & 0xFFF8) | v);
+                        }
+                    }
+            } else if (kind == 0x15) {
+                smooth(px, pz, r);
+            } else {
+                for (int dz = -r; dz <= r + 1; ++dz)
+                    for (int dx = -r; dx <= r + 1; ++dx) {
+                        GridMap::Cell* c = cell(px + dx, pz + dz);
+                        if (!c) continue;
+                        const int d2 = near(dz) * near(dz) + near(dx) * near(dx);
+                        if (kind == 0x13 && d2 <= r2 && !(c->attributes & 0x1000))
+                            c->height = static_cast<std::int16_t>(c->height + static_cast<int>(static_cast<float>(a.strength - c->height) * weight(d2)));
+                        if (dx * dx + dz * dz > (r + 1) * (r + 1) || dz > r || dx > r) continue;
+                        std::uint16_t& at = c->attributes;
+                        if (kind >= 1 && kind <= 8) at = static_cast<std::uint16_t>((at & 0xFF98) | (kind - 1) | 8); // yard paving
+                        else if (kind == 9) at &= 0xFFF0;
+                        else if (kind >= 10 && kind <= 17) at = static_cast<std::uint16_t>((at & 0xFFF0) | (kind - 10) | 0x20); // field
+                        else if (kind == 0x12) at &= 0xFFD8;
+                    }
+            }
+            if (kind == 0x13 || kind == 0x14 || kind == 0x15) dry(px, pz, r);
+        }
+    }
+
+private:
+    GridMap::Cell* cell(int x, int z) {
+        if (x < 0 || z < 0 || x >= static_cast<int>(map_.width) || z >= static_cast<int>(map_.depth)) return nullptr;
+        return &map_.cells[std::size_t(z) * map_.width + std::size_t(x)];
+    }
+
+    /// Each height becomes the mean of itself and its four neighbours, as they were.
+    void smooth(int px, int pz, int r) {
+        const int n = 2 * r + 5;
+        std::vector<int> before(std::size_t(n) * n, INT32_MIN);
+        for (int dz = -r - 2; dz <= r + 2; ++dz)
+            for (int dx = -r - 2; dx <= r + 2; ++dx)
+                if (const GridMap::Cell* c = cell(px + dx, pz + dz)) before[std::size_t(dz + r + 2) * n + std::size_t(dx + r + 2)] = c->height;
+        const auto at = [&](int dx, int dz) { return before[std::size_t(dz + r + 2) * n + std::size_t(dx + r + 2)]; };
+        const auto near = [](int d) { return d >= 1 ? d - 1 : d; };
+        for (int dz = -r; dz <= r + 1; ++dz)
+            for (int dx = -r; dx <= r + 1; ++dx) {
+                GridMap::Cell* c = cell(px + dx, pz + dz);
+                if (!c || near(dz) * near(dz) + near(dx) * near(dx) > r * r || (c->attributes & 0x1000)) continue;
+                int sum = 0, count = 0;
+                for (const auto [ox, oz] : {std::pair{0, 0}, {0, -1}, {-1, 0}, {0, 1}, {1, 0}})
+                    if (const int h = at(dx + ox, dz + oz); h != INT32_MIN) {
+                        sum += h;
+                        ++count;
+                    }
+                if (count) c->height = static_cast<std::int16_t>(sum / count);
+            }
+    }
+
+    /// Water cells whose corners all rose above the water stop being water.
+    void dry(int px, int pz, int r) {
+        for (int dz = -r; dz <= r + 1; ++dz)
+            for (int dx = -r; dx <= r + 1; ++dx) {
+                const int x = px + dx, z = pz + dz;
+                GridMap::Cell* c = cell(x, z);
+                if (!c || !(c->attributes & 0x2000) || c->height <= -0x141) continue;
+                const GridMap::Cell* e = cell(x + 1, z);
+                const GridMap::Cell* s = cell(x, z + 1);
+                const GridMap::Cell* se = cell(x + 1, z + 1);
+                if ((e ? e : c)->height > -0x141 && (s ? s : c)->height > -0x141 && (se ? se : c)->height > -0x141) c->attributes &= 0xDFFF;
+            }
+    }
+
+    GridMap& map_;
+};
+
+} // namespace
+
+Timeline Timeline::parse(ByteView data) {
+    ByteReader file(data);
+    if (file.u32() != kTimeline) throw FormatError("timeline: unexpected chunk");
+    ByteReader r(file.view(file.u32()));
+    Timeline t;
+    t.lastDay = r.u32();
+    t.savedDay = r.u32();
+    while (r.remaining() >= 8) {
+        const std::uint32_t type = r.u32();
+        ByteReader day(r.view(r.u32()));
+        if (type != kDay) continue;
+        Day d;
+        d.day = day.u32();
+        day.skip(4);
+        while (day.remaining() >= 8) {
+            const std::uint32_t groupType = day.u32();
+            ByteReader group(day.view(day.u32()));
+            Changes g;
+            if (groupType == Group) {
+                g.name = group.fixedString(32);
+                while (group.remaining() >= 8) {
+                    const std::uint32_t actionType = group.u32();
+                    g.actions.push_back(readAction(actionType, ByteReader(group.view(group.u32()))));
+                }
+            } else {
+                // An action of its own, such as a stroke of the ground brush.
+                g.actions.push_back(readAction(groupType, group));
+            }
+            d.groups.push_back(std::move(g));
+        }
+        t.days.push_back(std::move(d));
+    }
+    return t;
+}
+
+void Timeline::setSavedDay(Bytes& file, std::uint32_t day) {
+    if (file.size() < 16) return;
+    for (int i = 0; i < 4; ++i) file[12 + i] = static_cast<std::uint8_t>(day >> (8 * i));
+}
+
+bool Timeline::changes(std::uint32_t from, std::uint32_t to) const {
+    return std::any_of(days.begin(), days.end(), [&](const Day& d) { return d.day >= from && d.day <= to && !d.groups.empty(); });
+}
+
+std::vector<std::pair<std::uint32_t, const Timeline::Action*>> Timeline::ordered(std::uint32_t from, std::uint32_t to) const {
+    // The groups of a day, in the file's order: the engine keeps them in a list and
+    // applies them from the last one, each from its last action (FUN_10105560, FUN_10105460).
+    std::map<std::uint32_t, std::vector<const Changes*>> byDay;
+    for (const Day& d : days)
+        if (d.day >= from && d.day <= to)
+            for (const Changes& g : d.groups) byDay[d.day].push_back(&g);
+    std::vector<std::pair<std::uint32_t, const Action*>> out;
+    for (const auto& [day, groups] : byDay)
+        for (auto g = groups.rbegin(); g != groups.rend(); ++g)
+            for (auto a = (*g)->actions.rbegin(); a != (*g)->actions.rend(); ++a) out.emplace_back(day, &*a);
+    return out;
+}
+
+Timeline::Report Timeline::apply(GridMap& map, std::uint32_t from, std::uint32_t to, const Shapes& shapes) const {
+    Report report;
+    const auto actions = ordered(from, to);
+    if (actions.empty()) return report;
+    Items items(map);
+    Brush brush(map);
+    const auto miss = [&](const Action& a, const ItemRef& ref, std::uint32_t day) {
+        ++report.missing;
+        if (report.notFound.size() < 4000)
+            report.notFound.push_back("day " + std::to_string(day) + " " + std::to_string(a.type & 0xFF) + " " + ref.name + " " + std::to_string(ref.x) + "," +
+                                      std::to_string(ref.z) + " h" + std::to_string(ref.height) + " r" + std::to_string(ref.rotation) + " f" +
+                                      std::to_string(ref.flags));
+    };
+    for (const auto& [day, a] : actions) {
+        switch (a->type) {
+        case Add:
+        case AddChild: {
+            std::optional<std::uint32_t> parent;
+            if (a->parent) {
+                parent = items.find(*a->parent, false);
+                if (!parent) {
+                    miss(*a, *a->parent, day);
+                    break;
+                }
+            }
+            report.unknownNames += !items.knows(a->item.name);
+            const std::uint32_t added = items.add(a->item, parent);
+            if (shapes) items.clearTrees(added, shapes);
+            ++report.added;
+            break;
+        }
+        case Remove:
+            if (const auto i = items.find(a->item, false)) {
+                items.remove(*i);
+                ++report.removed;
+            } else {
+                miss(*a, a->item, day);
+            }
+            break;
+        case Value:
+            if (const auto i = items.find(a->item, true)) {
+                map.items[*i].flags = (map.items[*i].flags & kKeptFlags) | a->value;
+                ++report.valued;
+            } else {
+                miss(*a, a->item, day);
+            }
+            break;
+        case Label8:
+        case Label16:
+            if (const auto i = items.find(a->item, true)) {
+                map.labels[*i] = a->label;
+                ++report.labelled;
+            } else {
+                miss(*a, a->item, day);
+            }
+            break;
+        case Ground:
+            brush.stroke(*a);
+            ++report.strokes;
+            break;
+        default:
+            break; // Water: flooding a cell, once in all the game's timelines
+        }
+    }
+    items.compact();
+    return report;
+}
+
+} // namespace ocim

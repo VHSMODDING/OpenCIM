@@ -11,6 +11,7 @@
 #include "script/StateMachine.h"
 #include "sim/Simulation.h"
 #include "steam/SteamLocator.h"
+#include "ui/FreeCamera.h"
 #include "ui/Grid.h"
 #include "game/GraphicsSettings.h"
 #include "ui/UiEngine.h"
@@ -22,6 +23,7 @@
 #include <cstdio>
 #include <fstream>
 #include <iterator>
+#include <array>
 #include <set>
 #include <tuple>
 
@@ -138,6 +140,72 @@ TEST_CASE("every map loads with its meshes") {
         ++maps;
     }
     CHECK(maps > 0);
+}
+
+TEST_CASE("the markers that the scenarios look for are labels of their maps") {
+    const Vfs* vfs = game();
+    if (!vfs) return;
+    std::size_t scenarios = 0, markers = 0, arriving = 0;
+    for (const auto& [key, file] : vfs->files()) {
+        if (!key.ends_with(".scenario") || (key.find("/scenarios/") == std::string::npos && key.find("/scenario/") == std::string::npos)) continue;
+        const Bytes bytes = vfs->read(file);
+        const std::string text(bytes.begin(), bytes.end());
+        const auto level = text.find("$levelName = \"");
+        if (level == std::string::npos) continue;
+        const auto start = level + 14;
+        const std::string map = text.substr(start, text.find('"', start) - start);
+        if (!vfs->exists(map)) continue;
+        CAPTURE(file.path);
+        // The city as it is when the scenario starts: its timeline applied up to then.
+        int d = 1, m = 1, y = 1920;
+        if (const auto date = text.find("$currentDate = mkdate("); date != std::string::npos)
+            std::sscanf(text.c_str() + date + 22, "%d,%d,%d", &d, &m, &y);
+        const auto civil = [](int year, int month, int day) { // days since 1 March of year 0
+            year -= month <= 2;
+            const int era = year / 400, yoe = year - era * 400;
+            const int doy = (153 * (month + (month > 2 ? -3 : 9)) + 2) / 5 + day - 1;
+            return era * 146097 + yoe * 365 + yoe / 4 - yoe / 100 + doy;
+        };
+        const auto startDay = static_cast<std::uint32_t>(civil(y, m, d) - civil(1920, 1, 1));
+        const City city = City::load(*vfs, map, startDay);
+        REQUIRE(city.map.labels.size() == city.map.items.size());
+        std::set<std::string> labels(city.map.labels.begin(), city.map.labels.end());
+        std::vector<std::string> later;
+        for (std::size_t at = text.find("findItem(\"$"); at != std::string::npos; at = text.find("findItem(\"$", at + 1)) {
+            const auto from = at + 10;
+            const std::string marker = text.substr(from, text.find('"', from) - from);
+            // Some tasks fall back on getRandomItem when the marker is missing.
+            const bool fallback = text.compare(text.find('\n', at) + 1, 0, "") == 0 &&
+                                  text.find("getRandomItem", at) < text.find('\n', text.find('\n', at) + 1);
+            // No map nor timeline of the game has a golf course: the script skips the task.
+            if (!fallback && marker != "$golfCourse" && !labels.count(marker)) later.push_back(marker);
+            ++markers;
+        }
+        // The others come with the timeline during the game, within the scenario's years.
+        if (!later.empty()) {
+            const std::string path = map.substr(0, map.rfind('.')) + ".timeline";
+            REQUIRE(vfs->exists(path));
+            const Timeline timeline = Timeline::parse(vfs->read(path));
+            Simulation sim(*vfs, city, Simulation::Options{1, 0, false});
+            const auto report = sim.applyTimeline(timeline, startDay + 10 * 365);
+            CHECK(report.added > 0);
+            MESSAGE(map << ": " << report.added << " added, " << report.removed << " removed, " << report.labelled << " labels, " << report.missing << " not found, " << report.skipped << " left out");
+            for (const auto& [thing, label] : sim.timelineLabels())
+                if ((thing & Simulation::kBuiltThing ? sim.laidPlace(thing).has_value() : !sim.gone(thing))) labels.insert(label);
+            // A game saved since keeps them.
+            const GridMap saved = sim.saveMap();
+            const std::set<std::string> savedLabels(saved.labels.begin(), saved.labels.end());
+            for (const std::string& marker : later) {
+                CAPTURE(marker);
+                CHECK(labels.count(marker) > 0);
+                CHECK(savedLabels.count(marker) > 0);
+                ++arriving;
+            }
+        }
+        ++scenarios;
+    }
+    MESSAGE(scenarios << " scenarios, " << markers << " markers, " << arriving << " brought by the timeline during the game");
+    CHECK(scenarios >= 12);
 }
 
 TEST_CASE("road tiles match the terrain cover") {
@@ -841,6 +909,34 @@ TEST_CASE("a new line can be built in a city") {
     CHECK(transit.stats().aboard + transit.stats().waiting == 0);
 }
 
+TEST_CASE("cars of each era drive in the city") {
+    const Vfs* vfs = game();
+    if (!vfs) return;
+    const City city = City::load(*vfs, "metro/maps/berlin.grid");
+    std::array<std::set<std::string>, 4> seen;
+    for (unsigned era = 0; era < 4; ++era) {
+        Simulation simulation(*vfs, city, {1, 1u << era, true});
+        for (int i = 0; i < 120; ++i) simulation.update(1);
+        std::size_t cars = 0;
+        for (const Agent& a : simulation.agents()) {
+            const Simulation::Kind& k = simulation.kinds()[a.kind];
+            if (k.walk || !k.def) continue;
+            ++cars;
+            seen[era].insert(k.def->name);
+        }
+        CHECK(cars > 100);
+        std::string list;
+        for (const std::string& n : seen[era]) list += " " + n;
+        MESSAGE("era " << era + 1 << ": " << cars << " vehicles," << list);
+    }
+    // game.script mixes neighbouring eras (era3 cars after 1993, an era3 taxi
+    // for the pensioners of era 2), never the first and the last.
+    for (const std::string& n : seen[0]) CHECK_MESSAGE(!(n.starts_with("era3") || n.starts_with("era4")), n);
+    for (const std::string& n : seen[3]) CHECK_MESSAGE(!n.starts_with("era1"), n);
+    for (unsigned a = 0; a < 4; ++a)
+        for (unsigned b = a + 1; b < 4; ++b) CHECK(seen[a] != seen[b]);
+}
+
 TEST_CASE("the game's graphics menu has and saves OpenCiM's settings") {
     Vfs* vfs = game();
     if (!vfs) return;
@@ -880,4 +976,328 @@ TEST_CASE("the game's graphics menu has and saves OpenCiM's settings") {
     std::filesystem::remove_all(user);
 }
 
+TEST_CASE("after the restart message, back leaves the settings") {
+    Vfs* vfs = game();
+    if (!vfs) return;
+    const auto user = std::filesystem::temp_directory_path() / "opencim-test-restart";
+    std::filesystem::remove_all(user);
+    std::filesystem::create_directories(user);
+    std::string file = GraphicsSettings{}.writeTo(vfs->readText("metro/defaults/settings.script"));
+    file.replace(file.find("$language = \"\""), 14, "$language = \"en_US\"");
+    std::ofstream(user / "settings.script", std::ios::binary) << file;
+
+    ui::UiEngine engine(*vfs, user);
+    engine.start(1440, 900);
+    const auto run = [&](double seconds) {
+        for (double t = 0; t < seconds; t += 1.0 / 30) engine.update(1.0 / 30);
+    };
+    run(12);
+    REQUIRE(engine.act("click:Settings"));
+    run(2);
+    REQUIRE(engine.act("click:Graphics"));
+    run(2);
+    REQUIRE(engine.act("click:@768,240")); // full screen, which asks for a restart
+    REQUIRE(engine.act("click:OK"));
+    run(2);
+    REQUIRE(engine.act("key:Enter")); // the message
+    run(2);
+    REQUIRE(engine.act("click:Graphics")); // the settings again
+    REQUIRE(engine.act("click:Cancel"));
+    run(2);
+    REQUIRE(engine.act("key:Esc"));
+    run(2);
+    // The main menu, not the message once more.
+    CHECK(engine.act("click:New game"));
+    for (const std::string& e : engine.interpreter().errors()) FAIL_CHECK(e);
+    std::filesystem::remove_all(user);
+}
+
+
+TEST_CASE("the free camera fits the game's scripts and is saved by the controls menu") {
+    Vfs* vfs = game();
+    if (!vfs) return;
+    const std::string ui = vfs->readText("metro/scripts/ui.script");
+    const std::string free = ui::extendGameUi(ui);
+    CHECK(free != ui);
+    CHECK(free.find("cameraPitch()") != std::string::npos);
+    CHECK(free.find("0.6 + $cameraZoom * 0.0017, vector") == std::string::npos);
+
+    const auto user = std::filesystem::temp_directory_path() / "opencim-test-free-camera";
+    std::filesystem::remove_all(user);
+    std::filesystem::create_directories(user);
+    std::string file = GraphicsSettings{}.writeTo(vfs->readText("metro/defaults/settings.script"));
+    file.replace(file.find("$language = \"\""), 14, "$language = \"en_US\"");
+    std::ofstream(user / "settings.script", std::ios::binary) << file;
+    {
+        ui::UiEngine engine(*vfs, user);
+        engine.start(1440, 900);
+        const auto run = [&](double seconds) {
+            for (double t = 0; t < seconds; t += 1.0 / 30) engine.update(1.0 / 30);
+        };
+        run(12);
+        REQUIRE(engine.act("click:Settings"));
+        run(2);
+        REQUIRE(engine.act("click:Controls"));
+        run(2);
+        REQUIRE(engine.act("click:#checkbox"));
+        REQUIRE(engine.act("click:OK"));
+        run(2);
+        for (const std::string& e : engine.interpreter().errors()) FAIL_CHECK(e);
+    }
+    std::ifstream in(user / "settings.script", std::ios::binary);
+    const std::string saved(std::istreambuf_iterator<char>(in), {});
+    CHECK(saved.find("$freeCamera = true;") != std::string::npos);
+    std::filesystem::remove_all(user);
+}
+
+
+TEST_CASE("in a sandbox game a click selects a building and films it in the secondary view") {
+    Vfs* vfs = game();
+    if (!vfs) return;
+    const auto user = std::filesystem::temp_directory_path() / "opencim-test-secondary-view";
+    std::filesystem::remove_all(user);
+    std::filesystem::create_directories(user);
+    std::string file = GraphicsSettings{}.writeTo(vfs->readText("metro/defaults/settings.script"));
+    file.replace(file.find("$language = \"\""), 14, "$language = \"en_US\"");
+    std::ofstream(user / "settings.script", std::ios::binary) << file;
+    {
+        ui::UiEngine engine(*vfs, user);
+        engine.start(1440, 900);
+        const auto run = [&](double seconds) {
+            for (double t = 0; t < seconds; t += 1.0 / 30) engine.update(1.0 / 30);
+        };
+        int evaluated = 0; // each its own name: the interpreter keeps what it compiled by name
+        const auto eval = [&](const std::string& e) {
+            return engine.interpreter().evaluate("return (" + e + ");", "test#" + std::to_string(++evaluated), nullptr);
+        };
+        run(12);
+        REQUIRE(engine.act("click:New game"));
+        run(2);
+        REQUIRE(engine.act("click:Sandbox"));
+        run(3);
+        REQUIRE(engine.act("click:Helsinki"));
+        REQUIRE(engine.act("click:START"));
+        run(40);
+        REQUIRE(engine.act("click:Play"));
+        run(3);
+        // The toolbar's default tool, before any button is pressed.
+        CHECK(eval("MAIN.$player.editMode").toInt() == 1);
+        CHECK(eval("MAIN.$grid.citizens.getCharacter(GRID_CITIZEN_BLUE_COLLAR).$portraitNames").truthy());
+        engine.mouseMove(730, 600);
+        run(0.2);
+        REQUIRE(engine.act("click:@730,600"));
+        run(1);
+        CHECK(eval("MAIN.$secondaryView.$secondaryViewport.visible").truthy());
+        // The small map shows the outline of the view.
+        const auto map = std::dynamic_pointer_cast<ui::Control>(eval("MAIN.$minimap.$viewport").object());
+        REQUIRE(map);
+        std::vector<ui::Control::Stroke> strokes;
+        map->strokes(strokes);
+        CHECK(strokes.size() == 4);
+        // The small map is drawn by the engine; a data mode colours it and the main view.
+        const auto texture = std::dynamic_pointer_cast<ui::TextureRef>(eval("MAIN.$minimap.$texture").object());
+        REQUIRE(texture);
+        CHECK(texture->pixels.size() == 256u * 256u);
+        const auto plain = texture->pixels;
+        CHECK(engine.grid()->dataOverlay().empty());
+        eval("MAIN.$minimap.$datapanel.selectItem(GRID_VIEW_DEFAULT | GRID_VIEW_HOMES, true)");
+        run(1.5);
+        CHECK(texture->pixels != plain);
+        const auto& overlay = engine.grid()->dataOverlay();
+        CHECK(overlay.size() > 100);
+        // A quarter opaque; green where many live, red where nobody does.
+        CHECK(std::all_of(overlay.begin(), overlay.end(), [](const auto& o) { return o.second >> 24 == 0x40; }));
+        CHECK(std::any_of(overlay.begin(), overlay.end(), [](const auto& o) { return (o.second >> 16 & 0xFF) < 0x10 && (o.second >> 8 & 0xFF) == 0xFF; }));
+        CHECK(std::any_of(overlay.begin(), overlay.end(), [](const auto& o) { return (o.second & 0xFFFFFF) == 0xFF0000; }));
+        eval("MAIN.$minimap.$datapanel.selectItem(GRID_VIEW_DEFAULT, false)");
+        run(1.5);
+        CHECK(engine.grid()->dataOverlay().empty());
+        for (const std::string& e : engine.interpreter().errors()) FAIL_CHECK(e);
+    }
+    std::filesystem::remove_all(user);
+}
+
+
+TEST_CASE("in a sandbox game the build menu's dock and heliport are placed with the mouse") {
+    Vfs* vfs = game();
+    if (!vfs) return;
+    const auto user = std::filesystem::temp_directory_path() / "opencim-test-docks";
+    std::filesystem::remove_all(user);
+    std::filesystem::create_directories(user);
+    std::string file = GraphicsSettings{}.writeTo(vfs->readText("metro/defaults/settings.script"));
+    file.replace(file.find("$language = \"\""), 14, "$language = \"en_US\"");
+    std::ofstream(user / "settings.script", std::ios::binary) << file;
+    {
+        ui::UiEngine engine(*vfs, user);
+        engine.start(1440, 900);
+        const auto run = [&](double seconds) {
+            for (double t = 0; t < seconds; t += 1.0 / 30) engine.update(1.0 / 30);
+        };
+        int evaluated = 0;
+        const auto eval = [&](const std::string& e) {
+            return engine.interpreter().evaluate("return (" + e + ");", "test#" + std::to_string(++evaluated), nullptr);
+        };
+        run(12);
+        REQUIRE(engine.act("click:New game"));
+        run(2);
+        REQUIRE(engine.act("click:Sandbox"));
+        run(3);
+        REQUIRE(engine.act("click:Helsinki"));
+        REQUIRE(engine.act("click:START"));
+        run(40);
+        REQUIRE(engine.act("click:Play"));
+        run(3);
+        const auto grid = engine.grid();
+        REQUIRE(grid);
+        Simulation& sim = *grid->simulation();
+        const City& city = *grid->city();
+        const float cs = city.map.cellSize;
+        const auto built = [&](RoadNetwork::Way way) {
+            std::size_t n = 0;
+            for (std::uint32_t s = 0; s < sim.transit().sites().size(); ++s) n += sim.transit().sites()[s].way == way && sim.transit().stops()[s].built;
+            return n;
+        };
+        // A place where the station fits with some turn, found as the tool would.
+        const auto findPlace = [&](const std::string& name, bool shore) -> std::optional<Vec3> {
+            const int w = static_cast<int>(city.map.width), d = static_cast<int>(city.map.depth);
+            for (int z = 64; z < d - 64; z += 6)
+                for (int x = 64; x < w - 64; x += 6) {
+                    if (city.map.cell(static_cast<std::uint32_t>(x), static_cast<std::uint32_t>(z)).water()) continue;
+                    if (shore && !city.map.cell(static_cast<std::uint32_t>(x + 8), static_cast<std::uint32_t>(z)).water() &&
+                        !city.map.cell(static_cast<std::uint32_t>(x - 8), static_cast<std::uint32_t>(z)).water() &&
+                        !city.map.cell(static_cast<std::uint32_t>(x), static_cast<std::uint32_t>(z + 8)).water() &&
+                        !city.map.cell(static_cast<std::uint32_t>(x), static_cast<std::uint32_t>(z - 8)).water())
+                        continue;
+                    const Vec3 at{(static_cast<float>(x) + 0.5f) * cs, 0, (static_cast<float>(z) + 0.5f) * cs};
+                    for (int r = 0; r < 4; ++r)
+                        if (sim.planStation(name, at, r).refusal.empty()) return at;
+                }
+            return std::nullopt;
+        };
+        // Looks at the place, points at it and turns the station with the right
+        // button until the tool may build it; then the left button builds it.
+        const auto place = [&](const Vec3& at) {
+            const Vec3 s = grid->toScript(at);
+            eval("MAIN.$gameUI.setCameraPos(" + std::to_string(s.x) + ", " + std::to_string(s.z) + ", true)");
+            run(1);
+            const auto screen = grid->project(at);
+            REQUIRE(screen);
+            engine.mouseMove(screen->first, screen->second);
+            run(0.5);
+            // What the tool would build shows in red when it cannot be built.
+            const auto fits = [&] {
+                return !grid->preview.empty() && std::none_of(grid->preview.begin(), grid->preview.end(), [](const Agent& a) { return a.marked; });
+            };
+            for (int turn = 0; turn < 4 && !fits(); ++turn) {
+                engine.mouseButton(1, true);
+                engine.mouseButton(1, false);
+                run(0.3);
+            }
+            REQUIRE(fits());
+            engine.mouseButton(0, true);
+            run(0.1);
+            engine.mouseButton(0, false);
+            run(1);
+        };
+        REQUIRE(engine.act("click:#toolbar/build.dds"));
+        run(0.5);
+        REQUIRE(engine.act("click:#toolbar/waterbus.dds"));
+        run(0.5);
+        REQUIRE(engine.act("click:#toolbar/waterbus-stop01.dds"));
+        run(0.5);
+        CHECK(ui::Grid::typeName(eval("MAIN.$player.toolObject")) == "dock");
+        const auto dock = findPlace("dock", true);
+        REQUIRE(dock);
+        const std::size_t docks = built(RoadNetwork::Water);
+        const double money = eval("MAIN.$playerData.$scenarioData.$money").toFloat();
+        place(*dock);
+        CHECK(built(RoadNetwork::Water) == docks + 1);
+        CHECK(eval("MAIN.$playerData.$scenarioData.$money").toFloat() < money); // paid by hoverinfo.script
+
+        // The build menu closed with the click on the city.
+        if (!engine.act("click:#toolbar/helicopter.dds")) {
+            REQUIRE(engine.act("click:#toolbar/build.dds"));
+            run(0.5);
+            REQUIRE(engine.act("click:#toolbar/helicopter.dds"));
+        }
+        run(0.5);
+        REQUIRE(engine.act("click:#toolbar/helicopter-port01.dds"));
+        run(0.5);
+        CHECK(ui::Grid::typeName(eval("MAIN.$player.toolObject")) == "heliport");
+        const auto heliport = findPlace("heliport", false);
+        REQUIRE(heliport);
+        const std::size_t heliports = built(RoadNetwork::Air);
+        place(*heliport);
+        CHECK(built(RoadNetwork::Air) == heliports + 1);
+        for (const std::string& e : engine.interpreter().errors()) FAIL_CHECK(e);
+    }
+    std::filesystem::remove_all(user);
+}
+
+}
+
+TEST_CASE("every task of the scenarios starts and is checked without a script error") {
+    Vfs* vfs = game();
+    if (!vfs) return;
+    const auto user = std::filesystem::temp_directory_path() / "opencim-test-tasks";
+    const char* names[] = {"Berlin Foundations", "A Relic of the Golden Age", "Modernizing Vienna", "A City Divided",
+                           "The Heiress of Helsinki", "Vienna Goes Green", "Berlin Reunited", "High Living in Amsterdam",
+                           "Financial Crisis", "Helsinki Olympic Games", "Part with Petrol", "The Fair City"};
+    std::size_t started = 0, running = 0, objectives = 0;
+    for (int n = 1; n <= 12; ++n) {
+        char id[16];
+        std::snprintf(id, sizeof id, "scenario%02d", n);
+        const std::string path = std::string("metro/scenarios/") + id + ".scenario";
+        if (!vfs->exists(path)) continue;
+        CAPTURE(path);
+        std::filesystem::remove_all(user);
+        std::filesystem::create_directories(user);
+        std::string file = GraphicsSettings{}.writeTo(vfs->readText("metro/defaults/settings.script"));
+        file.replace(file.find("$language = \"\""), 14, "$language = \"en_US\"");
+        std::ofstream(user / "settings.script", std::ios::binary) << file;
+        ui::UiEngine engine(*vfs, user);
+        engine.start(1440, 900);
+        const auto run = [&](double seconds) {
+            for (double t = 0; t < seconds; t += 1.0 / 30) engine.update(1.0 / 30);
+        };
+        int evaluated = 0;
+        const auto eval = [&](const std::string& e) {
+            return engine.interpreter().evaluate("return (" + e + ");", "test#" + std::to_string(++evaluated), nullptr);
+        };
+        run(12);
+        REQUIRE(engine.act("run:MAIN.$score.$scenariosUnlocked[\"" + path + "\"] = 0"));
+        REQUIRE(engine.act("click:New game"));
+        run(2);
+        REQUIRE(engine.act("click:Scenarios"));
+        run(3);
+        REQUIRE(engine.act(std::string("click:") + names[n - 1]));
+        REQUIRE(engine.act("click:START"));
+        bool briefing = false;
+        for (int i = 0; i < 120 && !briefing; ++i) {
+            run(1);
+            briefing = engine.act("click:Play");
+        }
+        REQUIRE(briefing);
+        run(3);
+        REQUIRE(engine.act("click:START"));
+        run(3);
+        // Every task as its date would start it (dateChanged), then a while for their conditions.
+        const std::string text = vfs->readText(path);
+        for (std::size_t at = text.find("function start_"); at != std::string::npos; at = text.find("function start_", at + 1)) {
+            const std::string task = text.substr(at + 9, text.find('(', at) - at - 9);
+            eval("MAIN.$scenario.addThread(MAIN.$scenario.$scenario, \"" + task + "\")");
+            ++started;
+        }
+        run(3);
+        // Accepted, a task becomes an objective whose condition is checked while the game runs.
+        REQUIRE(engine.act("run:$ids = keys MAIN.$gameData.$activeIcons; foreach ($ids) { if (defined MAIN.$gameData.$activeIcons[current][\"task\"]) "
+                           "MAIN.$scenario.petitionAccepted(current); }"));
+        run(30);
+        objectives += static_cast<std::size_t>(eval("#MAIN.$scenario.$scenario.$objectives").toInt());
+        running += static_cast<std::size_t>(eval("#MAIN.$scenario.$scenario.$currentThreads").toInt());
+        for (const std::string& e : engine.interpreter().errors()) FAIL_CHECK(e);
+    }
+    MESSAGE(started << " tasks started, " << objectives << " objectives checked, " << running << " threads still running");
+    CHECK(started > 150);
+    std::filesystem::remove_all(user);
 }

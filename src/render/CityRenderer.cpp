@@ -67,13 +67,16 @@ layout(location = 3) in vec2 aUv2;
 layout(location = 4) in vec4 iPositionYaw;
 layout(location = 5) in vec3 iScalePitch;
 layout(location = 6) in vec3 iTint;
+layout(location = 7) in vec4 iOverlay;
 out vec3 vPosition;
 out vec3 vNormal;
 out vec2 vUv;
 out vec2 vUv2;
 flat out vec3 vTint;
+flat out vec4 vOverlay;
 void main() {
     vTint = iTint;
+    vOverlay = iOverlay;
     float c = cos(iPositionYaw.w), s = sin(iPositionYaw.w);
     float cp = cos(iScalePitch.z), sp = sin(iScalePitch.z);
     mat3 turn = mat3(c, 0.0, -s, 0.0, 1.0, 0.0, s, 0.0, c) * mat3(1.0, 0.0, 0.0, 0.0, cp, sp, 0.0, -sp, cp);
@@ -91,6 +94,7 @@ in vec3 vNormal;
 in vec2 vUv;
 in vec2 vUv2;
 flat in vec3 vTint;
+flat in vec4 vOverlay;
 out vec4 oColor;
 uniform sampler2D uDiffuse;
 uniform sampler2D uOcclusion;
@@ -137,6 +141,7 @@ void main() {
         if ((uMaps & 4) != 0) lit += texture(uIllumination, uv).rgb * uDarkness;
     }
     if (marked) lit = mix(lit, vec3(1.0, 0.12, 0.05) * (0.35 + dot(lit, vec3(0.5))), 0.6);
+    lit = mix(lit, vOverlay.rgb, vOverlay.a); // a data mode's colour (FUN_100ec350)
     oColor = vec4(uGlow ? lit : applyFog(lit, vPosition), color.a * uOpacity);
 }
 )";
@@ -376,6 +381,12 @@ CityRenderer::~CityRenderer() {
     gl::DeleteVertexArrays(1, &terrainVao_);
     resizeShadows(0);
     deleteTarget();
+    if (snapTarget_) gl::DeleteFramebuffers(1, &snapTarget_);
+    if (snapTexture_) glDeleteTextures(1, &snapTexture_);
+    if (snapDepth_) gl::DeleteRenderbuffers(1, &snapDepth_);
+    if (shotTarget_) gl::DeleteFramebuffers(1, &shotTarget_);
+    if (shotTexture_) glDeleteTextures(1, &shotTexture_);
+    if (shotDepth_) gl::DeleteRenderbuffers(1, &shotDepth_);
 }
 
 void CityRenderer::resizeShadows(int size) {
@@ -460,6 +471,7 @@ void CityRenderer::clear() {
     }
     meshes_.clear();
     batches_.clear();
+    looseBatch_.clear();
     agentBatch_.clear();
     chunks_.clear();
     shadowsValid_ = false;
@@ -515,14 +527,15 @@ void CityRenderer::upload(GpuMesh& g, const ObjectMesh& o, const Mesh& mesh, con
     gl::GenBuffers(1, &g.indices);
     gl::BindBuffer(GL_ELEMENT_ARRAY_BUFFER, g.indices);
     gl::BufferData(GL_ELEMENT_ARRAY_BUFFER, static_cast<GLsizeiptr>(mesh.indices.size() * 4), mesh.indices.data(), GL_STATIC_DRAW);
-    for (const GLuint index : {4u, 5u, 6u}) {
+    for (const GLuint index : {4u, 5u, 6u, 7u}) {
         gl::EnableVertexAttribArray(index);
         gl::VertexAttribDivisor(index, 1);
     }
     gl::BindVertexArray(0);
 }
 
-std::vector<CityRenderer::Part> CityRenderer::loadParts(const GpuMesh& mesh, const std::string& meshPath, const ObjectDef* def, unsigned variationIndex) {
+std::vector<CityRenderer::Part> CityRenderer::loadParts(const GpuMesh& mesh, const std::string& meshPath, const ObjectDef* def, unsigned variationIndex,
+                                                       bool tint) {
     const std::string variation = def && variationIndex ? def->variationMaterials[variationIndex - 1] : std::string();
     Material replacement;
     if (!variation.empty() && vfs_.exists(variation)) replacement = Material::parse(vfs_.read(variation));
@@ -554,8 +567,8 @@ std::vector<CityRenderer::Part> CityRenderer::loadParts(const GpuMesh& mesh, con
         // A missing file gives white, which means nothing in these maps.
         for (GLuint* map : {&part.normal, &part.specular, &part.illumination})
             if (*map == textures_.white().id) *map = 0;
-        part.tinted = def && !def->colorMap.empty() && m.alpha != Material::Alpha::None;
-        part.alphaTest = m.alpha == Material::Alpha::Test && (!part.tinted || def->type == "GRID_ITEM_TREE");
+        part.tinted = (tint || (def && !def->colorMap.empty())) && m.alpha != Material::Alpha::None;
+        part.alphaTest = m.alpha == Material::Alpha::Test && (!part.tinted || tint || (def && def->type == "GRID_ITEM_TREE"));
         part.swapUv = m.swapUv() && mesh.hasUv2;
         part.opacity = m.opacity;
         if (m.diffuse.empty() && !m.name.empty()) {
@@ -639,6 +652,7 @@ void CityRenderer::setCity(const City& city) {
     for (std::size_t i = 0, n = 0; i < batches_.size(); ++i) kept[i] = batches_[i].mesh ? n++ : 0;
     itemInstance_.clear();
     marked_.clear();
+    overlaid_.clear();
     for (const auto& [item, at] : where) itemInstance_[item] = {kept[at.first], at.second};
     std::erase_if(batches_, [](const Batch& b) { return !b.mesh; });
 
@@ -685,6 +699,19 @@ void CityRenderer::markItems(const std::vector<std::uint32_t>& items) {
     shift(-kMark);
     marked_ = items;
     shift(kMark);
+}
+
+void CityRenderer::overlayItems(const std::vector<std::pair<std::uint32_t, std::uint32_t>>& items) {
+    if (items == overlaid_) return;
+    const auto paint = [&](std::uint32_t item, std::uint32_t argb) {
+        const auto it = itemInstance_.find(item);
+        if (it == itemInstance_.end() || it->second.first >= batches_.size()) return;
+        float* o = batches_[it->second.first].instances[it->second.second].overlay;
+        for (int i = 0; i < 4; ++i) o[i] = static_cast<float>(argb >> (i == 3 ? 24 : 16 - 8 * i) & 0xFF) / 255.0f;
+    };
+    for (const auto& [item, argb] : overlaid_) paint(item, 0);
+    overlaid_ = items;
+    for (const auto& [item, argb] : overlaid_) paint(item, argb);
 }
 
 void CityRenderer::hideItem(std::uint32_t item) {
@@ -740,6 +767,49 @@ float CityRenderer::setSingleObject(const std::string& meshPath) {
     b.instances.push_back({-mesh->center.x, -mesh->center.y, -mesh->center.z, 0, 1, 1, 0, 1, 1, 1});
     batches_.push_back(std::move(b));
     return mesh->radius;
+}
+
+void CityRenderer::setLoose(const std::vector<Loose>& objects) {
+    for (const auto& [path, batch] : looseBatch_) batches_[batch].instances.clear();
+    for (const Loose& o : objects) {
+        auto found = looseBatch_.find(o.mesh);
+        if (found == looseBatch_.end()) {
+            const GpuMesh* mesh = loadMesh(o.mesh);
+            if (!mesh) continue;
+            Batch b;
+            b.mesh = mesh;
+            b.parts = loadParts(*mesh, o.mesh, nullptr, 0, true);
+            batches_.push_back(std::move(b));
+            found = looseBatch_.emplace(o.mesh, batches_.size() - 1).first;
+        }
+        batches_[found->second].instances.push_back({o.position.x, o.position.y, o.position.z, o.yaw, 1, 1, 0, o.tint.x, o.tint.y, o.tint.z});
+    }
+}
+
+RenderStats CityRenderer::drawOver(const Camera& camera, int x, int y, int width, int height, const RenderOptions& options) {
+    RenderStats stats;
+    if (width <= 0 || height <= 0) return stats;
+    gl::BindFramebuffer(GL_FRAMEBUFFER, 0);
+    glViewport(x, y, width, height);
+    glEnable(GL_SCISSOR_TEST);
+    glScissor(x, y, width, height);
+    glEnable(GL_DEPTH_TEST);
+    glDepthMask(GL_TRUE);
+    glDisable(GL_BLEND);
+    glDisable(GL_CULL_FACE);
+    glClear(GL_DEPTH_BUFFER_BIT);
+    const Mat4 vp = camera.viewProjection(static_cast<float>(width) / static_cast<float>(height));
+    setCommon(objectShader_, vp, camera, options, false);
+    const Vec3 eye = camera.eye();
+    View view{Frustum(vp)};
+    view.eye = &eye;
+    cull(view, stats);
+    drawObjects(false, options, stats);
+    drawObjects(true, options, stats);
+    gl::BindVertexArray(0);
+    gl::ActiveTexture(GL_TEXTURE0);
+    glDisable(GL_DEPTH_TEST);
+    return stats;
 }
 
 void CityRenderer::setCommon(const Shader& shader, const Mat4& viewProjection, const Camera& camera, const RenderOptions& options, bool shadows) const {
@@ -944,6 +1014,7 @@ void CityRenderer::bindInstances(const Batch& b) const {
     gl::VertexAttribPointer(4, 4, GL_FLOAT, GL_FALSE, sizeof(Instance), bufferOffset(base));
     gl::VertexAttribPointer(5, 3, GL_FLOAT, GL_FALSE, sizeof(Instance), bufferOffset(base + offsetof(Instance, scaleX)));
     gl::VertexAttribPointer(6, 3, GL_FLOAT, GL_FALSE, sizeof(Instance), bufferOffset(base + offsetof(Instance, red)));
+    gl::VertexAttribPointer(7, 4, GL_FLOAT, GL_FALSE, sizeof(Instance), bufferOffset(base + offsetof(Instance, overlay)));
 }
 
 bool CityRenderer::shadowsUsable(const Camera& camera, float needed, const RenderOptions& options) const {
@@ -1086,35 +1157,16 @@ void CityRenderer::drawObjects(bool translucent, const RenderOptions& options, R
     glDepthMask(GL_TRUE);
 }
 
-RenderStats CityRenderer::draw(const Camera& camera, int width, int height, float seconds, const RenderOptions& options) {
-    RenderStats stats;
-    if (width <= 0 || height <= 0) return stats;
-    // Whoever drew before may have left these on: the interface blends.
-    glEnable(GL_DEPTH_TEST);
-    glDepthMask(GL_TRUE);
-    glDisable(GL_BLEND);
-    glDisable(GL_SCISSOR_TEST);
-    glDisable(GL_CULL_FACE);
-    glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
+void CityRenderer::drawScene(const Camera& camera, float aspect, float seconds, const RenderOptions& options, GLuint shadowMap, RenderStats& stats) {
     const bool things = options.objects || options.agents;
-    // Underground the sun does not reach: no shadows (assumed).
-    const GLuint shadowMap = options.underground ? 0 : updateShadows(camera, options, stats);
-    if (options.underground && !chunks_.empty()) updateDug();
     const bool shadow = shadowMap != 0;
-
-    const int w = std::max(1, static_cast<int>(std::lround(static_cast<float>(width) * options.scale)));
-    const int h = std::max(1, static_cast<int>(std::lround(static_cast<float>(height) * options.scale)));
-    resizeTarget(w, h, options.samples);
-    gl::BindFramebuffer(GL_FRAMEBUFFER, target_);
-    if (target_) glViewport(0, 0, w, h);
-    else glViewport(0, 0, width, height);
     const Vec3 sky = options.light.fogColor;
     glClearColor(sky.x, sky.y, sky.z, 1.0f);
     glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
     bindTexture(kShadowUnit, shadowMap);
     glPolygonMode(GL_FRONT_AND_BACK, options.wireframe ? GL_LINE : GL_FILL);
 
-    const Mat4 vp = camera.viewProjection(static_cast<float>(width) / static_cast<float>(height));
+    const Mat4 vp = camera.viewProjection(aspect);
     const Frustum frustum(vp);
     if (options.terrain && !chunks_.empty()) {
         setCommon(terrainShader_, vp, camera, options, shadow);
@@ -1149,6 +1201,119 @@ RenderStats CityRenderer::draw(const Camera& camera, int width, int height, floa
     glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
     gl::BindVertexArray(0);
     gl::ActiveTexture(GL_TEXTURE0);
+
+}
+
+GLuint CityRenderer::drawToTexture(const Camera& camera, int textureWidth, int textureHeight, int width, int height, float seconds, const RenderOptions& options) {
+    if (textureWidth <= 0 || textureHeight <= 0 || width <= 0 || height <= 0) return 0;
+    if (textureWidth != snapWidth_ || textureHeight != snapHeight_) {
+        if (snapTarget_) gl::DeleteFramebuffers(1, &snapTarget_);
+        if (snapTexture_) glDeleteTextures(1, &snapTexture_);
+        if (snapDepth_) gl::DeleteRenderbuffers(1, &snapDepth_);
+        snapWidth_ = textureWidth;
+        snapHeight_ = textureHeight;
+        glGenTextures(1, &snapTexture_);
+        glBindTexture(GL_TEXTURE_2D, snapTexture_);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, textureWidth, textureHeight, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        gl::GenRenderbuffers(1, &snapDepth_);
+        gl::BindRenderbuffer(GL_RENDERBUFFER, snapDepth_);
+        gl::RenderbufferStorageMultisample(GL_RENDERBUFFER, 0, GL_DEPTH_COMPONENT24, textureWidth, textureHeight);
+        gl::GenFramebuffers(1, &snapTarget_);
+        gl::BindFramebuffer(GL_FRAMEBUFFER, snapTarget_);
+        gl::FramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, snapTexture_, 0);
+        gl::FramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, snapDepth_);
+        if (gl::CheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) log::warning("the picture of a secondary view cannot be drawn");
+    }
+    glEnable(GL_DEPTH_TEST);
+    glDepthMask(GL_TRUE);
+    glDisable(GL_BLEND);
+    glDisable(GL_SCISSOR_TEST);
+    glDisable(GL_CULL_FACE);
+    gl::BindFramebuffer(GL_FRAMEBUFFER, snapTarget_);
+    // As the game's render targets: the view in the bottom left corner.
+    glViewport(0, 0, std::min(width, textureWidth), std::min(height, textureHeight));
+    RenderStats stats;
+    // The shadows of the main view, kept from its frame (assumed enough: the
+    // game draws the secondary view's own).
+    drawScene(camera, static_cast<float>(width) / static_cast<float>(height), seconds, options, options.underground ? 0 : lastShadows_, stats);
+    gl::BindFramebuffer(GL_FRAMEBUFFER, 0);
+    return snapTexture_;
+}
+
+std::vector<std::uint32_t> CityRenderer::drawLooseToPixels(const Camera& camera, int width, int height, const RenderOptions& options) {
+    std::vector<std::uint32_t> pixels;
+    if (width <= 0 || height <= 0) return pixels;
+    if (width != shotWidth_ || height != shotHeight_) {
+        if (shotTarget_) gl::DeleteFramebuffers(1, &shotTarget_);
+        if (shotTexture_) glDeleteTextures(1, &shotTexture_);
+        if (shotDepth_) gl::DeleteRenderbuffers(1, &shotDepth_);
+        shotWidth_ = width;
+        shotHeight_ = height;
+        glGenTextures(1, &shotTexture_);
+        glBindTexture(GL_TEXTURE_2D, shotTexture_);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        gl::GenRenderbuffers(1, &shotDepth_);
+        gl::BindRenderbuffer(GL_RENDERBUFFER, shotDepth_);
+        gl::RenderbufferStorageMultisample(GL_RENDERBUFFER, 0, GL_DEPTH_COMPONENT24, width, height);
+        gl::GenFramebuffers(1, &shotTarget_);
+        gl::BindFramebuffer(GL_FRAMEBUFFER, shotTarget_);
+        gl::FramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, shotTexture_, 0);
+        gl::FramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, shotDepth_);
+        if (gl::CheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) log::warning("a picture of a model cannot be drawn");
+    }
+    gl::BindFramebuffer(GL_FRAMEBUFFER, shotTarget_);
+    glViewport(0, 0, width, height);
+    glDisable(GL_SCISSOR_TEST);
+    glClearColor(0, 0, 0, 0);
+    glEnable(GL_DEPTH_TEST);
+    glDepthMask(GL_TRUE);
+    glDisable(GL_BLEND);
+    glDisable(GL_CULL_FACE);
+    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    const Mat4 vp = camera.viewProjection(static_cast<float>(width) / static_cast<float>(height));
+    setCommon(objectShader_, vp, camera, options, false);
+    const Vec3 eye = camera.eye();
+    View view{Frustum(vp)};
+    view.eye = &eye;
+    RenderStats stats;
+    cull(view, stats);
+    drawObjects(false, options, stats);
+    drawObjects(true, options, stats);
+    gl::BindVertexArray(0);
+    gl::ActiveTexture(GL_TEXTURE0);
+    pixels.resize(std::size_t(width) * std::size_t(height));
+    glPixelStorei(GL_PACK_ALIGNMENT, 4);
+    glReadPixels(0, 0, width, height, GL_RGBA, GL_UNSIGNED_BYTE, pixels.data());
+    gl::BindFramebuffer(GL_FRAMEBUFFER, 0);
+    glDisable(GL_DEPTH_TEST);
+    return pixels;
+}
+
+RenderStats CityRenderer::draw(const Camera& camera, int width, int height, float seconds, const RenderOptions& options) {
+    RenderStats stats;
+    if (width <= 0 || height <= 0) return stats;
+    // Whoever drew before may have left these on: the interface blends.
+    glEnable(GL_DEPTH_TEST);
+    glDepthMask(GL_TRUE);
+    glDisable(GL_BLEND);
+    glDisable(GL_SCISSOR_TEST);
+    glDisable(GL_CULL_FACE);
+    glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
+    // Underground the sun does not reach: no shadows (assumed).
+    const GLuint shadowMap = options.underground ? 0 : updateShadows(camera, options, stats);
+    if (options.underground && !chunks_.empty()) updateDug();
+
+    const int w = std::max(1, static_cast<int>(std::lround(static_cast<float>(width) * options.scale)));
+    const int h = std::max(1, static_cast<int>(std::lround(static_cast<float>(height) * options.scale)));
+    resizeTarget(w, h, options.samples);
+    gl::BindFramebuffer(GL_FRAMEBUFFER, target_);
+    if (target_) glViewport(0, 0, w, h);
+    else glViewport(0, 0, width, height);
+    lastShadows_ = shadowMap;
+    drawScene(camera, static_cast<float>(width) / static_cast<float>(height), seconds, options, shadowMap, stats);
 
     if (target_) {
         if (resolved_) {

@@ -757,7 +757,11 @@ std::vector<std::uint32_t> MetroLayout::apply(const Plan& plan) {
         if (p.parent != kNone && p.parent < ids.size()) {
             parents_[id] = ids[p.parent];
             children_[ids[p.parent]].push_back(id);
+        } else if (p.parentId != kNone) {
+            parents_[id] = p.parentId;
+            children_[p.parentId].push_back(id);
         }
+        if (p.def->type == "GRID_ITEM_MARKER") continue; // as the map's markers: nothing in the way
         addBlocks(id, *p.def, p.rotation, p.x, p.z, p.height);
         const auto kind = metroKind(p.def->type);
         if (!kind || p.def->stop || !p.def->connections) continue;

@@ -379,3 +379,64 @@ $s.exportVariablesTo("memory/saved.scenario", "money");
     CHECK(saved.find("$cityID = \"amsterdam\";") != std::string::npos);
     CHECK(saved.find("function mainloop") != std::string::npos);
 }
+
+TEST_CASE("an event reaches only the handlers set before it") {
+    // Esc in the game opens the pause menu, which sets its own Esc handler:
+    // that one must wait for the next key, or the menu closes at once.
+    Fixture f;
+    auto game = std::make_shared<Thing>();
+    auto menu = std::make_shared<Thing>();
+    f.in.globals["game"] = Value(std::static_pointer_cast<Object>(game));
+    f.in.globals["menu"] = Value(std::static_pointer_cast<Object>(menu));
+    const auto o = f.run(R"(
+$opened = 0;
+$closed = 0;
+event $game.keyDown::["Esc"]() {
+  $opened++;
+  event $menu.keyDown::["Esc"]() $closed++;
+}
+)");
+    REQUIRE(o);
+    const std::uint64_t before = f.in.handlerSerial();
+    CHECK(f.in.fire(game, "keyDown", Value("Esc"), {}, before) == 1);
+    CHECK(f.in.fire(menu, "keyDown", Value("Esc"), {}, before) == 0);
+    CHECK(f.var(o, "closed").toInt() == 0);
+    CHECK(f.in.fire(menu, "keyDown", Value("Esc")) == 1);
+    CHECK(f.var(o, "closed").toInt() == 1);
+}
+
+TEST_CASE("a function called on a script object reads that object's variables") {
+    Fixture f;
+    f.files["a.script"] = R"(
+MAIN.$a = this;
+with ($sound = new_thing()) { .width = 3; }
+function done() { return $sound.width; }
+)";
+    f.in.define("new_thing", [](Interpreter&, const std::vector<Value>&) { return Value(std::static_pointer_cast<Object>(std::make_shared<Thing>())); });
+    f.in.constant("MAIN", Value(std::static_pointer_cast<Object>(std::make_shared<Thing>())));
+    const auto o = f.run(R"(
+load "/a.script";
+$w = MAIN.$a.done();
+)");
+    REQUIRE(o);
+    for (const auto& e : f.in.errors()) FAIL_CHECK(e);
+    CHECK(f.var(o, "w").toInt() == 3);
+    CHECK(f.in.evaluate("return (MAIN.$a.done());", "eval", nullptr).toInt() == 3);
+}
+
+TEST_CASE("getFunction gives only the object's own functions") {
+    // scenario.script asks each part of a scenario for its own callbacks;
+    // a part it loaded must not answer with scenario.script's.
+    Fixture f;
+    f.files["part.script"] = "function own() { return 1; }\n";
+    const auto o = f.run(R"(
+function shared() { return 2; }
+$part = load "/part.script";
+$own = defined $part.getFunction("own");
+$shared = defined $part.getFunction("shared");
+)");
+    REQUIRE(o);
+    for (const auto& e : f.in.errors()) FAIL_CHECK(e);
+    CHECK(f.var(o, "own").truthy());
+    CHECK_FALSE(f.var(o, "shared").truthy());
+}

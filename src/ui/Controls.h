@@ -14,6 +14,7 @@
 namespace ocim::ui {
 
 class UiEngine;
+class Viewport;
 using script::Value;
 
 /// An engine object whose properties are settings: any property can be set
@@ -67,6 +68,14 @@ public:
     Value get(script::Interpreter& in, const std::string& name) override;
     std::string path;
     int width = 0, height = 0;
+    /// A render target (`new_textureTarget`): the viewport that draws into
+    /// it, given by its addEffect. Its path starts with "target:".
+    std::weak_ptr<Viewport> source;
+    bool target = false;
+    /// A picture made in memory (renderMap): RGBA bytes, width x height. Its
+    /// path starts with "pixels:"; revision grows at each change.
+    std::vector<std::uint32_t> pixels;
+    unsigned revision = 0;
 };
 
 /// A rectangle of the interface: colour, picture, border, text, and the mouse
@@ -86,6 +95,10 @@ public:
     virtual void pressed(int) {}
     virtual void released(int) {}
     virtual void follow() {}
+    /// Lines the control draws over its picture, from its corner (the small
+    /// map's frame of the view and routes of the lines).
+    struct Stroke { float x0, y0, x1, y1; std::uint32_t color; float width; };
+    virtual void strokes(std::vector<Stroke>&) const {}
     /// Position in the window.
     double screenLeft() const;
     double screenTop() const;
@@ -159,6 +172,8 @@ public:
     void set(script::Interpreter& in, const std::string& name, const Value& value) override;
     bool call(script::Interpreter& in, const std::string& name, const std::vector<Value>& args, Value& result) override;
     Value scene, camera;
+    /// The picture it draws into (addEffect), if any.
+    std::weak_ptr<class TextureTarget> effect;
 };
 
 /// A one-line text field: keys type into it.

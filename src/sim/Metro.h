@@ -44,6 +44,7 @@ public:
         const ObjectDef* def = nullptr;
         int x = 0, z = 0, height = 0, rotation = 0;
         std::uint32_t parent = kNone; ///< index in Plan::pieces of the piece it comes with
+        std::uint32_t parentId = kNone; ///< without parent: an id already there that it hangs on (the timeline's roads and rails)
     };
     struct Plan {
         std::vector<Piece> pieces;
@@ -71,6 +72,8 @@ public:
         const auto it = parents_.find(id);
         return it == parents_.end() ? kNone : it->second;
     }
+    /// The id the next laid piece gets.
+    std::uint32_t nextLaid() const { return kLaid | laid_; }
     /// The item a part belongs to (stairs, platforms, pillars), or itself.
     std::uint32_t rootOf(std::uint32_t id) const;
     /// An item and its parts; with `all`, also what merely hangs on it (signs on a wall).

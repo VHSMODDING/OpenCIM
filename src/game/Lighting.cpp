@@ -20,6 +20,52 @@ LandmarkModel landmarkModel(const ObjectDef& def) {
     return LandmarkModel::None;
 }
 
+LouvreModel louvreModel(const ObjectDef& def) {
+    const std::string path = toLower(def.meshPath);
+    if (!path.starts_with("addons/paris/buildings/louvre/")) return LouvreModel::None;
+    if (path.ends_with("/louvre_pyramid.object")) return LouvreModel::Pyramid;
+    if (path.ends_with("/louvre_middle01.object") || path.ends_with("/louvre_side.object")) return LouvreModel::Palace;
+    return LouvreModel::None;
+}
+
+SignProfile signProfile(std::string_view meshPath, bool authoredEmission) {
+    const std::string path = toLower(std::string(meshPath));
+    if (authoredEmission && path.find("/ad-props/") != std::string::npos) return SignProfile::Billboard;
+    if (authoredEmission && (path.find("/commercial") != std::string::npos ||
+        path.find("/theatre/") != std::string::npos || path.find("/cinema/") != std::string::npos)) return SignProfile::AuthoredShop;
+    if (path == "addons/london/buildings/theatre/theatre.object" ||
+        path == "addons/usa/buildings/theatre/theatre.object" || path == "addons/usa/buildings/sf-theatre/theatre.object") return SignProfile::Theatre;
+    if (path.starts_with("addons/london/buildings/restaurant/") ||
+        path.starts_with("addons/stpetersburg/buildings/restaurant/")) return SignProfile::Restaurant;
+    if (path == "addons/paris/buildings/restaurant/restaurant.object") return SignProfile::ParisRestaurant;
+    return SignProfile::None;
+}
+
+float signMask(SignProfile profile, Vec2 uv, Vec3 diffuse, Vec3 emission) {
+    const auto within = [&](float x0, float y0, float x1, float y1) {
+        return uv.x >= x0 && uv.x <= x1 && uv.y >= y0 && uv.y <= y1;
+    };
+    const float peak = std::max({emission.x, emission.y, emission.z});
+    const float low = std::min({emission.x, emission.y, emission.z});
+    if (profile == SignProfile::Billboard) return std::clamp((peak - 0.035f) / 0.20f, 0.0f, 1.0f);
+    if (profile == SignProfile::AuthoredShop) {
+        // Vivid authored tubes, not warm interior panes or neutral glazing.
+        return peak > 0.45f && peak - low > peak * 0.62f ? 1.0f : 0.0f;
+    }
+    const float white = std::min({diffuse.x, diffuse.y, diffuse.z});
+    const float bright = std::max({diffuse.x, diffuse.y, diffuse.z});
+    const float letters = std::clamp((white - 0.46f) / 0.22f, 0.0f, 1.0f) * (bright - white < 0.30f ? 1.0f : 0.0f);
+    if (profile == SignProfile::Restaurant) return within(0.006f, 0.50f, 0.055f, 0.735f) ? letters : 0.0f;
+    if (profile == SignProfile::ParisRestaurant)
+        return within(0.89f, 0.93f, 1.0f, 1.0f) || within(0.825f, 0.735f, 0.97f, 0.785f) ? letters : 0.0f;
+    if (profile == SignProfile::Theatre) {
+        if (within(0.565f, 0.402f, 0.645f, 0.425f)) return letters;
+        if (within(0.0f, 0.505f, 0.51f, 0.59f) && diffuse.x > 0.30f && diffuse.y > 0.23f && diffuse.z < diffuse.y * 0.82f)
+            return std::clamp((diffuse.y - 0.18f) / 0.30f, 0.0f, 1.0f);
+    }
+    return 0.0f;
+}
+
 bool stationModel(const ObjectDef& def) {
     const std::string path = toLower(def.meshPath);
     if (path.find("/vehicles/") != std::string::npos || (def.transport >= 0 && !def.stop)) return false;

@@ -51,7 +51,8 @@ WalkCycle WalkCycle::load(const Vfs& vfs, const std::string& meshPath) {
         if (call.function == "loadAnimation") animationFile = text(call, 1);
         if (call.function == "cropAnimation") {
             begin = number(call, 1);
-            end = number(call, 2);
+            // cropAnimation takes an offset and a duration, not an end time.
+            end = begin + number(call, 2);
         }
     }
     if (skeletonFile.empty() || animationFile.empty()) throw FormatError("no walk animation for " + meshPath);
@@ -67,6 +68,19 @@ WalkCycle WalkCycle::load(const Vfs& vfs, const std::string& meshPath) {
         const float at = static_cast<float>(begin) + cycle.seconds * static_cast<float>(f) / static_cast<float>(kFrames);
         cycle.frames.push_back(skinVertices(cycle.mesh.mesh, rest, skeleton.worldMatrices(animation.sample(skeleton, at))));
     }
+    // A single correction for the whole cycle keeps shoes above the surface
+    // without introducing a frame-dependent vertical bounce.
+    float lowest = 0.0f;
+    for (const auto& frame : cycle.frames)
+        for (const Vertex& vertex : frame) lowest = std::min(lowest, vertex.position.y);
+    const float lift = -lowest;
+    for (auto& frame : cycle.frames)
+        for (Vertex& vertex : frame) {
+            vertex.position.y += lift;
+            const Vec3 p = vertex.position;
+            cycle.mesh.boundsMin = {std::min(cycle.mesh.boundsMin.x, p.x), std::min(cycle.mesh.boundsMin.y, p.y), std::min(cycle.mesh.boundsMin.z, p.z)};
+            cycle.mesh.boundsMax = {std::max(cycle.mesh.boundsMax.x, p.x), std::max(cycle.mesh.boundsMax.y, p.y), std::max(cycle.mesh.boundsMax.z, p.z)};
+        }
     return cycle;
 }
 

@@ -328,7 +328,7 @@ void App::openMap(const std::string& path) {
         simulation_ = std::make_unique<Simulation>(*vfs_, *city_, options);
         hiddenItems_ = changedCells_ = 0;
         std::vector<CityRenderer::AgentKind> kinds;
-        for (const Simulation::Kind& k : simulation_->kinds()) kinds.push_back({k.def, k.walk ? &*k.walk : nullptr});
+        for (const Simulation::Kind& k : simulation_->kinds()) kinds.push_back({k.def, k.walk ? &*k.walk : nullptr, k.fixed});
         renderer_->setAgentKinds(kinds);
         lines_.reset();
         showAgents();
@@ -613,7 +613,7 @@ bool App::drawUiScene(int pixelsW, int pixelsH, float seconds) {
     }
     if (newCity || uiKinds_ != grid->simulation()->kinds().size()) {
         std::vector<CityRenderer::AgentKind> kinds;
-        for (const Simulation::Kind& k : grid->simulation()->kinds()) kinds.push_back({k.def, k.walk ? &*k.walk : nullptr});
+        for (const Simulation::Kind& k : grid->simulation()->kinds()) kinds.push_back({k.def, k.walk ? &*k.walk : nullptr, k.fixed});
         renderer_->setAgentKinds(kinds);
         uiKinds_ = kinds.size();
     }

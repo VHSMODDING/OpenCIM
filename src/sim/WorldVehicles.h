@@ -7,6 +7,7 @@
 #include <array>
 #include <cstdint>
 #include <string>
+#include <unordered_set>
 #include <vector>
 
 namespace ocim {
@@ -34,6 +35,7 @@ public:
         float front = 5, rear = 5;    ///< metres from the origin to the bumpers
         float speed = 1, acceleration = 1; ///< the model's own, as in its script
         bool reversed = false;        ///< "!name" in setPassengerTrains: turned round
+        int height = 0;               ///< this.height of its script, in cells
     };
     using Composition = std::vector<Unit>;
 
@@ -71,9 +73,14 @@ public:
         bool standAtEnd = false;          ///< stays at the end of the route before going (a terminus, a gate)
         float climbBefore = 0, climbAfter = 0; ///< planes: height above the route's ends where they leave the air or reach it
         Phase phase = Phase::Running;
+        std::uint32_t id = 0;             ///< its number, from 1, for the query tool
         float length() const;
     };
     const std::vector<Vehicle>& vehicles() const { return vehicles_; }
+    /// The one of that number still on its way, or null.
+    const Vehicle* find(std::uint32_t id) const;
+    /// The middle of the vehicle, between its bumpers.
+    Vec3 middle(const Vehicle& v) const { return pointAt(v, v.s - v.length() / 2); }
     std::size_t count(Kind kind) const;
     const RoadNetwork& network() const { return network_; }
 
@@ -100,8 +107,28 @@ public:
     /// A boat goes only to an end this far from where it starts, in metres
     /// (FUN_1010ce70: 40,000 for the square of the distance).
     static constexpr float kBoatReach = 200;
+    /// Metres kept beyond the braking distance when holding the nodes ahead (*assumed*).
+    static constexpr float kHoldGap = 10;
 
 private:
+    static constexpr std::size_t kNoOne = static_cast<std::size_t>(-1);
+    /// Metres between the points that stand for a body.
+    static constexpr float kBodyStep = 2;
+    /// The nearest place ahead where another vehicle's body lies.
+    struct Obstacle {
+        float distance = 0;
+        std::size_t other = kNoOne;
+        bool body = false; ///< its body; else its way ahead, which it reaches first
+    };
+    static float clearance(Kind kind);
+    std::vector<Vec3> body(const Vehicle& v) const;
+    /// Is `a` ahead of `b`, along the mean of their two ways?
+    bool ahead(const Vehicle& a, const Vehicle& b) const;
+    /// Along `ways[i]`, the points ahead of vehicle i: the first that comes
+    /// near another's body, or near its way ahead where it is nearer.
+    Obstacle obstacle(std::size_t i, const std::vector<std::vector<Vec3>>& bodies, const std::vector<std::vector<Vec3>>& ways, std::size_t ignore) const;
+    /// No other body under this one, nor just ahead of it.
+    bool clear(const Vehicle& v) const;
     void findLists();
     void prepare(Vehicle& v) const;
     /// Is any segment of the route held by a vehicle on its way?
@@ -115,6 +142,11 @@ private:
     std::array<std::vector<Composition>, kKinds> compositions_;
     std::vector<Vehicle> vehicles_;
     Lists lists_;
+    std::uint32_t nextId_ = 1;
+    /// Cells under a way or bridge between 8.5 m below and 10.5 m above the
+    /// height origin: a tall ship does not pass there (FUN_1010ce70).
+    std::unordered_set<std::uint32_t> lowCells_;
+    std::uint32_t width_ = 0;
 };
 
 } // namespace ocim

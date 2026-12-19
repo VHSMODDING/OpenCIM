@@ -183,6 +183,9 @@ struct SavedAccounts {
     Company::Ledger game, computed;
     std::size_t vehicles = 0, stops = 0;
     std::vector<std::string> unknown; ///< vehicles that are not in the catalogue
+    /// Something was bought or sold since the month was closed ($currentPurchases,
+    /// $currentSales): the map's stops may not be those the accounts paid for.
+    bool changedSince = false;
     bool sameVehicleCosts() const {
         return game.wages == computed.wages && game.vehicleUpkeep == computed.vehicleUpkeep && game.energy == computed.energy;
     }

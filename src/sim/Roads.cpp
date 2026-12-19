@@ -7,6 +7,7 @@
 // FUN_100f4790 (tracks), the model from FUN_100ba260, and slopes from
 // FUN_100f2550. See docs/formats/grid.md, "Building roads".
 #include "sim/Metro.h"
+#include "sim/RoadNetwork.h"
 
 #include <algorithm>
 #include <bit>
@@ -59,6 +60,7 @@ int MetroLayout::wayType(const std::string& type) {
         {"GRID_ITEM_ALLEY", 1},       {"GRID_ITEM_SMALL_ROAD", 2},   {"GRID_ITEM_GROUND_RAMP", 3},
         {"GRID_ITEM_ELEVATED_RAMP", 4}, {"GRID_ITEM_LARGE_ROAD", 5}, {"GRID_ITEM_AVENUE_ROAD", 6},
         {"GRID_ITEM_EXPRESS_ROAD", 7}, {"GRID_ITEM_SINGLE_TRACK", 8}, {"GRID_ITEM_DOUBLE_TRACK", 9},
+        {"GRID_ITEM_SMALL_TRAM", 10}, {"GRID_ITEM_LARGE_TRAM", 11}, {"GRID_ITEM_AVENUE_TRAM", 12},
     };
     for (const auto& [name, n] : kTypes)
         if (type == name) return n;
@@ -97,7 +99,7 @@ void MetroLayout::initRoads() {
     // the first of the turns 0, 3, 2, 1 stays, as for the metro.
     for (const auto& [name, def] : city_.catalog.all()) {
         const int type = wayType(def.type);
-        if (!type || def.generatedDiagonal || def.meshPath.empty()) continue;
+        if (!type || def.generatedDiagonal || def.meshPath.empty() || isMonorail(def)) continue;
         for (const int r : {0, 3, 2, 1})
             roadModels_.try_emplace({type, def.variation, turn32(def.connections, r), turn32(def.connections2, r), def.keyFlags & 0xcf0f0}, &def, r);
     }
@@ -116,7 +118,7 @@ std::optional<MetroLayout::Model> MetroLayout::roadModel(int type, int variation
 
 void MetroLayout::addRoadNode(std::uint32_t id, const ObjectDef& def, int x, int z, int height, int rotation, int texture) {
     const int type = wayType(def.type);
-    if (!type || def.stop || !def.connections) return;
+    if (!type || def.stop || !def.connections || isMonorail(def)) return;
     RoadNode n;
     n.id = id;
     n.type = type;
@@ -148,6 +150,40 @@ void MetroLayout::removeRoadNode(std::uint32_t id) {
 std::uint32_t MetroLayout::roadAt(int nx, int nz) const {
     const auto it = roadNodes_.find(nodeKey(nx, nz));
     return it == roadNodes_.end() || it->second.empty() ? kNone : it->second.front().id;
+}
+
+std::uint32_t MetroLayout::stopWayAt(int x, int z, bool tram) const {
+    if (x < 0 || z < 0 || x >= static_cast<int>(city_.map.width) || z >= static_cast<int>(city_.map.depth)) return kNone;
+    const auto it = blocks_.find(static_cast<std::uint32_t>(z) * city_.map.width + static_cast<std::uint32_t>(x));
+    if (it == blocks_.end()) return kNone;
+    std::uint32_t found = kNone; // the engine keeps the last of the cell's list
+    for (const Block& b : it->second) {
+        if (b.way == kNone) continue;
+        const auto n = roadNodes_.find(b.way);
+        if (n == roadNodes_.end()) continue;
+        for (const RoadNode& r : n->second) {
+            if (r.id != b.id) continue;
+            if (tram ? r.type < 10 || r.type > 12 : r.type < 2 || r.type > 6) continue;
+            // The item, or for rails the road they hang on.
+            std::uint32_t flags = r.flags;
+            if (tram)
+                for (const RoadNode& u : n->second)
+                    if (u.type >= 2 && u.type <= 6) flags |= u.flags;
+            if (flags & 0xe000) continue;
+            bool straight = false;
+            for (const std::uint32_t c : {0x44u, 0x11u, 0x22u, 0x88u})
+                straight = straight || r.connections == c || r.connections == c << 8 || r.connections == c << 16;
+            found = straight ? r.id : kNone; // a junction or a turn is refused
+        }
+    }
+    return found;
+}
+
+std::vector<std::uint32_t> MetroLayout::roadsAt(int nx, int nz) const {
+    std::vector<std::uint32_t> out;
+    if (const auto it = roadNodes_.find(nodeKey(nx, nz)); it != roadNodes_.end())
+        for (const RoadNode& n : it->second) out.push_back(n.id);
+    return out;
 }
 
 std::size_t MetroLayout::roadNodeCount() const { return roadNodeOfId_.size(); }
@@ -219,11 +255,16 @@ MetroLayout::Plan MetroLayout::planRoad(Vec3 from, Vec3 to, const RoadTool& tool
     Plan result;
     const float cs = city_.map.cellSize;
     const int W = static_cast<int>(city_.map.width), D = static_cast<int>(city_.map.depth);
-    const int mode = static_cast<int>(tool.road); // 0 to 5 the roads, 6 the railway, 10 the alleys
+    const int mode = static_cast<int>(tool.road); // 0 to 5 the roads, 6 the railway, 10 the alleys, 17 the tram rails
     const bool alley = tool.road == Road::Alley, rail = tool.road == Road::Rail;
+    // GRIDMODE_LAY_RAILS (FUN_100f83e0): the rails walk as the tracks do, and
+    // each node gets a tram piece (FUN_100f5520): GRID_ITEM_SMALL_TRAM on the
+    // ground and on small roads, _LARGE_TRAM on a large road, _AVENUE_TRAM on
+    // an avenue, with the connections in the byte of that road.
+    const bool tram = tool.road == Road::Tram;
     const bool bridge = tool.way == Way::Bridge, tunnel = tool.way == Way::Tunnel;
-    const int type = alley ? 1 : rail ? 9 : mode + 2; // FUN_100f2e60: toolMode to item type
-    const int shift = mode == 3 ? 8 : mode == 4 ? 16 : (mode == 5 || rail) ? 24 : 0; // the byte of the connections
+    int type = alley ? 1 : rail ? 9 : tram ? 10 : mode + 2; // FUN_100f2e60: toolMode to item type
+    int shift = mode == 3 ? 8 : mode == 4 ? 16 : (mode == 5 || rail) ? 24 : 0; // the byte of the connections
     const bool wide = mode >= 3 && mode <= 5;
     const int step = alley ? 1 : 4;
 
@@ -233,7 +274,7 @@ MetroLayout::Plan MetroLayout::planRoad(Vec3 from, Vec3 to, const RoadTool& tool
     const auto snap = [&](std::pair<int, int> c) {
         auto [x, z] = c;
         if (alley) return std::pair{x, z};
-        if (wide && (((x & ~3) + z) & 4)) {
+        if (wide && (((x & ~3) + z) & 4)) { // FUN_100f83e0 works it out too, then keeps the plain node
             const int ix = (x & 3) * 2 - 3, iz = (z & 3) * 2 - 3;
             if (std::abs(iz) < std::abs(ix)) x += sign(ix) * 4;
             else z += sign(iz) * 4;
@@ -268,9 +309,215 @@ MetroLayout::Plan MetroLayout::planRoad(Vec3 from, Vec3 to, const RoadTool& tool
         int x, z;
         std::uint32_t conn;
         bool first, last;
+        const RoadNode* road = nullptr; ///< rails: the road on the ground under the node (FUN_100f5520's param_6)
     };
     std::vector<Step> steps;
-    {
+    bool tramRefused = false; // FUN_100f83e0's uStack_bc: every piece in error
+    if (tram) {
+        // FUN_100f83e0's own walk. Nodes 4 cells apart; on a large road or an
+        // avenue the rails go from one of its nodes to the next (8 cells along
+        // an axis) and keep to its nodes; on a slope or a bridge they follow
+        // the road's connections. A node on a road but not on its node, or on
+        // a road that refuses trams (GRID_ITEM_DISABLE_TRAM), puts every piece
+        // in error.
+        const auto roadUnder = [&](int x, int z, const RoadNode* bridgeOf) -> const RoadNode* {
+            // FUN_100b6ba0(x + 1, z + 1, 2, 2): the first way item of types 2 to 6
+            // on the ground (GRID_ITEM_COVER), or on the same bridge. Where a
+            // piece over several nodes (a 45 degree turn) overlaps the road of
+            // this node, the latter: the engine's cells list each item where
+            // its shape is, which the corners of a turn are not.
+            if (const auto own = roadNodes_.find(nodeKey(x, z)); own != roadNodes_.end())
+                for (const RoadNode& r : own->second)
+                    if (r.type >= 2 && r.type <= 6 && (bridgeOf ? r.height == bridgeOf->height && r.connections2 : (r.flags & 4) != 0)) return &r;
+            for (int j = z + 1; j < z + 3; ++j)
+                for (int i = x + 1; i < x + 3; ++i) {
+                    if (i < 0 || j < 0 || i >= W || j >= D) continue;
+                    const auto it = blocks_.find(static_cast<std::uint32_t>(j) * city_.map.width + static_cast<std::uint32_t>(i));
+                    if (it == blocks_.end()) continue;
+                    for (const Block& b : it->second) {
+                        if (b.way == kNone) continue;
+                        const auto n = roadNodes_.find(b.way);
+                        if (n == roadNodes_.end()) continue;
+                        for (const RoadNode& r : n->second) {
+                            if (r.id != b.id || r.type < 2 || r.type > 6) continue;
+                            if (bridgeOf ? r.height == bridgeOf->height && r.connections2 : (r.flags & 4) != 0) return &r;
+                        }
+                    }
+                }
+            return nullptr;
+        };
+        // FUN_100f1cd0: rails hanging on a road already on that node.
+        const auto railsOnRoadAt = [&](int nx, int nz) {
+            const auto it = roadNodes_.find(nodeKey(nx, nz));
+            if (it == roadNodes_.end()) return false;
+            bool rails = false, road = false;
+            for (const RoadNode& r : it->second) {
+                rails = rails || (r.type >= 10 && r.type <= 12);
+                road = road || (r.type >= 2 && r.type <= 6 && (r.flags & 4));
+            }
+            return rails && road;
+        };
+        int x = sx, z = sz, bx = sx, bz = sz, dx = 0, dz = 0;
+        const RoadNode* prev = nullptr;
+        bool jumped = false, onBridge = false;
+        for (int guard = 0;; ++guard) {
+            if (guard > 4096) {
+                result.refusal = "These rails would be too long.";
+                return result;
+            }
+            std::uint32_t back = 0;
+            const bool wasJumped = jumped;
+            if (!jumped) {
+                back = bitOf(-dx, -dz);
+                const std::uint32_t fwd = bitOf(dx, dz);
+                int mul = 1;
+                if (prev && prev->type == 6) {
+                    if (prev->connections & fwd << 16) back <<= 16;
+                    else if (prev->connections & fwd << 8) back <<= 8;
+                    mul = 2;
+                } else if (prev && prev->type == 5) {
+                    if (prev->connections & fwd << 8) back <<= 8;
+                    mul = 2;
+                }
+                // Twice as far along an axis on a wide road, to its next node.
+                x += dx * (mul == 2 && !dz ? 2 : 1);
+                z += dz * (mul == 2 && !dx ? 2 : 1);
+            }
+            const RoadNode* const before = prev;
+            const RoadNode* r = roadUnder(x, z, onBridge ? before : nullptr);
+            prev = nullptr;
+            jumped = false;
+            bool error = false;
+            if (r) {
+                auto [rx, rz] = wayNodeOf(*defOf(r->id), r->rotation, r->x, r->z);
+                if (r->connections2) {
+                    // A bridge or tunnel piece over several nodes: the one the rails are on.
+                    const int st = r->type < 5 ? 4 : 8;
+                    const int kx = st - (rx - r->x), kz = st - (rz - r->z);
+                    while (kx + rx <= x) rx += st;
+                    while (kz + rz <= z) rz += st;
+                }
+                if (r->type > 4 && (!before || before->type == 2)) {
+                    // Onto a wide road from the ground or a small road: on to its node.
+                    if (std::abs(dx) == 4 && !dz && rx != x && rz == z) {
+                        const int s = wasJumped ? -dx : dx;
+                        if (x == bx) bx += s;
+                        x += s;
+                    }
+                    if (std::abs(dz) == 4 && !dx && rz != z && rx == x) {
+                        const int s = wasJumped ? -dz : dz;
+                        if (z == bz) bz += s;
+                        z += s;
+                    }
+                }
+                if (r->type > 4) {
+                    if (bx == x) {
+                        if (ex == x) ex = rx;
+                        x = bx = rx;
+                    }
+                    if (bz == z) {
+                        if (ez == z) ez = rz;
+                        z = bz = rz;
+                    }
+                }
+                // Following a slope (its connections) or a bridge (its second
+                // connections): pass 0 at the start, from the far side; pass 1 on the way.
+                const bool bridged = (r->flags & 0xc000) != 0;
+                const int st = r->type < 5 ? 4 : 8;
+                onBridge = false;
+                for (int pass = 0; pass < 2 && !jumped; ++pass) {
+                    int ox = 0, oz = 0;
+                    // A way out at offset (ox, oz), taken in pass 0 against the
+                    // movement on the axis looked at, in pass 1 with it, in both when still.
+                    const auto takes = [&](int moving, int towards) {
+                        if (!moving) return true;
+                        return pass == 0 ? sign(moving) != sign(towards) : sign(moving) == sign(towards);
+                    };
+                    if (bridged) {
+                        const std::uint32_t c = r->connections2;
+                        if ((c & 0x10) && takes(dz, 1)) oz = st;
+                        else if ((c & 0x40) && takes(dx, -1)) ox = -st;
+                        else if ((c & 0x01) && takes(dz, -1)) oz = -st;
+                        else if ((c & 0x04) && takes(dx, 1)) ox = st;
+                    } else if (r->flags & 0xf0) {
+                        const std::uint32_t c = r->connections;
+                        if ((c & 0x101010) && takes(dz, 1)) oz = st;
+                        else if ((c & 0x404040) && takes(dx, -1)) ox = -st;
+                        else if ((c & 0x010101) && takes(dz, -1)) oz = -st;
+                        else if ((c & 0x040404) && takes(dx, 1)) ox = st;
+                        else if ((c & 0x202020) && takes(dz, 1)) ox = -4, oz = 4;
+                        else if ((c & 0x808080) && takes(dx, -1)) ox = -4, oz = -4;
+                        else if ((c & 0x020202) && takes(dz, -1)) ox = 4, oz = -4;
+                        else if ((c & 0x080808) && takes(dx, 1)) ox = 4, oz = 4;
+                    }
+                    if (pass == 0) {
+                        if (x != bx || z != bz) continue;
+                        const bool away = ox ? (sign(ex - x) != sign(ox) || (oz && sign(ez - z) != sign(oz))) : (oz && sign(ez - z) != sign(oz));
+                        if (!away) continue;
+                        dx = -ox;
+                        dz = -oz;
+                        if (!bridged && railsOnRoadAt(rx + ox, rz + oz)) continue;
+                        x = bx = rx + ox;
+                        z = bz = rz + oz;
+                        jumped = true;
+                        onBridge = bridged;
+                    } else if ((ox || oz) && (bridged || !railsOnRoadAt(rx + ox, rz + oz))) {
+                        ex = ox < 1 ? std::min(ex, rx + ox) : std::max(ex, rx + ox);
+                        ez = oz < 1 ? std::min(ez, rz + oz) : std::max(ez, rz + oz);
+                        dx = ox;
+                        dz = oz;
+                        onBridge = bridged;
+                    }
+                }
+                if (!jumped) error = rx != x || rz != z || defOf(r->id)->disableTram;
+                prev = r;
+            } else {
+                onBridge = false;
+            }
+            if (jumped) {
+                if (x == ex && z == ez) break;
+                continue;
+            }
+            // The way on: as the roads, straight on until the distances left
+            // on both axes are equal (within 4 cells on a wide road), then diagonally.
+            if (sign(x - ex) == sign(dx)) {
+                dx = 0;
+                ex = x;
+            }
+            if (sign(z - ez) == sign(dz)) {
+                dz = 0;
+                ez = z;
+            }
+            const int tol = prev && prev->type > 4 ? 4 : 0;
+            const int ix = x - ex, iz = z - ez;
+            if (tol < std::abs(std::abs(ix) - std::abs(iz))) {
+                if (!dx && !dz) {
+                    if (std::abs(ix) < std::abs(iz)) dz = sign(ez - z) * 4;
+                    else dx = sign(ex - x) * 4;
+                }
+            } else {
+                dx = sign(ex - x) * 4;
+                dz = sign(ez - z) * 4;
+            }
+            if (std::abs(ix) + std::abs(iz) <= tol) {
+                ex = x;
+                ez = z;
+                dx = dz = 0;
+            }
+            const std::uint32_t fwd = bitOf(dx, dz);
+            std::uint32_t conn = back | fwd;
+            if (prev && prev->type == 5 && (prev->connections & fwd << 8)) conn = back | fwd << 8;
+            else if (prev && prev->type == 6 && ((fwd << 16 | fwd << 8) & prev->connections)) conn = back | ((fwd << 16 | fwd << 8) & prev->connections);
+            tramRefused = tramRefused || error;
+            const bool last = x == ex && z == ez;
+            steps.push_back({x, z, conn, x == bx && z == bz, last, prev});
+            if (last) break;
+        }
+        if (steps.empty()) {
+            result.refusal = "Drag to lay rails.";
+            return result;
+        }
+    } else {
         int x = sx, z = sz, dx = 0, dz = 0;
         for (int guard = 0;; ++guard) {
             if (guard > 4096) {
@@ -303,7 +550,7 @@ MetroLayout::Plan MetroLayout::planRoad(Vec3 from, Vec3 to, const RoadTool& tool
                     if (std::abs(z - ez) > std::abs(x - ex)) dz = sign(ez - z);
                     else dx = sign(ex - x);
                 }
-            } else if (rail) {
+            } else if (rail || tram) {
                 // FUN_100f93d0, as the metro: diagonally while the distances left
                 // are equal, never turning by more than 45 degrees at a node.
                 x += dx * step;
@@ -381,6 +628,7 @@ MetroLayout::Plan MetroLayout::planRoad(Vec3 from, Vec3 to, const RoadTool& tool
         int nx = 0, nz = 0, height = kGround;
         bool merged = false; ///< an existing piece given another connection (flag 2): keeps its height
         bool error = false;  ///< no model for these connections (0x200)
+        bool onRoad = false; ///< rails on a road: at the road's height and slope (FUN_100f5520)
         std::uint32_t replaces = kNone;
     };
     std::vector<Work> list;
@@ -427,7 +675,7 @@ MetroLayout::Plan MetroLayout::planRoad(Vec3 from, Vec3 to, const RoadTool& tool
         return static_cast<int>(std::lround(ground(cx, cz, ww, ll) / kRise)) * kRise;
     };
     const auto isReplaced = [&](const RoadNode* r) { return replaced.contains(r->id); };
-    const auto familyOf = [](int t) { return t == 1 ? 1 : t == 9 || t == 8 ? 9 : 2; };
+    const auto familyOf = [](int t) { return t == 1 ? 1 : t == 9 || t == 8 ? 9 : t >= 10 && t <= 12 ? 10 : 2; };
 
     // The elevated ramp's height (FUN_100f7a70): 0x80 over the ground under the pointer.
     const auto rampHeight = [&](Vec3 p) {
@@ -460,7 +708,8 @@ MetroLayout::Plan MetroLayout::planRoad(Vec3 from, Vec3 to, const RoadTool& tool
             flags = bridge ? 0x4000u : 0x8000u;
             if (s.first || s.last) flags |= (mode < 3 || mode > 5) ? 0x80u : 0x40u; // the ends: slopes 1:2, 1:4 for wide roads
         }
-        if (rail) joins = true; // tracks join what is on any node (FUN_100f4790)
+        if (rail || tram) joins = true; // tracks join what is on any node (FUN_100f4790); rails only merge on their own node, and join their neighbours at the ends (FUN_100f5520)
+        const bool ends = s.first || s.last;
         std::optional<Work> piece;          // local_4c: what goes on the node
         std::uint32_t own = kNone;          // local_40: the node's own piece taken in
         const auto forgetOwn = [&] {
@@ -475,6 +724,7 @@ MetroLayout::Plan MetroLayout::planRoad(Vec3 from, Vec3 to, const RoadTool& tool
             const auto eligible = [&](const RoadNode* r) {
                 if (isReplaced(r) || familyOf(r->type) != familyOf(type)) return false;
                 if (rail) return r->type == 9;
+                if (tram) return r->type >= 10 && r->type <= 12 && (r->flags & 0x4004) != 0x4000 && (r->flags & 0x8004) != 0x8000;
                 if (alley) return r->type == 1;
                 if (r->type <= 1 || r->type >= 8) return false;
                 if (type == 4 && height != kGround && r->height != height) return false;
@@ -483,6 +733,7 @@ MetroLayout::Plan MetroLayout::planRoad(Vec3 from, Vec3 to, const RoadTool& tool
             const auto widen = [&](const RoadNode* r, std::uint32_t rbit) {
                 // The class of a join: the smaller of the two ways (FUN_100f2e60).
                 if (alley || rail) return rbit << (rail ? 24 : 0);
+                if (tram) return type >= 12 && r->type >= 12 ? rbit << 16 : type >= 11 && r->type >= 11 ? rbit << 8 : rbit;
                 if (mode >= 5 && r->type >= 7) return rbit << 24;
                 if (mode >= 4 && r->type >= 6) return rbit << 16;
                 if (mode > 2 && r->type > 4) return rbit << 8;
@@ -524,7 +775,7 @@ MetroLayout::Plan MetroLayout::planRoad(Vec3 from, Vec3 to, const RoadTool& tool
             for (const RoadNode* r : near) {
                 if (!eligible(r)) continue;
                 const auto [rx, rz] = wayNodeOf(*defOf(r->id), r->rotation, r->x, r->z);
-                const int st = alley ? 1 : rail ? 4 : (mode > 2 || r->type > 4) ? 8 : 4;
+                const int st = alley ? 1 : tram ? (type > 10 || r->type > 10 ? 8 : 4) : rail ? 4 : (mode > 2 || r->type > 4) ? 8 : 4;
                 std::uint32_t rbit = 0;
                 if (rx + st == s.x && rz == s.z) rbit = 0x04;
                 else if (rx == s.x + st && rz == s.z) rbit = 0x40;
@@ -532,11 +783,11 @@ MetroLayout::Plan MetroLayout::planRoad(Vec3 from, Vec3 to, const RoadTool& tool
                 else if (rx == s.x && rz == s.z + st) rbit = 0x01;
                 if (rx == s.x && rz == s.z) {
                     // The same node: one piece with both ways.
-                    const bool sameKind = r->type == type || (type < 5 && r->type < 5) || rail;
+                    const bool sameKind = tram ? r->type == type : r->type == type || (type < 5 && r->type < 5) || rail;
                     if (!(height == kGround || r->height == height) || !sameKind || (r->flags & 0xf0)) continue;
                     std::uint32_t rflags = r->flags & ~4u;
                     if (!(rflags & 0xc000)) rflags &= ~0xf0u;
-                    Work m = make(r->type, tool.variation, r->connections | conn, r->connections2, rflags, s.x, s.z, r->height, r->texture);
+                    Work m = make(r->type, tram ? r->variation : tool.variation, r->connections | conn, r->connections2, rflags, s.x, s.z, r->height, r->texture);
                     if (m.error) continue;
                     if (own != kNone) replaced.erase(own);
                     m.merged = true;
@@ -547,9 +798,16 @@ MetroLayout::Plan MetroLayout::planRoad(Vec3 from, Vec3 to, const RoadTool& tool
                     conn = m.conn;
                     continue;
                 }
+                if (rbit && tram) {
+                    // Rails join their neighbours at their ends only, and on a
+                    // slope or a bridge only along it (FUN_100f5520).
+                    const bool alongX = rbit == 0x04 || rbit == 0x40;
+                    const auto across = [&](const RoadNode* w) { return w && (w->flags & 0xc0f0) && ((~w->rotation & 1) != 0) != alongX; };
+                    if (!ends || across(s.road) || across(r)) rbit = 0;
+                }
                 if (rbit) join(r, rbit, true);
             }
-            if (!rail || s.first || s.last)
+            if ((!rail && !tram) || s.first || s.last)
                 for (const RoadNode* r : near) {
                     if (!eligible(r)) continue;
                     const auto [rx, rz] = wayNodeOf(*defOf(r->id), r->rotation, r->x, r->z);
@@ -560,7 +818,26 @@ MetroLayout::Plan MetroLayout::planRoad(Vec3 from, Vec3 to, const RoadTool& tool
                     else if (rx + st == s.x && rz == s.z + st) rbit = 0x02;
                     else if (rx == s.x + st && rz + st == s.z) rbit = 0x20;
                     else if (rx == s.x + st && rz == s.z + st) rbit = 0x80;
-                    else if (!alley && !rail && mode < 3) {
+                    else if (tram && (type == 11 || r->type == 11)) {
+                        // FUN_100f5520: off the middle of a large road, to rails
+                        // on a road whose small way leaves that way.
+                        const RoadNode* under = nullptr;
+                        if (const auto it = roadNodes_.find(nodeKey(rx, rz)); it != roadNodes_.end())
+                            for (const RoadNode& u : it->second)
+                                if (u.type >= 2 && u.type <= 6 && (u.flags & 4)) under = &u;
+                        if (under && (type == 11 || under->type == 5)) {
+                            if (rx + 4 == s.x && rz + 8 == s.z) rbit = 0x08;
+                            if (rx + 4 == s.x && rz == s.z + 8) rbit = 0x02;
+                            if (rx == s.x + 4 && rz + 8 == s.z) rbit = 0x20;
+                            if (rx == s.x + 4 && rz == s.z + 8) rbit = 0x80;
+                            if (rx + 8 == s.x && rz + 4 == s.z) rbit = 0x08;
+                            if (rx == s.x + 8 && rz + 4 == s.z) rbit = 0x20;
+                            if (rx + 8 == s.x && rz == s.z + 4) rbit = 0x02;
+                            if (rx == s.x + 8 && rz == s.z + 4) rbit = 0x80;
+                            if (!(under->connections & rbit)) rbit = 0;
+                            spread = false;
+                        }
+                    } else if (!alley && !rail && !tram && mode < 3) {
                         // A small road ending beside a straight wide road, between
                         // two of its nodes: the junctions off its middle.
                         const std::uint32_t c = conn & 0xFF;
@@ -592,7 +869,7 @@ MetroLayout::Plan MetroLayout::planRoad(Vec3 from, Vec3 to, const RoadTool& tool
                 }
         }
         // Level crossings: a straight small road over a straight railway, or the other way round.
-        if (!(flags & 0xc000) && !alley) {
+        if (!(flags & 0xc000) && !alley && !tram) {
             const auto here = roadNodes_.find(nodeKey(s.x, s.z));
             if (here != roadNodes_.end())
                 for (const RoadNode& r : here->second) {
@@ -635,10 +912,35 @@ MetroLayout::Plan MetroLayout::planRoad(Vec3 from, Vec3 to, const RoadTool& tool
 
     for (std::size_t i = 0; i < steps.size(); ++i) {
         const Step& s = steps[i];
+        if (tram) {
+            // FUN_100f5520: the road under the node (local_3c, local_34); the
+            // walk gives the connections in that road's bytes already.
+            type = s.road && s.road->type == 5 ? 11 : s.road && s.road->type == 6 ? 12 : 10;
+            shift = 0;
+        }
         const std::uint32_t endFlags = (bridge || tunnel) ? 0xFFFFFFFFu : s.first ? startSide : s.last ? endSide : 0;
         int height = kGround;
         if (tool.road == Road::ElevatedRamp) height = s.first ? startHeight : (startHeight < endHeight && !s.last ? startHeight : endHeight);
+        if (tram && s.road) height = s.road->height;
         place(s, endFlags, height);
+        if (tram && s.road)
+            for (Work& w : list) {
+                if (w.nx != s.x || w.nz != s.z || w.merged || w.type != type || w.onRoad) continue;
+                // On the road: its height, and on a slope (not a bridge's or
+                // tunnel's) the rails' slope of that road's, turned as the road.
+                w.onRoad = true;
+                w.height = s.road->height;
+                const std::uint32_t slope = s.road->flags & 0xf0;
+                if (slope && !(s.road->flags & 0xc000)) {
+                    if (const auto m = roadModel(w.type, w.variation, w.conn, w.conn2, (w.flags & ~0xc0000u) | slope)) {
+                        w.def = m->def;
+                        w.rotation = s.road->rotation;
+                        w.flags |= slope;
+                    } else {
+                        w.error = true;
+                    }
+                }
+            }
     }
     for (Work& w : list)
         if (w.height == kGround) w.height = groundOf(w);
@@ -699,13 +1001,13 @@ MetroLayout::Plan MetroLayout::planRoad(Vec3 from, Vec3 to, const RoadTool& tool
         }
 
         // FUN_100f2550: slopes, 0x100 a piece for roads, 0x80 for alleys and tracks.
-        const int rise = alley || rail ? 0x80 : 0x100;
-        const auto capable = [&](const Work& w) { return !w.merged && w.def && roadModel(w.type, w.variation, w.conn, w.conn2, w.flags | 0x20).has_value(); };
+        const int rise = alley || rail ? 0x80 : 0x100; // the rails tool passes 0x100, as the roads
+        const auto capable = [&](const Work& w) { return !w.merged && !w.onRoad && w.def && roadModel(w.type, w.variation, w.conn, w.conn2, w.flags | 0x20).has_value(); };
         if (!list.empty()) {
             int run = list.front().height;
             for (std::size_t i = 0; i < list.size(); ++i) {
                 Work& w = list[i];
-                if (w.merged) {
+                if (w.merged || w.onRoad) {
                     run = w.height;
                     continue;
                 }
@@ -726,6 +1028,10 @@ MetroLayout::Plan MetroLayout::planRoad(Vec3 from, Vec3 to, const RoadTool& tool
             run = list.back().height;
             for (std::size_t i = list.size(); i-- > 0;) {
                 Work& w = list[i];
+                if (w.onRoad) {
+                    run = w.height;
+                    continue;
+                }
                 if (w.merged) {
                     if (run != w.height) w.error = true;
                     w.height = run;
@@ -768,15 +1074,34 @@ MetroLayout::Plan MetroLayout::planRoad(Vec3 from, Vec3 to, const RoadTool& tool
         }
     }
 
+    // A piece that would replace one just like it changes nothing: neither goes
+    // in the plan, so the tools drawn again over what is there lay nothing.
+    const auto unchanged = [&](const Work& w) {
+        if (w.replaces == kNone || !w.def || w.error) return false;
+        const auto k = roadNodeOfId_.find(w.replaces);
+        if (k == roadNodeOfId_.end()) return false;
+        for (const RoadNode& r : roadNodes_.at(k->second))
+            if (r.id == w.replaces) {
+                const auto [cx, cz] = wayCornerOf(*w.def, w.rotation, w.nx, w.nz);
+                return defOf(r.id) == w.def && r.x == cx && r.z == cz && r.rotation == (w.rotation & 3) && r.height == w.height && r.texture == w.texture;
+            }
+        return false;
+    };
+    std::erase_if(list, [&](const Work& w) {
+        if (!unchanged(w)) return false;
+        replaced.erase(w.replaces);
+        return true;
+    });
     // The plan: what is replaced goes, then the pieces with their parts (onPlace).
     for (const Work& w : list) {
         result.way.push_back({(static_cast<float>(w.nx) + step / 2.0f) * cs, static_cast<float>(w.height) * GridMap::kHeightUnit, (static_cast<float>(w.nz) + step / 2.0f) * cs});
         if (w.replaces != kNone) removed.push_back(w.replaces);
+        const char* const noPiece = tram ? "No rails piece fits there." : "No road piece fits there.";
         if (!w.def) {
-            result.refusal = "No road piece fits there.";
+            result.refusal = noPiece;
             continue;
         }
-        if (w.error && result.refusal.empty()) result.refusal = "No road piece fits there.";
+        if (w.error && result.refusal.empty()) result.refusal = noPiece;
         const auto [cx, cz] = wayCornerOf(*w.def, w.rotation, w.nx, w.nz);
         Piece p{w.def, cx, cz, w.height, w.rotation, kNone};
         p.texture = w.texture;
@@ -788,6 +1113,7 @@ MetroLayout::Plan MetroLayout::planRoad(Vec3 from, Vec3 to, const RoadTool& tool
             for (const std::uint32_t child : c->second)
                 if (part(child)) result.removed.push_back(child), replaced.insert(child);
     }
+    if (tramRefused) result.refusal = "Trams cannot go there.";
     const std::string refusal = result.refusal;
     finish(result, replaced);
     if (!refusal.empty()) result.refusal = refusal;

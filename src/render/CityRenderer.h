@@ -80,6 +80,7 @@ public:
     struct AgentKind {
         const ObjectDef* def = nullptr;
         const WalkCycle* walk = nullptr;
+        bool fixed = false; ///< stands still like the map's objects (rails, tracks, stops): culled as they are
     };
     /// Call after setCity(). What the kinds point to is only read here.
     void setAgentKinds(const std::vector<AgentKind>& kinds);
@@ -152,6 +153,9 @@ private:
         GLuint normal = 0, specular = 0, illumination = 0; ///< 0: none
         std::string windowSpecular; ///< source for Remastered window masks
         GLuint windows = 0;
+        GLuint signMask = 0;
+        int signStyle = 0; // 1 authored sign, 2 chasing marquee, 3 restaurant
+        float signFrameRate = 0; ///< Tokyo's four-row animated advertisement atlas
         int windowThreshold = 155;
         enum class Pass { Opaque, Decal, Blend, Additive } pass = Pass::Opaque;
         bool alphaTest = false, tinted = false, swapUv = false;
@@ -196,6 +200,7 @@ private:
         bool cathedral = false;
         bool notreDame = false;
         bool monument = false;
+        LouvreModel louvre = LouvreModel::None;
         LandmarkModel landmark = LandmarkModel::None;
         std::size_t projectorRig = 0; // 1-based index, shared with the detailed mesh at distance
         std::vector<Vec3> lampAnchors; ///< separate bulbs on double-arm streetlights
@@ -205,6 +210,7 @@ private:
         bool light = false;          ///< lighter version: its instances are chosen by cull() each time
         std::size_t lightBatch = 0;  ///< where the lighter version is, 0: none (always after its model)
         bool tunnel = false;         ///< GRID_ITEM_TUNNEL: what the underground view shows
+        bool fixed = false;          ///< of the agents: a piece that stands, culled as the map's objects
         float reach = 0;             ///< half the footprint's diagonal, in metres
         enum class Kind : std::uint8_t { Other, Building, Tree, Way, Vehicle, Person } kind = Kind::Other;
     };
@@ -256,6 +262,9 @@ private:
     void drawLampHalos(const Camera& camera, const Mat4& viewProjection, const RenderOptions& options, RenderStats& stats);
     void drawPrecipitation(const Camera& camera, const Mat4& viewProjection, float seconds, const RenderOptions& options, RenderStats& stats);
     static Batch::Kind kindOf(const ObjectDef* def);
+    /// The kind a batch is culled as: kindOf, with tram rails and metro tracks
+    /// kept as far as the roads they lie on or beside.
+    static Batch::Kind cullKind(const ObjectDef* def);
 
     const Vfs& vfs_;
     TextureCache& textures_;

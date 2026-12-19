@@ -95,6 +95,7 @@ public:
     std::shared_ptr<GridCitizen> citizen(std::uint32_t id);
     /// A citizen's car on the road, by its id in Traffic; null when gone.
     std::shared_ptr<GridCar> car(std::uint32_t id);
+    std::shared_ptr<GridWorldVehicle> worldVehicle(std::uint32_t id);
     /// Someone walking, by Pedestrians::Person::serial; null when gone.
     std::shared_ptr<GridCharacter> character(std::uint32_t serial);
     /// The car a citizen drives, or the walk under way, if any.
@@ -187,6 +188,7 @@ private:
     std::unordered_map<std::uint32_t, std::shared_ptr<GridPlace>> places_;
     std::unordered_map<std::uint32_t, std::weak_ptr<GridCitizen>> people_;
     std::unordered_map<std::uint32_t, std::weak_ptr<GridCar>> cars_;             ///< by Traffic id
+    std::unordered_map<std::uint32_t, std::weak_ptr<GridWorldVehicle>> worldVehicles_; ///< by WorldVehicles id
     std::unordered_map<std::uint32_t, std::weak_ptr<GridCharacter>> characters_; ///< by serial
     std::unordered_map<std::uint32_t, int> moods_; ///< citizens with a mood, as last told (onCitizenMood)
     std::unordered_map<std::uint32_t, std::shared_ptr<GridPiece>> pieces_; ///< by Simulation::Thing
@@ -362,7 +364,6 @@ private:
     /// What a tool would do where the pointer is, and what it shows.
     struct Project {
         std::uint32_t site = Transit::kNone;     ///< create stop
-        RailLayout::Plan rails;                  ///< tram rails
         MetroLayout::Plan metro;                 ///< tracks and stations
         Simulation::Thing thing = Simulation::kNothing; ///< bulldozer
         std::vector<std::shared_ptr<GridThing>> added, replaced;

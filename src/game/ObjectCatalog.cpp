@@ -193,6 +193,8 @@ void readMetadata(const Vfs& vfs, const std::string& scriptPath, ObjectDef& def)
         if (flags.find(name) != std::string::npos) def.keyFlags |= bit;
     def.hiddenFar = flags.find("GRID_ITEM_HIDE_LOD") != std::string::npos;
     def.optional = flags.find("GRID_ITEM_OPTIONAL") != std::string::npos;
+    def.disableTram = flags.find("GRID_ITEM_DISABLE_TRAM") != std::string::npos;
+    def.align4 = flags.find("GRID_ITEM_ALIGN_4") != std::string::npos;
     def.height = number("this.height", 0);
     def.negHeight = number("this.negHeight", 0);
     def.children = parseChildren(src);

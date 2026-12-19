@@ -35,6 +35,7 @@ endif()
 # Everything that does not draw: usable from tools, tests and a future server.
 add_library(opencim_engine STATIC
   src/core/Log.cpp
+  src/core/Parallel.cpp
   src/core/Paths.cpp
   src/steam/SteamLocator.cpp
   src/steam/Vdf.cpp

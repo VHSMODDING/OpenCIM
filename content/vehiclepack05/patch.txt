@@ -1,0 +1,7 @@
+OpenCiM changes to vehicle pack 05, mounted only when the pack is installed.
+
+- scripts/environment.script: the vehicles come on sale in their own era
+  instead of 1920. The original gives no real date; each year is taken from
+  the vehicle's description in the game or from the real model it follows
+  (an OpenCiM choice, to change here). Games already saved keep the dates
+  they were saved with.

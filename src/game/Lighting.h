@@ -3,6 +3,8 @@
 #include "core/Math.h"
 #include "game/Location.h"
 
+#include <string_view>
+
 namespace ocim {
 
 struct ObjectDef;
@@ -12,6 +14,15 @@ bool stationModel(const ObjectDef& def);
 /// Architectural lighting profiles; values are shared with the object shader.
 enum class LandmarkModel { None, Eiffel, Westminster, Buckingham, TowerBridge };
 LandmarkModel landmarkModel(const ObjectDef& def);
+
+/// Louvre glazing is lit separately from generic monument floodlighting.
+enum class LouvreModel { None, Palace, Pyramid };
+LouvreModel louvreModel(const ObjectDef& def);
+
+/// Per-material sign masks, separate from ordinary window illumination.
+enum class SignProfile { None, Billboard, AuthoredShop, Theatre, Restaurant, ParisRestaurant };
+SignProfile signProfile(std::string_view meshPath, bool authoredEmission);
+float signMask(SignProfile profile, Vec2 uv, Vec3 diffuse, Vec3 emission);
 
 /// Light of a scene, ready for the renderer.
 struct Lighting {

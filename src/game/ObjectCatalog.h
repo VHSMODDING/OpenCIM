@@ -76,6 +76,8 @@ struct ObjectDef {
     std::uint32_t slope = 0;
     bool tunnel = false, bridge = false; ///< GRID_ITEM_TUNNEL, GRID_ITEM_BRIDGE
     bool optional = false;               ///< GRID_ITEM_OPTIONAL: left out where something is in the way
+    bool align4 = false;                 ///< GRID_ITEM_ALIGN_4: placed on the grid of 4 cells (docks)
+    bool disableTram = false;            ///< GRID_ITEM_DISABLE_TRAM: the rails tool cannot go there (ramps, a level crossing)
     bool hiddenFar = false;              ///< GRID_ITEM_HIDE_LOD: not drawn where the lighter meshes are
     int height = 0, negHeight = 0;       ///< cells above and below the item's height; 0 when the script says nothing, as in the engine
     /// What the script's onPlace adds with the item, in its own cells: a named

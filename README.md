@@ -7,15 +7,14 @@ An open-source engine for *Cities in Motion* (2011).
 OpenCiM reimplements the game engine and loads the cities, vehicles, textures and music from your own copy of the game. Play in the game's own interface, explore the original cities in 3D, watch their traffic, build a public transport network and make maps with the game's editor on current systems. No original game files are included, downloaded or modified.
 
 <p align="center">
-  <img src="https://img.shields.io/badge/platform-macOS_Apple_Silicon-black?style=plastic&amp;logo=apple&amp;logoColor=white" alt="Platform: macOS Apple Silicon">
-  <img src="https://img.shields.io/badge/platform-Windows_10%2F11-blue?style=plastic" alt="Platform: Windows 10/11">
-  <img src="https://img.shields.io/badge/architecture-arm64_%2F_x64-blue?style=plastic" alt="Architectures: arm64 and x64">
+  <img src="https://img.shields.io/badge/macOS-Apple_Silicon-black?style=plastic&amp;logo=apple&amp;logoColor=white" alt="macOS Apple Silicon">
+  <img src="https://img.shields.io/badge/Windows-10_%7C_11-0078D6?style=plastic&amp;logo=windows&amp;logoColor=white" alt="Windows 10 and 11">
   <img src="https://img.shields.io/badge/status-in_development-orange?style=plastic" alt="Status: in development">
 </p>
 
 <p align="center">
-  <strong>OpenCiM 0.8.0 for macOS Apple Silicon and Windows x64</strong><br>
-  <a href="https://github.com/VHSMODDING/OpenCIM/releases"><strong>Downloads</strong></a> · <a href="#building-from-source">Build and launch</a> · <a href="COMPATIBILITY.md">Compatibility notes</a>
+  <strong>OpenCiM 0.8.0 for macOS and Windows</strong><br>
+  <a href="https://github.com/VHSMODDING/OpenCIM/releases/latest"><strong>Download</strong></a> · <a href="#download-and-install">Install</a> · <a href="COMPATIBILITY.md">Compatibility notes</a>
 </p>
 
 > **Status: work in progress (0.8.0).** The game runs in its own interface, driven by its scripts: menus, sandbox games, every kind of line (bus, tram, metro, boat, helicopter), the building tools, saving, scenarios and the campaign, and the map editor. Objectives reached by playing and the original saved games are still to come. This is not a complete replacement for the original game yet. See [What works](#what-works) for the current limits.
@@ -32,12 +31,12 @@ The [development journal](port-project.md) records the work as it progresses.
 
 - [Status](#status)
 - [Requirements](#requirements)
-- [Quick start](#quick-start)
+- [Download and install](#download-and-install)
 - [Game files](#game-files)
+- [Updates](#updates)
 - [Controls](#controls)
 - [Building a transport network](#building-a-transport-network)
 - [What works](#what-works)
-- [Building from source](#building-from-source)
 - [Tools and options](#tools-and-options)
 - [Project layout](#project-layout)
 - [Roadmap](#roadmap)
@@ -48,12 +47,11 @@ The [development journal](port-project.md) records the work as it progresses.
 
 ## Status
 
-| Platform | Architecture | Status |
+| Platform | Download | Status |
 |---|---|---|
-| macOS | Apple Silicon | Tested on an M1 Pro; playable transport prototype, with compatibility gaps |
-| macOS | Intel | Targeted, not tested |
-| Windows 10/11 | x64 | Automated build and ZIP packaging configured; not yet tested on a Windows computer |
-| Linux / SteamOS / Steam Deck | Not tested | Targeted, not tested |
+| macOS 12 or later, Apple Silicon (M1 and later) | `OpenCiM-0.8.0-macOS-AppleSilicon.zip` | Tested on an M1 Pro, with compatibility gaps |
+| Windows 10 and 11, 64-bit | `OpenCiM-0.8.0-Windows-x64.zip` | Built automatically, not yet tested on a Windows computer |
+| macOS Intel, Linux, SteamOS, Steam Deck | None yet | Not tested |
 
 Version **0.8.0** is under active development. See [COMPATIBILITY.md](COMPATIBILITY.md) for tested features and known differences from the original.
 
@@ -62,27 +60,39 @@ Version **0.8.0** is under active development. See [COMPATIBILITY.md](COMPATIBIL
 | Requirement | Details |
 |---|---|
 | Game data | A legitimate installation of Cities in Motion (2011); installed add-ons are optional |
+| System | macOS 12 or later on Apple Silicon, or Windows 10 or 11 (64-bit) |
 | Graphics | OpenGL 4.1 support |
-| Build tools | CMake 3.24+, a C++20 compiler and Git |
-| First build | Internet access to download dependencies |
 
-## Quick start
+## Download and install
 
-1. Have a legitimate copy of **Cities in Motion (2011)** installed, including any add-ons you want to use.
-2. Use a package from [Releases](https://github.com/VHSMODDING/OpenCIM/releases) or [build OpenCiM](#building-from-source), then launch `opencim --original-ui` to start in the game's own main menu.
-3. On first launch, confirm the game folder. OpenCiM looks for a Steam installation automatically and asks for the folder when needed.
-4. Start a sandbox game, a scenario or the campaign, or open the map editor, from the game's menus.
+Download the file for your system from the [latest release](https://github.com/VHSMODDING/OpenCIM/releases/latest). Nothing else is needed but your own copy of **Cities in Motion (2011)**, with any add-ons you want to use.
 
-**Windows 10/11 (64-bit):** choose the `OpenCiM-<version>-Windows-x64.zip` package, extract the whole folder and keep `content` beside `opencim.exe`. Run `opencim.exe` and choose *City > Original interface*, or open PowerShell in the extracted folder and run `./opencim.exe --original-ui`.
+### macOS
 
-Without `--original-ui`, OpenCiM opens its own viewer: choose a city from the *City* menu to explore it, or open the *Lines* window to create a bus line; *City > Original interface* switches to the game's interface. The *View* window provides pause, simulation speed, sound volume and the number of drivers. In the original interface, *Settings > General* offers, in three sections, the language and the optional free camera (Interface), day and night cycle, seasons and weather (World), and realistic capacities, boarding by every door, services traffic, the realistic city and realistic time, where a sandbox day follows hours, weekdays and holidays (Simulation). These additions are disabled by default and work with the installed Collection cities and vehicle packs.
+1. Unzip the download and move `OpenCiM.app` to the *Applications* folder.
+2. The application is not notarised by Apple, so macOS refuses to open it the first time. Open *System Settings > Privacy & Security* and click *Open Anyway*, or run once in the Terminal:
+   ```sh
+   xattr -dr com.apple.quarantine /Applications/OpenCiM.app
+   ```
+3. Open OpenCiM.
+
+### Windows
+
+1. Extract the whole folder wherever you like. Keep the `content` folder beside `opencim.exe`.
+2. Run `opencim.exe`. If SmartScreen warns about an unknown publisher, choose *More info > Run anyway*.
+
+### First launch
+
+OpenCiM looks for the Steam installation of the game and asks for its folder when it cannot find it. Choose *City > Original interface* to play in the game's own interface: start a sandbox game, a scenario or the campaign, or open the map editor from its menus. OpenCiM's own viewer lets you explore any city directly from its *City* menu.
+
+In the original interface, *Settings > General* offers, in three sections, the language and the optional free camera (Interface), day and night cycle, seasons and weather (World), and realistic capacities, boarding by every door, services traffic, the realistic city and realistic time, where a sandbox day follows hours, weekdays and holidays (Simulation). These additions are disabled by default and work with the installed Collection cities and vehicle packs.
 
 ## Game files
 
 OpenCiM needs the original game's data. If automatic detection does not find your installation, select the folder containing `metro.gs`. You can change it later with *City > Change game folder...*, or supply it when launching:
 
 ```sh
-./build/opencim --game "/path/to/Cities in Motion"
+opencim --game "/path/to/Cities in Motion"
 ```
 
 Installed add-on archives are read along with the base game. The original installation is kept read-only; no game data is distributed in this repository.
@@ -149,59 +159,9 @@ OpenCiM's own saves keep the lines and the company, but not the traffic and the 
 
 See [COMPATIBILITY.md](COMPATIBILITY.md) for detailed feature and platform status, known differences and tested add-ons, and [ROADMAP.md](ROADMAP.md) for the plan.
 
-## Building from source
-
-The build downloads SDL3, Dear ImGui, miniaudio and doctest. Run the commands below from the repository root.
-
-### macOS
-
-Install Apple's Command Line Tools and CMake if needed, then run from the repository root:
-
-```sh
-xcode-select --install
-./scripts/build.sh
-./build/opencim
-```
-
-### Linux
-
-On Debian or Ubuntu, install the development packages first:
-
-```sh
-sudo apt install build-essential cmake git zlib1g-dev libgl1-mesa-dev libx11-dev libxext-dev \
-  libxrandr-dev libxcursor-dev libxfixes-dev libxi-dev libxss-dev libxtst-dev libxkbcommon-dev libwayland-dev \
-  wayland-protocols libegl1-mesa-dev libdbus-1-dev libudev-dev
-```
-
-Then build and launch:
-
-```sh
-./scripts/build.sh
-./build/opencim
-```
-
-### Windows
-
-Install Git, CMake 3.24+ and Visual Studio 2022 (or its Build Tools) with the **Desktop development with C++** workload, including MSVC and the Windows SDK. Open **Developer PowerShell for VS 2022** in the repository root, then build for x64 and launch:
-
-```powershell
-.\scripts\build.ps1 -A x64 -DOPENCIM_BUNDLED_ZLIB=ON
-.\build\Release\opencim.exe --original-ui
-```
-
-The script downloads the dependencies, including zlib, and runs the tests. A graphics driver with OpenGL 4.1 support is required. The Windows release workflow packages the executables and `content` together; gameplay has not yet been tested on a Windows computer.
-
-The build scripts also run the test suite. To configure and build manually:
-
-```sh
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
-cmake --build build --config Release --parallel
-ctest --test-dir build -C Release --output-on-failure
-```
-
 ## Tools and options
 
-The graphical application accepts `--game DIR`, `--map FILE` and `--screenshot FILE.bmp`. Run `opencim --help` for all options.
+The graphical application accepts `--game DIR`, `--map FILE` and `--screenshot FILE.bmp`. Run `opencim --help` for all options; `--original-ui` starts directly in the game's interface.
 
 `opencim-cli` inspects game data from the terminal, with commands including `detect`, `maps`, `list`, `info` and `check`.
 
@@ -242,11 +202,11 @@ See [ROADMAP.md](ROADMAP.md) for completed milestones and the detailed plan.
 Contributions and comparisons with the original game are welcome:
 
 - **Gameplay and rendering comparisons:** report differences in traffic, transport, lighting or materials, with screenshots and the map name when possible.
-- **Platform testing:** try Intel Macs, Windows, Linux or Steam Deck and report the build and runtime results.
+- **Platform testing:** try the Windows download, or build OpenCiM for Intel Macs, Linux or Steam Deck, and report the results.
 - **Engine work:** help with the missing systems and known gaps listed in [COMPATIBILITY.md](COMPATIBILITY.md).
 - **Documentation:** improve setup instructions and document the game formats.
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) before opening a pull request. Do not commit original game files or decompiled code.
+See [CONTRIBUTING.md](CONTRIBUTING.md), which also explains how to build OpenCiM from source, before opening a pull request. Do not commit original game files or decompiled code.
 
 ## Licence and credits
 

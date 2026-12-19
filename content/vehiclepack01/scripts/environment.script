@@ -1,0 +1,18 @@
+// OpenCiM: the add-on's own script with release dates. The original
+// sells these vehicles from 1920 (helicopters from 1957), whatever
+// their era; each now comes on sale in the year its description or
+// its real model gives (see patch.txt).
+$grid = MAIN.$grid;
+$level = MAIN.$level;
+
+$level.loadPlayerVehicle("x01-bus01", "/addons/vehiclepack01/bus01/bus15", mkdate(1,1,1961), mkdate(31,12,9999));
+
+$level.loadPlayerVehicle("x01-tram01", "/addons/vehiclepack01/tram01/tram_dlc01", mkdate(1,1,1936), mkdate(31,12,9999));
+
+$level.loadPlayerVehicle("x01-metro01", "/addons/vehiclepack01/metro01/metro_dlc", mkdate(1,1,1920), mkdate(31,12,9999));
+$grid.loadGridObject("x01-metro01b", "addons/vehiclepack01/metro01/metro_dlc_b.object");
+
+$level.loadPlayerVehicle("x01-waterbus01", "/addons/vehiclepack01/waterbus01/waterbus04", mkdate(1,1,1920), mkdate(31,12,9999));
+
+$level.loadPlayerVehicle("x01-heli01", "/addons/vehiclepack01/helicopter01/helicopter04", mkdate(1,1,1960), mkdate(31,12,9999));
+

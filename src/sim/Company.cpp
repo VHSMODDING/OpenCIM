@@ -400,6 +400,7 @@ std::optional<SavedAccounts> SavedAccounts::compare(const Vfs& vfs, const City& 
     out.game.vehicleUpkeep = recorded("$vMaintenanceExpenses");
     out.game.stopUpkeep = recorded("$sMaintenanceExpenses");
     out.game.energy = recorded("$energyExpenses");
+    out.changedSince = recorded("$currentPurchases") != 0 || recorded("$currentSales") != 0;
 
     // The vehicles the company owns, by name, as gamedata.script lists them.
     // Those bought since the accounts were closed are not in them.

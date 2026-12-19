@@ -142,6 +142,22 @@ public:
     std::uint32_t id, driver;
 };
 
+/// A train, plane or ship of the city's own (WorldVehicles), by its number.
+/// The query tool picks it as the original's does: a vehicle without
+/// passengers, whose secondary view gives its model's name and info text
+/// (secondaryview.script, updateInfoItems). Gone when it leaves the map.
+class GridWorldVehicle : public GridThing {
+public:
+    GridWorldVehicle(UiEngine& engine, std::shared_ptr<GridLink> link, std::uint32_t id)
+        : GridThing(engine, "vehicle", std::move(link)), id(id) { visible = true; }
+    Value get(script::Interpreter& in, const std::string& name) override;
+    bool call(script::Interpreter& in, const std::string& name, const std::vector<Value>& args, Value& result) override;
+    std::optional<Vec3> place() const override;
+    std::string model() const override;
+    bool has(const std::string& member) const override { return member == "isVehicle" || GridThing::has(member); }
+    std::uint32_t id;
+};
+
 /// Someone on foot, by the number of the walk (Pedestrians::Person::serial).
 /// A passer-by has no citizen. Gone when the walk ends. With kWaiting and the
 /// citizen as its number, someone standing in the queue of a stop, gone when

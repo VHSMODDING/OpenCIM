@@ -140,6 +140,10 @@ public:
     /// is the number of standing cars per lane, to be avoided.
     std::vector<std::uint32_t> route(std::uint32_t from, std::uint32_t to, std::uint32_t variety = 0, const std::vector<std::uint16_t>* queues = nullptr, bool allowStationTurns = true, bool allowBufferTurns = true) const;
 
+    /// Gets what route() keeps between calls ready, so that route() may then
+    /// be called from several threads at once while the network is unchanged.
+    void prepareRoutes() const { prepareLandmarks(); }
+
     /// A station reversal changes cab on the same track. Opposite segments
     /// are geometrically coincident and point in the other direction.
     bool stationTurn(std::uint32_t from, std::uint32_t to) const;
@@ -166,7 +170,6 @@ private:
         std::vector<Open> open;
         std::uint32_t round = 0;
     };
-    mutable Search search_;
     struct Landmark {
         std::vector<float> from, to;
     };

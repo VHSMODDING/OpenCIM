@@ -1298,3 +1298,96 @@ The README still described version 0.3.0 and OpenCiM's own viewer. Brought up to
 - **COMPATIBILITY**: the city's trains, planes and boats (were "not implemented"), the window and full screen, the update check, and the right click in the secondary view.
 - **ROADMAP**: the right click under 0.9.
 - **ARCHITECTURE**: the interpreter and the game's interface (`src/script`, `src/ui`, `UiRenderer`), which it said did not exist yet, and the map editor taken out of "planned".
+
+### 2026-12-19 - Tram rails and tracks shown under the pointer, and kept in the distance
+
+The tram rails tool and the metro tracks tool showed nothing until the button went down: only the road tools showed the piece under the pointer. Rails laid by the player also vanished when the camera went back, well before the road they lie on.
+
+- **Piece under the pointer** (`src/ui/GridPlayer.cpp`): before the button goes down, the rails tool shows the rail piece straight across the road tile under the pointer (`RailLayout::planAt`, nothing where the tile already has rails, a refusal off the roads), and the tracks tool one length of track (4 cells) from the pointer, red where it cannot be laid. After a track is laid the piece under the pointer comes back. A click alone still lays nothing: the plan from a tile to itself is refused as before.
+- **In the distance** (`src/render/CityRenderer.cpp`): what the player builds (rails, tracks, stations, stops) is drawn with the moving vehicles, and was culled and shaded as a vehicle: in the overview it went at the vehicles' size limit. These pieces are now marked as standing (`Simulation::Kind::fixed`) and culled like the map's own objects. Tram rails and metro tracks, of the map or laid, are culled like the roads (`cullKind`), so they stay as long as the road under them. Laid pieces also lose the vehicles' glossy paint, and laid buildings get their lit windows.
+
+### 2026-12-19 - Vehicle shop: pictures inside their boxes, add-on vehicles in their own era
+
+- **Pictures** (`src/ui/Grid.cpp`): the shop's camera (`objectlist/renderer.script`) stands back by width + length + height of the vehicle. Vehicles never set width and height, and OpenCiM gave 0 where the engine's constructor (FUN_100f04e0) gives 1 (width, height, length), 1.5 (front and rear offsets) and 2 (anchors): the vehicles filled their 128 pixel picture and spilled over the next boxes. The defaults are now the engine's.
+- **Dates** (`content/vehiclepack01`, `02`, `03`, `05`): the original's packs sell their vehicles from 1920 (helicopters from 1957), so a 1995 bus or a driverless metro was on sale in 1920. Each now comes on sale in the year its description or its real model gives. These years are an OpenCiM choice, written in each pack's `scripts/environment.script`. Pack 04 already had dates. Games already saved keep the dates they were saved with.
+
+### 2026-12-19 - Tram stops picked by their model, and tram rails laid off the roads as in the original
+
+**Stops** (`src/ui/Grid.cpp`): with *Add stop* on, only the small marker of a stop could be clicked. A click on the shelter beside the rails picked nothing, so tram stops seemed never to join the line. The pointer on the stop model's footprint (its width and length in cells, plus 1 m, turned with the stop) now picks the stop, at ground level and at shelter height. Test: two new tram stops are both added to a new tram line, one clicked on its marker and one on its shelter.
+
+**Tram rails off the roads**: OpenCiM laid rails only on road tiles. The original's rails tool (FUN_100f83e0, tool mode 17) walks the same 4-cell nodes as the road tools: it follows large roads and avenues where there are some and otherwise goes over open ground, as the manual says (pedestrian zones, planted medians, parks). FUN_100f5520 picks the piece from the road under each node: small tram rails (type 10) on open ground or a small road, large-road rails (type 11, connections shifted by 8 bits) and avenue rails (type 12, shifted by 16 bits), joined to the rails around.
+
+- `MetroLayout::planRoad` gets a tram tool (`Road::Tram`): the rail walk with diagonals, turns, junctions and slopes of the `tram_small_*` pieces, joined to existing tram rails, taking the large-road and avenue families over those roads.
+- Collisions (`MetroLayout::blocked`, after FUN_100ba2e0 and FUN_100ea530): a tram piece may share a node with a car road at the same height; a piece flagged `GRID_ITEM_DISABLE_TRAM` (ramps, the small double crossing) refuses it ("Trams cannot go there."); as for the ground metro, at least half the cells must be dry and the ground must not differ by more than 5 steps.
+- The rails tool (`src/ui/GridPlayer.cpp`) keeps the old road-tile rails where they fit and otherwise lays the original's pieces, which carry lanes and take tram stops like any other track.
+- The rails tool (`src/ui/GridPlayer.cpp`) lays the original's pieces everywhere (see the next entry).
+- Tests: on Berlin, a 48-cell stretch off the roads is laid in small tram pieces (diagonal pieces on a diagonal), gives tram lanes and a stop site. The 23 rails, tram, metro, road and editor tests pass.
+
+### 2026-12-19 - One rails tool, the original's, and stops and stations placed as in the original
+
+**Rails** (`src/sim/Roads.cpp`, `MetroLayout::planRoad` with `Road::Tram`): OpenCiM had two rails tools, its own on the roads (`RailLayout`) and the original's off them, whose pieces did not know each other. The original has one (FUN_100f83e0), and the 261 rails pieces of the saved games (Berlin scenario 12, Munich 3) are all the pieces it gives for their connections, on its 4-cell nodes, the large-road and avenue rails all on the node of their road. The tool now does what it does, on the roads and off them:
+- Its own walk: nodes 4 cells apart; on a large road or an avenue, from one of its nodes to the next (8 cells along an axis), the start and end moved onto the road's node, and the end reached within 4 cells; on a road slope or a bridge it follows the road's connections (pass 0 from the far side at the start, pass 1 on the way). The connections of each node are in the byte of the road under it (back from the road before, forward from this one).
+- A node on a road that is not on that road's node, or on a road flagged `GRID_ITEM_DISABLE_TRAM`, refuses the whole drag ("Trams cannot go there."). Where a 45 degree turn (8 by 8 cells) overlaps the road of the node, the road of the node is taken.
+- FUN_100f5520 for each node: small rails on the ground and on small roads, large-road and avenue rails over those roads, at the road's height, and on a road slope the rails' slope of that road, turned as the road. Rails join their neighbours only at the ends of the drag (4 cells away, 8 when either is on a wide road; on a slope or bridge only along it; off the middle of a large road, the special junctions of `0x40000` and `0x80000`); on their own node they merge with rails already there. Slopes over open ground climb 0x100 a piece, as FUN_100f83e0 passes to FUN_100f2550.
+- Drawing again over rails already laid lays nothing (a piece just like the one it would replace is left out of the plan).
+- The node under the pointer is the plain 4-cell node: the rails tool works out the wide roads' checkerboard move too but keeps the plain node.
+- `RailLayout`'s laying, its pieces (`kRailThing`) and its price are gone; the map's rails are taken away by the bulldozer as the other ways (FUN_100fa330). Rails laid are saved with the road under them as parent, as before.
+- Stops on rails or roads that are replaced move onto the new piece; one of a line is not taken away with its rails ("A line stops there.").
+
+**Stops** (`Simulation::stopSiteAt`, after FUN_100f7520, GRIDMODE_CREATE_STOP): the stop tool took the nearest place within 15 m (an assumption). The original takes the way piece on the cell under the pointer: a road (types 2 to 6) for buses, rails (10 to 12) for trams, straight only (one byte of connections 0x44, 0x11, 0x22 or 0x88: no junction, no turn), not a stop, bridge or tunnel; the stop goes on the half of the piece under the pointer.
+
+**Stations** (`MetroLayout::stationCorner`, after FUN_100f7030, GRIDMODE_PLACE): the corner is the cell under the pointer less half the extent; a metro station (item type 0x10) or an item flagged `GRID_ITEM_ALIGN_4` goes on the 4-cell grid shifted by its offsets, turned with it (x offset mirrored for turns 1 and 2, z for 2 and 3, swapped on odd turns). OpenCiM rounded to the nearest cell and could put a station 4 cells from where the original does.
+
+Tests: the saved games' rails are the tool's pieces (261 of 261); the 15 metro stations of two saved games are put back by the place tool; the stop tool gives one place per side of straight small roads and none on junctions or away from roads; rails round a block carry a tram line and are saved and loaded again; rails off the roads, tram stops clicked onto a line.
+
+### 2026-12-19 - Tests fixed, boats that queue and turn at docks, docks, heliports and raised tracks as in the original
+
+**Tests**: three installation tests failed.
+- Stop upkeep: four saved games (Tokyo 4, USA 2 and 3, scenario 1) bought or sold since their month closed, so their accounts no longer match the month's figures alone. The test now counts those saves apart (`SavedAccounts::changedSince`).
+- New line: `linepanel.script` only calls `$line.addVehicle`, so both buses leave together, as in the original. The test asks for what that gives.
+- Docks: a dock has two berth lanes leaving the same point in opposite directions. A boat came in on one and its way back started on the other, so it stayed at the dock. A boat that cannot leave a dock now turns onto the other berth (`Traffic::turnAround`, `Transit::stand`). It now sails 4997 m in 600 s, against 772 m before.
+
+**City boats** (`WorldVehicles::step`, after FUN_1010de50 and FUN_100e14b0): each city vehicle moved on its own, so boats sailed through each other (98 overlapping pairs in Amsterdam, 540 in London over 15 minutes). In the original, each vehicle holds the nodes it stands on and those it needs to stop, and goes no further than the first node ahead that another vehicle holds. OpenCiM now does the same, keeping 10 m beyond the braking distance (an assumption). The counts drop to 4 and 1, and no boat leaves the water. Test: city boats in Amsterdam and London stay on water and queue.
+
+**Docks and heliports** (`MetroLayout::blocked`, after FUN_100ba2e0):
+- A metro station, or a dock or heliport building that covers the ground (`GRID_ITEM_COVER`), needs at least half its cells dry.
+- A dock platform (`GRID_ITEM_STOP`) may have at most a quarter of its cells dry.
+- OpenCiM had assumed a dock or heliport stood fully on land and a platform fully on water.
+- These checks, and the tunnel and bridge ones, apply to child items too, as in the original.
+- Docks (`Simulation::planStation`): OpenCiM searched for a waterway up to 8 cells around the pointer. The place tool (FUN_100f7030) puts the dock where the pointer is, on the 4-cell grid (`GRID_ITEM_ALIGN_4`), and nowhere else; OpenCiM now does the same. It still refuses a dock that meets no waterway, since no boat could reach it (an assumption).
+
+**Elevated metro and monorail** (`MetroLayout::plan`, after FUN_100f93d0): the walk, the 45 degree turn limit and the 0x80 change per piece already followed the original. The heights did not. The original takes the height picked under the pointer at the start and at the end: that of a track there, else 0x100 over what stands there, else 0x200 over the ground. The nodes in between keep the lower of the two, raised only to clear the ground (+0x240) and what they cross. OpenCiM put each piece at its own height over the ground, so a track between two high points dipped in the middle. It now keeps the height.
+
+### 2026-12-19 - Cargo ships kept from under low bridges, and the city's trains, planes and ships clicked
+
+**Cargo ships** (`WorldVehicles::spawnBoat`, after FUN_1010ce70): `game.script` (updateERA) gives every city the same boats, cargo ships included. The release worked around it by dropping cargo ships in French cities. The original has a rule instead. A ship whose first unit is more than one cell tall (`this.height = 2` for the cargo ships; the tugs say nothing) does not start when its way passes a node where another way lies between 8.5 m below and 10.5 m above the height origin, unless it is a tunnel: a low bridge. The workaround is gone. OpenCiM marks the water cells under ways and bridges in that range, and a tall ship's route that crosses one is refused, as in the engine. In Paris, whose bridges over the Seine stand at 6 to 12 m, no cargo ship comes in any more and the tugs still do. London is the same; Amsterdam still sees cargo ships. Test: in 30 minutes, Paris gets tugs and no cargo ship, Amsterdam both.
+
+**Clicking the city's vehicles** (`GridWorldVehicle`, `Grid::pick`): the original's `secondaryview.script` has a case for a vehicle without passengers. It shows the model's name and its `$objectinfoText`, which the cargo ships, tugs, trains and planes have in their scripts. OpenCiM could not pick them. The query tool now picks them by their length on the screen, and a plane in the air by its size on the screen alone. Each city vehicle gets a number for that. It has no driver (`getCitizen` gives null). Test: in Helsinki, a cargo ship is clicked and the view names it "Cargo ship", with no script error.
+
+### 2026-12-19 - Speed 3 (x10) faster again, and where city growth stands
+
+Reported: still lags and slowdowns at speed 3; is city growth active?
+
+**Measured first** (`opencim-cli frames MAP SEC realistic x10`, simulation only, M1 Pro). The last game was Paris with the realistic city, time and capacity options. Paris at x10: 28.4 ms a frame after 40 s (6,400 cars, 12,000 walkers), every frame over 16 ms. London: 32.6 ms after 30 s. Without the realistic city, London took 4 ms: the lag comes from the realistic city's numbers. A profile showed 45 % in `Traffic::gapAhead` (the car ahead) and 30 % in car route searches done one at a time when citizens set out. The queues on a segment are short (2 cars at most): the cost was walking about 30 short segments per car and per step, with scattered memory.
+
+Changes (same rules, the simulation stays the same from one run to the next):
+- `core/Parallel`: a small thread pool (`parallelFor`) and a `Batch` of work that goes on beside the caller.
+- Traffic: at the start of each step, each car's look ahead (gap to the car in front, segments up to the first crossing not reserved) is worked out on all the cores from where everyone stood when the step began; crossings, lane changes and moves then follow one car after another, as before. Cars by segment are now a flat list instead of one vector per segment.
+- Car ways: citizens decide where to go one after another; the ways of those setting out by car (their own or the employer's) are looked for beside the rest of the step (traffic, walkers), and they set out at its end. Blocked cars' other ways are looked for the same way. Each search has its own state per thread (`RoadNetwork::prepareRoutes`). Everything is collected before the step ends, so nothing runs while the network changes.
+- Walkers work out their heading only when their goal changes.
+
+Result, Paris realistic x10:
+
+| After | Before | Now |
+| --- | ---: | ---: |
+| 10 s | 10.9 ms | 4.6 ms |
+| 20 s | 18.1 ms | 7.2 ms |
+| 30 s | 24.4 ms | 9.4 ms |
+| 40 s | 28.4 ms | 11.4 ms |
+
+Frames over 16 ms in the 40th second: 29 of 600 instead of 600. The traffic is close to before (4,903 cars at 20 s against 4,879): the look ahead now uses everyone's position at the start of the step, and cars setting out join the road at the end of the step, 0.05 s later. Two runs give the same counts. All tests pass.
+
+**City growth**: active. The timeline is applied at startup and each game day: roads, rails and buildings are added, others demolished, labels given, stops on removed ways demolished with the warning 182 days before. Still missing during play: new buildings get no residents or jobs until the game is reloaded, and the timeline's terrain strokes, water and flags are not applied in a running game.
+
+Missing or still assumed:
+- Some frames still take 20 to 55 ms (big batches of trips at the same moment). Drawing and the scripts come on top of these figures; they were not measured in the window this time.

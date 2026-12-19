@@ -85,6 +85,10 @@ public:
     };
     /// Rails along the roads from the tile nearest `from` to the one nearest `to`.
     Plan plan(Vec3 from, Vec3 to) const;
+    /// The piece the tool shows under the pointer before the button goes
+    /// down: rails straight across the road tile there, or nothing where the
+    /// tile already has rails. A refusal where no rails can start.
+    Plan planAt(Vec3 at) const;
     /// Taking the rails of a tile away (FUN_100fa330): the tiles next to it get
     /// the piece without that connection, or lose their rails too.
     Plan planRemoval(std::uint32_t tile) const;

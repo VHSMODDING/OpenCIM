@@ -88,6 +88,8 @@ public:
         float waited = 0;                ///< seconds at the kerb
         float age = 0;                   ///< seconds since setting out
         std::uint32_t serial = 0;        ///< the same as long as the walk lasts
+        float heading = 0;               ///< yaw towards the goal below
+        float aimX = 1e30f, aimZ = 1e30f; ///< goal the heading was worked out for
     };
 
     Pedestrians(Pavements pavements, std::vector<Model> models, std::vector<float> cellWeights, std::uint64_t seed);
@@ -107,8 +109,6 @@ public:
     /// `danger` tells if a car is about to pass a point.
     void step(float seconds, const std::function<bool(Vec3)>& danger = {});
     std::vector<std::uint32_t> takeArrivals() { return std::exchange(arrivals_, {}); }
-    /// Citizens are there at once after `seconds` on foot (realistic time); never by default.
-    void setLongest(float seconds) { longest_ = seconds; }
 
     const std::vector<Person>& people() const { return people_; }
     const std::vector<Model>& models() const { return models_; }
@@ -153,7 +153,6 @@ private:
     std::vector<Person> people_;
     std::size_t strollers_ = 0;
     std::uint32_t serial_ = 0;
-    float longest_ = 1e30f;
     unsigned modelMask_ = ~0u;
     std::vector<std::uint32_t> arrivals_;
     Random random_;

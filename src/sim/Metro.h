@@ -119,7 +119,7 @@ public:
     /// GRIDRAMP_GROUND 1, GRIDRAMP_ELEVATED 2, GRIDROAD_LARGE 3, _AVENUE 4,
     /// _EXPRESS 5), GRIDTRACK_DOUBLE 6 (GRIDMODE_LAY_TRACK) and the alleys
     /// (GRIDMODE_LAY_ALLEY), here 10.
-    enum class Road : std::uint8_t { Small = 0, GroundRamp = 1, ElevatedRamp = 2, Large = 3, Avenue = 4, Express = 5, Rail = 6, Alley = 10 };
+    enum class Road : std::uint8_t { Small = 0, GroundRamp = 1, ElevatedRamp = 2, Large = 3, Avenue = 4, Express = 5, Rail = 6, Alley = 10, Tram = 17 };
     /// GRIDMODE_LAY_ROAD (or _TRACK, _ALLEY), _BRIDGE and _TUNNEL.
     enum class Way : std::uint8_t { Lay, Bridge, Tunnel };
     struct RoadTool {
@@ -144,6 +144,18 @@ public:
     static std::pair<int, int> wayCornerOf(const ObjectDef& def, int rotation, int nx, int nz);
     /// The id of the way piece on a node, or kNone.
     std::uint32_t roadAt(int nx, int nz) const;
+    /// FUN_100f7520 (GRIDMODE_CREATE_STOP): the way piece on that cell that
+    /// takes a stop, or kNone: a road (types 2 to 6) for buses, rails (10 to
+    /// 12) for trams, straight (one byte of connections 0x44, 0x11, 0x22 or
+    /// 0x88), and neither a stop, a bridge nor a tunnel, nor on one.
+    std::uint32_t stopWayAt(int x, int z, bool tram) const;
+    /// The cells an item covers: x, z, width, length.
+    std::optional<std::array<int, 4>> cellsOf(std::uint32_t id) const {
+        const auto it = cellsOfId_.find(id);
+        return it == cellsOfId_.end() ? std::nullopt : std::optional(it->second);
+    }
+    /// Every way piece on a node (a road and the rails on it).
+    std::vector<std::uint32_t> roadsAt(int nx, int nz) const;
     /// Road pieces on nodes (for the tests and the studies).
     std::size_t roadNodeCount() const;
 

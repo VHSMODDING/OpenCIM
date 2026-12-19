@@ -527,6 +527,30 @@ bool GridCar::call(Interpreter& in, const std::string& name, const Args& a, Valu
     return true;
 }
 
+std::optional<Vec3> GridWorldVehicle::place() const {
+    const auto* v = sim() ? sim()->world().find(id) : nullptr;
+    return v ? std::optional<Vec3>(sim()->world().middle(*v)) : std::nullopt;
+}
+
+std::string GridWorldVehicle::model() const {
+    const auto* v = sim() ? sim()->world().find(id) : nullptr;
+    if (!v || v->units.empty() || v->units.front().kind >= sim()->kinds().size()) return {};
+    const ObjectDef* def = sim()->kinds()[v->units.front().kind].def;
+    return def ? def->name : std::string();
+}
+
+Value GridWorldVehicle::get(Interpreter& in, const std::string& name) {
+    if (name == "isVehicle") return Value(true);
+    return GridThing::get(in, name);
+}
+
+bool GridWorldVehicle::call(Interpreter& in, const std::string& name, const Args& a, Value& result) {
+    if (name == "getID") result = Value(static_cast<std::int64_t>(id));
+    else if (name == "getCitizen") result = Value(); // nobody drives it
+    else return GridThing::call(in, name, a, result);
+    return true;
+}
+
 const Pedestrians::Person* GridCharacter::person() const {
     if (!sim() || (serial & kWaiting)) return nullptr;
     const auto& people = sim()->pedestrians().people();

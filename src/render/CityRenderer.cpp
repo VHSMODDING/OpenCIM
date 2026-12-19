@@ -51,6 +51,7 @@ uniform vec3 uSunColor;
 uniform vec3 uAmbient;
 uniform float uDarkness;
 uniform float uWet;       // wetness of the ground, 0 to 1
+uniform float uSurfaceRain, uWeatherTime;
 uniform mat4 uShadowMatrix;
 uniform sampler2DShadow uShadowMap;
 uniform bool uShadows;
@@ -113,7 +114,7 @@ float sunlight(vec3 position, vec3 normal) {
     float slope = 1.0 - max(dot(normal, uToSun), 0.0);
     vec3 p = (uShadowMatrix * vec4(position + normal * (0.05 + 0.25 * slope), 1.0)).xyz;
     if (any(greaterThan(abs(p), vec3(1.0)))) return 1.0;
-    vec2 edge = smoothstep(vec2(1.0), vec2(0.9), abs(p.xy));
+    vec2 edge = vec2(1.0) - smoothstep(vec2(0.9), vec2(1.0), abs(p.xy));
     p = p * 0.5 + 0.5;
     vec2 texel = 1.0 / vec2(textureSize(uShadowMap, 0));
     // Each read blends four texels: four reads soften over about 3 x 3 of them.
@@ -122,14 +123,38 @@ float sunlight(vec3 position, vec3 normal) {
         sum += textureLod(uShadowMap, vec3(p.xy + (vec2(i & 1, i >> 1) * 1.5 - 0.75) * texel, p.z), 0.0);
     return mix(1.0, sum / 4.0, edge.x * edge.y);
 }
+// The assets are display-encoded textures, not linear reflectance. Applying
+// linear light directly to those bytes crushed dark roads and clipped pale
+// facades. Encoding the illumination is equivalent to decoding the albedo,
+// lighting it in linear space, then encoding the diffuse result (gamma 2.2).
+vec3 shade(vec3 albedo, vec3 normal, float occlusion, float sun, vec3 localLight) {
+    float skyFacing = clamp(normal.y * 0.5 + 0.5, 0.0, 1.0);
+    vec3 sky = uAmbient * mix(0.70, 1.12, skyFacing);
+    // Broad indirect daylight also reaches the pavement in building shadows.
+    // It follows the sun's energy, so storms and night keep their own mood.
+    vec3 bounce = uSunColor * (0.045 * max(uToSun.y, 0.0)) * mix(0.55, 1.0, skyFacing);
+    vec3 irradiance = (sky + bounce) * clamp(occlusion, 0.0, 1.0) +
+                      uSunColor * (max(dot(normal, uToSun), 0.0) * sun) + localLight;
+    return albedo * pow(max(irradiance, vec3(0.0)), vec3(1.0 / 2.2));
+}
 vec3 shade(vec3 albedo, vec3 normal, float occlusion, float sun) {
-    return albedo * (uAmbient * occlusion + uSunColor * (max(dot(normal, uToSun), 0.0) * sun));
+    return shade(albedo, normal, occlusion, sun, vec3(0.0));
+}
+// The same highlight shoulder for terrain, roads and buildings preserves
+// stone detail and lamp colour instead of hard-clipping channels to white.
+vec3 surfaceExposure(vec3 color) {
+    float peak = max(color.r, max(color.g, color.b));
+    if (peak > 0.80) {
+        float exposed = 0.80 + 0.20 * (1.0 - exp(-(peak - 0.80) / 0.20));
+        color *= exposed / peak;
+    }
+    return color;
 }
 float fogFactor(vec3 position) {
     return uFogStrength * clamp((distance(position, uEye) - uFog.x) / uFog.y, 0.0, 1.0);
 }
 vec3 applyFog(vec3 color, vec3 position) {
-    return mix(color, uFogColor, fogFactor(position));
+    return mix(surfaceExposure(color), uFogColor, fogFactor(position));
 }
 
 // The weather on surfaces (OpenCiM's own, all 0 as the original).
@@ -187,18 +212,62 @@ vec3 snowNormal(vec3 normal, vec3 position) {
     vec2 slope = noiseSlope(position.xz * 0.38) * 0.10 + noiseSlope(position.xz * 4.5) * (0.085 * nearDetail);
     return normalize(normal - vec3(slope.x, 0.0, slope.y) * max(normal.y, 0.0));
 }
-// Wet surfaces facing up mirror the sky, more in the puddles.
+// Stable, irregular depressions fill progressively as the ground gets wet.
+float puddleCoverage(vec3 position, vec3 normal, float wet) {
+    vec2 p = position.xz;
+    vec2 warp = vec2(valueNoise(p * 0.11), valueNoise(p * 0.11 + 37.0));
+    float basin = valueNoise(p * 0.18 + warp * 1.8) * 0.72 + valueNoise(p * 0.65) * 0.28;
+    float level = mix(0.79, 0.43, smoothstep(0.18, 1.0, wet));
+    // Blend distant puddles into a wet film instead of drawing a noisy
+    // camouflage pattern over every roof in the aerial view.
+    float edge = mix(0.07, 0.24, smoothstep(60.0, 280.0, distance(position, uEye)));
+    return smoothstep(level - edge, level + edge, basin) *
+           smoothstep(0.90, 0.995, normal.y) * smoothstep(0.12, 0.65, wet);
+}
+// Expanding impact rings have independent lifetimes and positions. Fade tiny
+// rings before they become subpixel shimmer in aerial views.
+vec2 rainRipples(vec3 position) {
+    float detail = 1.0 - smoothstep(35.0, 150.0, distance(position, uEye));
+    if (uSurfaceRain <= 0.01 || detail <= 0.0) return vec2(0.0);
+    vec2 p = position.xz * 1.4, cell = floor(p), slope = vec2(0.0);
+    for (int y = -1; y <= 1; ++y) {
+        for (int x = -1; x <= 1; ++x) {
+            vec2 id = cell + vec2(x, y);
+            float seed = hash12(id);
+            float clock = uWeatherTime * (1.15 + seed * 0.5) + seed * 53.0;
+            float cycle = floor(clock), age = fract(clock);
+            vec2 centre = id + vec2(hash12(id + cycle + 11.0), hash12(id + cycle + 71.0));
+            vec2 delta = p - centre;
+            float radius = length(delta);
+            float front = radius - age * 0.85;
+            float envelope = exp(-front * front * 180.0) * sin(age * 3.14159) * (1.0 - age);
+            slope += delta / max(radius, 0.01) * cos(front * 38.0) * envelope;
+        }
+    }
+    return slope * (0.055 * uSurfaceRain * detail);
+}
 vec3 wetShine(vec3 position, vec3 normal, float wet) {
     if (wet <= 0.0) return vec3(0.0);
-    vec3 view = normalize(uEye - position);
     float up = smoothstep(0.75, 0.97, normal.y);
-    float puddle = smoothstep(0.58, 0.72, valueNoise(position.xz * 0.23)) * smoothstep(0.4, 1.0, wet);
-    float fresnel = 0.03 + 0.55 * pow(1.0 - max(dot(view, normal), 0.0), 5.0);
-    float glint = pow(max(dot(reflect(-view, normal), uToSun), 0.0), 80.0);
-    return (uFogColor * fresnel * (0.7 + 1.6 * puddle) + uSunColor * glint * (0.25 + 0.9 * puddle)) * wet * up;
+    if (up <= 0.0) return vec3(0.0);
+    float puddle = puddleCoverage(position, normal, wet);
+    vec2 slope = rainRipples(position) * puddle;
+    vec3 n = normalize(normal + vec3(slope.x, 0.0, slope.y));
+    vec3 view = normalize(uEye - position);
+    vec3 reflected = reflect(-view, n);
+    float fresnel = 0.025 + 0.975 * pow(1.0 - max(dot(view, n), 0.0), 5.0);
+    // A sky approximation: cooler overhead, grey towards the horizon, with
+    // broad moving cloud variation. No extra scene pass or mirrored geometry.
+    float cloud = valueNoise(reflected.xz / (abs(reflected.y) + 0.3) * 2.5 + uWeatherTime * vec2(0.008, 0.005));
+    vec3 sky = mix(uFogColor, uAmbient * vec3(0.72, 0.85, 1.08), smoothstep(0.0, 0.8, reflected.y));
+    sky *= 0.82 + cloud * 0.30;
+    float glint = pow(max(dot(reflected, uToSun), 0.0), mix(48.0, 180.0, puddle));
+    return (sky * fresnel * mix(0.12, 0.80, puddle) +
+            uSunColor * glint * (0.15 + puddle * 0.85)) * wet * up;
 }
-vec3 wetLook(vec3 albedo, vec3 normal, float wet) {
-    return albedo * (1.0 - wet * mix(0.12, 0.42, smoothstep(0.6, 0.95, normal.y)));
+vec3 wetLook(vec3 albedo, vec3 position, vec3 normal, float wet) {
+    float puddle = wet > 0.0 ? puddleCoverage(position, normal, wet) : 0.0;
+    return albedo * (1.0 - wet * mix(0.10, 0.26, smoothstep(0.6, 0.95, normal.y))) * (1.0 - puddle * 0.06);
 }
 )";
 
@@ -212,12 +281,14 @@ layout(location = 5) in vec3 iScalePitch;
 layout(location = 6) in vec3 iTint;
 layout(location = 7) in vec4 iOverlay;
 layout(location = 8) in float iLights;
+layout(location = 9) in vec4 aVertexColour;
 out vec3 vPosition;
 out vec3 vNormal;
 out vec3 vLocal;
 out vec3 vLocalNormal;
 out vec2 vUv;
 out vec2 vUv2;
+out float vSignAnimation;
 flat out vec3 vTint;
 flat out vec4 vOverlay;
 flat out vec3 vOrigin;
@@ -248,6 +319,7 @@ void main() {
     vNormal = turn * aNormal;
     vUv = aUv;
     vUv2 = aUv2;
+    vSignAnimation = 1.0 - aVertexColour.r;
     gl_Position = uViewProjection * vec4(vPosition, 1.0);
 }
 )";
@@ -259,6 +331,7 @@ in vec3 vLocal;
 in vec3 vLocalNormal;
 in vec2 vUv;
 in vec2 vUv2;
+in float vSignAnimation;
 flat in vec3 vTint;
 flat in vec4 vOverlay;
 flat in vec3 vOrigin;
@@ -270,6 +343,9 @@ uniform sampler2D uNormal;
 uniform sampler2D uSpecular;
 uniform sampler2D uIllumination;
 uniform sampler2D uWindowMask;
+uniform sampler2D uSignMask;
+uniform int uSignStyle; // 1 animated board, 2 marquee, 3 warm restaurant tubes
+uniform float uSignFrameRate;
 uniform int uMaps; // 1: normal, 2: specular, 4: illumination
 uniform bool uGlow;
 uniform bool uAlphaTest;
@@ -303,6 +379,8 @@ uniform bool uStation;
 uniform vec2 uStationAxis;
 uniform vec2 uStationLamp; // offset from the track and height above the platform
 uniform bool uMonument;
+uniform bool uLouvrePyramid;
+uniform bool uBigBenClock;
 uniform bool uAmusement;
 uniform bool uEiffel;        // the Eiffel Tower, lit at night as the real one
 uniform int uLandmark;       // LandmarkModel: 2 Westminster, 3 Buckingham, 4 Tower Bridge
@@ -403,11 +481,39 @@ vec3 londonFloodlights(vec3 position, vec3 normal) {
     return result;
 }
 
+// Each placed sign has one phase, independent of the camera and UV seams.
+// Slow pulses and chasing sections keep lettering readable between changes.
+vec3 neonEmission(vec3 colour, vec2 uv) {
+    float seed = hash12(vOrigin.xz + vec2(float(uSignStyle) * 17.7, 31.9));
+    float clock = uTime + seed * 37.0;
+    float pulse = 0.76 + 0.24 * sin(clock * (0.85 + seed * 0.45));
+    float level = pulse;
+    if (uSignStyle == 2) {
+        float chase = 0.5 + 0.5 * sin(uv.x * 105.0 + uv.y * 31.0 - clock * 3.0);
+        level = 0.55 + 0.65 * smoothstep(0.25, 0.75, chase);
+        colour *= vec3(1.0, 0.82, 0.48);
+    } else if (uSignStyle == 3) {
+        // An occasional soft dip like a neon transformer, not a strobe.
+        float dip = 1.0 - smoothstep(0.06, 0.28, abs(mod(clock, 11.0) - 0.3));
+        level = (0.88 + 0.12 * sin(clock * 1.1)) * (1.0 - 0.5 * dip);
+        colour *= vec3(1.0, 0.68, 0.34);
+    } else {
+        float cycle = mod(clock, 7.0 + seed * 4.0);
+        float dim = smoothstep(0.0, 0.35, cycle) * (1.0 - smoothstep(5.8, 6.3, cycle));
+        level *= mix(0.28, 1.0, dim);
+    }
+    if (uSignFrameRate > 0.0) level = 0.92 + 0.08 * sin(clock * 0.7);
+    return colour * (uDarkness * level * 1.20);
+}
+
 void main() {
-    vec4 texel = texture(uDiffuse, uSwapUv ? vUv2 : vUv);
+    vec2 uv = uSwapUv ? vUv2 : vUv;
+    // Tokyo's alter-anim-ad.vertex uses red vertex colour to keep the
+    // frame stationary while stepping through four authored atlas rows.
+    if (uSignFrameRate > 0.0) uv.y += mod(floor(uTime * uSignFrameRate), 4.0) * 0.25 * vSignAnimation;
+    vec4 texel = texture(uDiffuse, uv);
     vec4 color = texel * vec4(uColor, 1.0);
     if (uAlphaTest && color.a < 0.5) discard;
-    vec2 uv = uSwapUv ? vUv2 : vUv;
     bool leaf = uTree && uTinted && isLeaf(texel.rgb, uv);
     // Winter: most leaves have fallen, the branches show.
     if (leaf && uSeason.z > 0.0 && hash12(floor(fract(uv) * 512.0)) < uSeason.z) discard;
@@ -468,11 +574,11 @@ void main() {
     } else {
         float snow = snowOn(vPosition, flatNormal, uSnowCover * uSnowy);
         float wet = uWet * step(0.01, uSnowy);
-        vec3 base = wetLook(color.rgb, flatNormal, wet);
+        vec3 base = wetLook(color.rgb, vPosition, flatNormal, wet);
         color.rgb = snow > 0.0 ? mix(base, snowMaterial(color.rgb, vPosition), snow) : base;
         vec3 surfaceNormal = snow > 0.0 ? normalize(mix(normal, snowNormal(flatNormal, vPosition), snow)) : normal;
-        lit = shade(color.rgb, surfaceNormal, texture(uOcclusion, uSwapUv ? vUv : vUv2).r, sun);
-        lit += color.rgb * streetLighting(vPosition, normal);
+        lit = shade(color.rgb, surfaceNormal, texture(uOcclusion, uSwapUv ? vUv : vUv2).r, sun,
+                    streetLighting(vPosition, surfaceNormal));
         lit += (color.rgb * 0.8 + vec3(0.12)) * emergencyLighting(vPosition, flatNormal);
         if ((uMaps & 2) != 0) {
             vec3 halfway = normalize(uToSun + normalize(uEye - vPosition));
@@ -493,7 +599,19 @@ void main() {
                 lit *= exposed / peak;
             }
         }
-        lit += emission * uEmissionScale * (uRoadVehicle ? step(0.5, vLights) : 1.0);
+        float sign = 0.0;
+        if (uSignStyle > 0 && uDarkness > 0.0)
+            sign = texture(uSignMask, uv).r * (1.0 - smoothstep(0.45, 0.85, abs(flatNormal.y)));
+        // Replace only sign emission; interior windows remain steady.
+        lit += emission * (1.0 - sign) * uEmissionScale * (uRoadVehicle ? step(0.5, vLights) : 1.0);
+        if (sign > 0.0) {
+            vec3 signColour = emission;
+            if ((uMaps & 4) == 0) {
+                float peak = max(texel.r, max(texel.g, texel.b));
+                signColour = texel.rgb / max(peak, 0.1);
+            }
+            lit = mix(lit, neonEmission(signColour, uv), sign);
+        }
         lit += beacon * beaconFlash * 2.8;
         if (uWindows && ((uMaps & 4) == 0 || uCathedral) && uDarkness > 0.0 && glass > 0.0) {
             // Group nearby panes into rooms using the facade's coordinates.
@@ -575,6 +693,31 @@ void main() {
             float lighting = pool * belowLamp * platform * (0.25 + 1.25 * max(flatNormal.y, 0.0));
             lit += vec3(1.0, 0.88, 0.66) * material * lighting * uDarkness;
         }
+        if (uBigBenClock && uDarkness > 0.0) {
+            // The four faces share one authored dial in the diffuse atlas.
+            // Light its pale glass, retaining the dark hands and numerals.
+            vec2 dial = (fract(uv) - vec2(0.724, 0.090)) / vec2(0.160, 0.080);
+            float face = 1.0 - smoothstep(0.94, 1.0, length(dial));
+            vec3 dialLight = texel.rgb * vec3(1.22, 1.25, 1.15);
+            lit = mix(lit, dialLight, face * uDarkness * 0.98);
+        }
+        if (uBigBenClock && uDarkness > 0.0) {
+            // Green floodlights pick out the open belfry just above the dial.
+            float gallery = smoothstep(68.0, 68.6, vLocal.y) * (1.0 - smoothstep(70.8, 71.3, vLocal.y));
+            float vertical = 1.0 - smoothstep(0.12, 0.35, abs(localNormal.y));
+            float stone = dot(texel.rgb, vec3(0.299, 0.587, 0.114));
+            lit += vec3(0.08, 0.95, 0.17) * stone * gallery * vertical * uDarkness * 0.9;
+        }
+        if (uLouvrePyramid && uDarkness > 0.0) {
+            // The authored specular atlas separates glazing from the metal
+            // lattice, paving and basin. Only glass above the plinth glows.
+            vec3 glazing = texture(uSpecular, uv).rgb;
+            float pane = smoothstep(0.35, 0.65, min(glazing.r, min(glazing.g, glazing.b)));
+            float abovePlinth = smoothstep(0.25, 1.25, vLocal.y);
+            float face = 1.0 - smoothstep(0.90, 0.98, abs(localNormal.y));
+            float detail = 0.45 + 0.55 * dot(texel.rgb, vec3(0.299, 0.587, 0.114));
+            lit += vec3(1.0, 0.86, 0.64) * pane * abovePlinth * face * detail * uDarkness * 1.05;
+        }
         if (uMonument && uDarkness > 0.0 && vLocal.y > 0.4) {
             float material = dot(texel.rgb, vec3(0.299, 0.587, 0.114));
             float facade = 1.0 - 0.75 * abs(vLocalNormal.y);
@@ -640,6 +783,7 @@ in vec3 vPosition;
 in vec3 vNormal;
 in vec2 vUv;
 in vec2 vUv2;
+in float vSignAnimation;
 flat in vec3 vTint;
 uniform sampler2D uDiffuse;
 uniform bool uAlphaTest;
@@ -777,10 +921,10 @@ void main() {
         snow = snowOn(vPosition, normal, uSnowCover * retention);
     }
     float wet = uUnderground ? 0.0 : uWet;
-    vec3 base = wetLook(color, normal, wet);
+    vec3 base = wetLook(color, vPosition, normal, wet);
     color = snow > 0.0 ? mix(base, snowMaterial(color, vPosition), snow) : base;
     vec3 surfaceNormal = snow > 0.0 ? normalize(mix(normal, snowNormal(normal, vPosition), snow)) : normal;
-    vec3 lit = shade(color, surfaceNormal, 1.0, sunlight(vPosition, normal)) + color * streetLighting(vPosition, surfaceNormal) + wetShine(vPosition, normal, wet) * (1.0 - snow);
+    vec3 lit = shade(color, surfaceNormal, 1.0, sunlight(vPosition, normal), streetLighting(vPosition, surfaceNormal)) + wetShine(vPosition, normal, wet * ((paved || (attributes & 0x08u) != 0u) ? 1.0 : 0.25)) * (1.0 - snow);
     lit += (color * 0.8 + vec3(0.12)) * emergencyLighting(vPosition, normal);
     oColor = vec4(applyFog(lit, vPosition), 1.0);
 }
@@ -813,7 +957,9 @@ void main() {
     vec2 uv = vPosition.xz / 24.0;
     vec3 a = texture(uWaves, uv + vec2(0.013, 0.007) * uTime).xyz * 2.0 - 1.0;
     vec3 b = texture(uWaves, uv * 0.61 - vec2(0.009, 0.011) * uTime).xyz * 2.0 - 1.0;
-    vec3 normal = normalize(vec3(a.x + b.x, 6.0, a.y + b.y));
+    vec2 impacts = rainRipples(vPosition);
+    vec3 normal = normalize(vec3((a.x + b.x) * (1.0 + uSurfaceRain * 0.5) + impacts.x * 6.0, 6.0,
+                                (a.y + b.y) * (1.0 + uSurfaceRain * 0.5) + impacts.y * 6.0));
     vec3 view = normalize(uEye - vPosition);
     float fresnel = 0.05 + 0.6 * pow(1.0 - max(dot(view, normal), 0.0), 4.0);
     float glint = pow(max(dot(reflect(-uToSun, normal), view), 0.0), 128.0);
@@ -1117,10 +1263,11 @@ in vec2 vUv;
 out vec4 oColor;
 uniform sampler2D uScene;
 uniform float uStrength;
+uniform vec2 uHighlightRange;
 vec3 highlight(vec2 uv) {
     vec3 colour = texture(uScene, uv).rgb;
     float peak = max(colour.r, max(colour.g, colour.b));
-    return colour * smoothstep(0.32, 0.85, peak);
+    return colour * smoothstep(uHighlightRange.x, uHighlightRange.y, peak);
 }
 void main() {
     vec4 base = texture(uScene, vUv);
@@ -1146,6 +1293,8 @@ layout(location = 1) in vec4 iSeed;
 uniform vec3 uBoxOrigin;
 uniform float uBox;
 uniform vec3 uVelocity;
+uniform vec3 uGustOffset;
+uniform float uPixelScale;
 uniform float uTime;
 uniform vec2 uSize; // length, width
 uniform bool uSnow;
@@ -1153,9 +1302,12 @@ uniform vec3 uRight, uUp;
 out vec2 vCorner;
 out vec3 vPosition;
 out float vFade;
+out float vDropLight;
 void main() {
+    vDropLight = 0.65 + 0.7 * iSeed.w;
     vec3 p = iSeed.xyz * uBox + uVelocity * uTime * (0.85 + 0.3 * iSeed.w);
     if (uSnow) p += vec3(sin(uTime * 0.9 + iSeed.w * 40.0), 0.0, cos(uTime * 0.7 + iSeed.w * 31.0)) * 0.35;
+    else p += uGustOffset;
     vec3 inBox = mod(p - uBoxOrigin, uBox);
     vec3 world = uBoxOrigin + inBox;
     vec3 edge = min(inBox, vec3(uBox) - inBox) / (uBox * 0.12);
@@ -1173,8 +1325,15 @@ void main() {
         position = world + (uRight * aCorner.x + uUp * (aCorner.y * 2.0 - 1.0)) * apparent;
     } else {
         vec3 along = normalize(uVelocity);
-        vec3 side = normalize(cross(along, world - uEye));
-        position = world + side * aCorner.x * uSize.y + along * (aCorner.y - 0.5) * uSize.x;
+        vec3 side = cross(along, world - uEye);
+        side = length(side) > 0.001 ? normalize(side) : uRight;
+        float depth = max(1.0, dot(world - uEye, cross(uUp, uRight)));
+        float pixel = depth * uPixelScale;
+        float width = clamp(uSize.y, pixel * 0.28, pixel * 0.55);
+        // Exposure streaks remain a few pixels long even for nearby drops.
+        float dropLength = min(uSize.x * (0.65 + 0.7 * iSeed.w), pixel * 4.0);
+        vFade *= smoothstep(1.5, 6.0, depth) * min(1.0, sqrt(uSize.y / width));
+        position = world + side * aCorner.x * width + along * (aCorner.y - 0.5) * dropLength;
     }
     vPosition = position;
     gl_Position = uViewProjection * vec4(position, 1.0);
@@ -1185,6 +1344,7 @@ constexpr const char* kFallFragment = R"(
 in vec2 vCorner;
 in vec3 vPosition;
 in float vFade;
+in float vDropLight;
 out vec4 oColor;
 uniform bool uSnow;
 uniform float uOpacity;
@@ -1195,8 +1355,8 @@ void main() {
         a = 1.0 - smoothstep(0.45, 1.0, length(vec2(vCorner.x, vCorner.y * 2.0 - 1.0)));
         color = vec3(0.92, 0.96, 1.0) * (uAmbient * 0.8 + uSunColor * 0.45 + vec3(0.12));
     } else {
-        a = (1.0 - vCorner.x * vCorner.x) * smoothstep(0.0, 0.35, vCorner.y) * smoothstep(1.0, 0.7, vCorner.y);
-        color = uAmbient * 1.1 + uSunColor * 0.25 + vec3(0.06);
+        a = exp(-vCorner.x * vCorner.x * 2.5) * smoothstep(0.0, 0.18, vCorner.y) * (1.0 - smoothstep(0.35, 1.0, vCorner.y));
+        color = (uAmbient * 0.85 + uSunColor * 0.18 + vec3(0.045, 0.055, 0.07)) * vDropLight;
     }
     float fog = fogFactor(vPosition);
     oColor = vec4(mix(color, uFogColor, fog), a * vFade * uOpacity * (1.0 - fog * 0.8));
@@ -1469,6 +1629,8 @@ void CityRenderer::upload(GpuMesh& g, const ObjectMesh& o, const Mesh& mesh, con
     attribute(1, 3, offsetof(Vertex, normal));
     attribute(2, 2, offsetof(Vertex, uv));
     attribute(3, 2, offsetof(Vertex, uv2));
+    gl::EnableVertexAttribArray(9);
+    gl::VertexAttribPointer(9, 4, GL_UNSIGNED_BYTE, GL_TRUE, sizeof(Vertex), bufferOffset(offsetof(Vertex, color)));
     gl::GenBuffers(1, &g.indices);
     gl::BindBuffer(GL_ELEMENT_ARRAY_BUFFER, g.indices);
     gl::BufferData(GL_ELEMENT_ARRAY_BUFFER, static_cast<GLsizeiptr>(mesh.indices.size() * 4), mesh.indices.data(), GL_STATIC_DRAW);
@@ -1624,7 +1786,12 @@ std::vector<CityRenderer::Part> CityRenderer::loadParts(const GpuMesh& mesh, con
         } else {
             log::debug("no material " + path);
         }
-        if (!m.diffuse.empty()) part.diffuse = textures_.get(folder + "/" + m.diffuse).id;
+        bool binaryAlpha = false;
+        if (!m.diffuse.empty()) {
+            const auto& diffuse = textures_.get(folder + "/" + m.diffuse);
+            part.diffuse = diffuse.id;
+            binaryAlpha = diffuse.binaryAlpha;
+        }
         if (!m.occlusion.empty()) part.occlusion = textures_.get(folder + "/" + m.occlusion).id;
         if (!m.normal.empty()) part.normal = textures_.get(folder + "/" + m.normal).id;
         if (!m.specular.empty()) part.specular = textures_.get(folder + "/" + m.specular).id;
@@ -1638,10 +1805,21 @@ std::vector<CityRenderer::Part> CityRenderer::loadParts(const GpuMesh& mesh, con
             // building categories, or where a native light map confirms them.
             const std::string& category = def->category;
             if (part.illumination || def->stop || stationModel(*def) || cathedralModel(toLower(meshPath)) || category == "residential" || category == "blockhouses" ||
-                category == "commercial" || category == "workplace" || category == "government" || landmarkModel(*def) == LandmarkModel::Buckingham)
+                category == "commercial" || category == "workplace" || category == "government" || landmarkModel(*def) == LandmarkModel::Buckingham || louvreModel(*def) == LouvreModel::Palace)
                 part.windowSpecular = folder + "/" + m.specular;
             if (landmarkModel(*def) == LandmarkModel::Buckingham) part.windowThreshold = 210;
             if (stationModel(*def) || cathedralModel(toLower(meshPath))) part.windowThreshold = 120;
+        }
+        if (!m.diffuse.empty()) {
+            const SignProfile profile = signProfile(meshPath, part.illumination != 0);
+            if (profile != SignProfile::None) {
+                part.signMask = textures_.signMask(folder + "/" + m.diffuse,
+                    part.illumination ? folder + "/" + m.illumination : "", profile);
+                if (part.signMask) part.signStyle = profile == SignProfile::Theatre ? 2 :
+                    profile == SignProfile::Restaurant || profile == SignProfile::ParisRestaurant ? 3 : 1;
+                if (m.diffuse == "anim-ads01.dds") part.signFrameRate = 2.8f;
+                else if (m.diffuse == "anim-ads02.dds") part.signFrameRate = 3.0f;
+            }
         }
         part.tinted = (tint || (def && !def->colorMap.empty())) && m.alpha != Material::Alpha::None;
         // The spruce models retain their needles; other trees may also use the
@@ -1675,7 +1853,8 @@ std::vector<CityRenderer::Part> CityRenderer::loadParts(const GpuMesh& mesh, con
                 part.tinted = true;
             }
         }
-        part.alphaTest = m.alpha == Material::Alpha::Test && (!part.tinted || tint || (def && def->type == "GRID_ITEM_TREE"));
+        const bool tintMask = part.tinted && !tint && !(def && def->type == "GRID_ITEM_TREE");
+        part.alphaTest = m.cutsOut(tintMask, binaryAlpha);
         part.swapUv = m.swapUv() && mesh.hasUv2;
         part.opacity = m.opacity;
         if (m.diffuse.empty() && !m.name.empty()) {
@@ -1698,7 +1877,9 @@ void CityRenderer::configureLandmarkProjectors(Batch& b) {
     }
     ProjectorRig rig;
     rig.mesh = b.mesh;
-    const Vec3 warm{4.0f, 3.36f, 2.52f}, white{3.5f, 3.40f, 3.12f}, blue{0.55f, 1.55f, 3.2f};
+    // Amber on Westminster's stone; keep Tower Bridge's distinct white/blue scheme.
+    const Vec3 warm = b.landmark == LandmarkModel::Westminster ? Vec3{4.3f, 2.55f, 1.05f} : Vec3{4.0f, 3.36f, 2.52f};
+    const Vec3 white{3.5f, 3.40f, 3.12f}, blue{0.55f, 1.55f, 3.2f};
     const Vec3 pink{4.1f, 0.24f, 1.24f}, violet{1.65f, 0.34f, 4.1f};
     const auto spot = [&](Vec3 from, Vec3 at, float fov, float aspect, float range, Vec3 colour, Vec3 festive) {
         Projector p;
@@ -1861,6 +2042,7 @@ void CityRenderer::configureStreetLamp(Batch& b, const ObjectDef* def) {
     const std::string& path = def->meshPath;
     const std::string identity = toLower(def->name + " " + path);
     b.landmark = landmarkModel(*def);
+    b.louvre = louvreModel(*def);
     if (b.landmark == LandmarkModel::Westminster || b.landmark == LandmarkModel::TowerBridge)
         configureLandmarkProjectors(b);
     b.amusement = identity.find("amusement-park") != std::string::npos || identity.find("merry-go-round") != std::string::npos || identity.find("ferris-wheel") != std::string::npos;
@@ -1873,7 +2055,7 @@ void CityRenderer::configureStreetLamp(Batch& b, const ObjectDef* def) {
             b.lampAnchors.push_back({(corner & 1) ? radius : -radius, 4.0f, (corner & 2) ? radius : -radius});
         b.lampRadius = 22.0f;
     }
-    b.monument = b.landmark == LandmarkModel::None && (identity.find("notre") != std::string::npos ||
+    b.monument = b.louvre == LouvreModel::None && b.landmark == LandmarkModel::None && (identity.find("notre") != std::string::npos ||
         identity.find("louvre") != std::string::npos || identity.find("arc_of_triumph") != std::string::npos ||
         identity.find("arc_de_triomphe") != std::string::npos ||
         def->category == "monument" || def->category == "landmark");
@@ -2098,7 +2280,7 @@ void CityRenderer::setCity(const City& city) {
             b.hiddenFar = p.def->hiddenFar;
             b.tunnel = p.def->tunnel;
             b.reach = std::hypot(static_cast<float>(p.def->width), static_cast<float>(p.def->length)) * cellSize_ / 2;
-            b.kind = kindOf(p.def);
+            b.kind = cullKind(p.def);
             configureStreetLamp(b, p.def);
             if (b.amusement && b.mesh) {
                 const std::string path = p.def->meshPath;
@@ -2158,7 +2340,7 @@ void CityRenderer::setCity(const City& city) {
         b.light = true;
         b.mesh = &light->second;
         b.parts = loadParts(*b.mesh, key.first->meshPath, key.first, key.second);
-        b.kind = kindOf(key.first);
+        b.kind = cullKind(key.first);
         const Batch& original = batches_[kept[before]];
         b.streetLamp = original.streetLamp;
         b.landmark = original.landmark;
@@ -2169,6 +2351,7 @@ void CityRenderer::setCity(const City& city) {
         b.notreDame = original.notreDame;
         b.lampAnchors = original.lampAnchors;
         b.monument = original.monument;
+        b.louvre = original.louvre;
         b.lampAnchor = original.lampAnchor;
         b.lampRadius = original.lampRadius;
         batches_[kept[before]].lightBatch = batches_.size();
@@ -2284,7 +2467,8 @@ void CityRenderer::setAgentKinds(const std::vector<AgentKind>& kinds) {
             Batch b;
             b.agents = true;
             b.tunnel = kind.def->tunnel;
-            b.kind = kind.walk ? Batch::Kind::Person : kindOf(kind.def) == Batch::Kind::Other ? Batch::Kind::Vehicle : kindOf(kind.def);
+            b.fixed = kind.fixed;
+            b.kind = kind.walk ? Batch::Kind::Person : kind.fixed ? cullKind(kind.def) : kindOf(kind.def) == Batch::Kind::Other ? Batch::Kind::Vehicle : kindOf(kind.def);
             // All purchased land vehicles (including units in DLC articulated
             // buses, trams and metro trains) use the same on-board lamp flags.
             const int type = kind.def->transport;
@@ -2470,6 +2654,7 @@ void CityRenderer::setCommon(const Shader& shader, const Mat4& viewProjection, c
     shader.set("uDarkness", options.light.darkness);
     const Atmosphere& a = options.atmosphere;
     shader.set("uWet", a.wetness);
+    shader.set("uSurfaceRain", a.rain);
     shader.set("uSnowCover", a.snowCover);
     shader.set("uSeason", a.spring, a.autumn, a.bare, a.dry);
     shader.set("uShadowMatrix", shadowMatrix_);
@@ -2617,6 +2802,7 @@ void CityRenderer::drawWater(float seconds, bool underground, RenderStats& stats
     waterShader_.set("uCellSize", cellSize_);
     waterShader_.set("uUnderground", underground ? 1 : 0);
     waterShader_.set("uTime", seconds);
+    waterShader_.set("uWeatherTime", seconds);
     waterShader_.set("uLevel", static_cast<float>(GridMap::kWaterLevel) * GridMap::kHeightUnit);
     waterShader_.set("uSize", Vec2{static_cast<float>(mapWidth_) * cellSize_, static_cast<float>(mapDepth_) * cellSize_});
     glEnable(GL_BLEND);
@@ -2639,7 +2825,11 @@ void CityRenderer::cull(const View& view, RenderStats& stats) {
             visible_.insert(visible_.end(), b.instances.begin(), b.instances.end());
         } else {
             const bool structural = b.kind == Batch::Kind::Building || b.kind == Batch::Kind::Way;
-            const float smallest = b.agents ? view.minimumAgent :
+            // People need a lower cutoff than buses: at the vehicle cutoff a
+            // person vanishes while still several pixels tall. Use the same
+            // stable bounds throughout the complete walking cycle.
+            const float agentMinimum = b.kind == Batch::Kind::Person && view.eye ? view.minimumAgent * 0.25f : view.minimumAgent;
+            const float smallest = b.agents && !b.fixed ? agentMinimum :
                 structural && view.minimumStructural >= 0 ? view.minimumStructural * (b.kind == Batch::Kind::Way ? 0.55f : 1.0f) : view.minimumSize;
             std::vector<Instance>* light = b.lightBatch ? &batches_[b.lightBatch].instances : nullptr;
             if (view.underground && !b.agents && !b.tunnel) continue;
@@ -2665,8 +2855,8 @@ void CityRenderer::cull(const View& view, RenderStats& stats) {
                 const Vec3 d = view.eye ? center - *view.eye : Vec3{1, 0, 0};
                 const float squared = dot(d, d);
                 if (radius * radius < minimumSquared * squared || !view.frustum.sphereVisible(center, radius)) continue;
-                const bool far = (light || b.hiddenFar) && squared >= lightSquared;
-                if (!far) visible_.push_back(i);
+                const bool distant = (light || b.hiddenFar) && squared >= lightSquared;
+                if (!distant) visible_.push_back(i);
                 else if (light) light->push_back(i);
             }
         }
@@ -2799,16 +2989,17 @@ void CityRenderer::drawObjects(bool translucent, const RenderOptions& options, R
     objectShader_.set("uSpecular", 3);
     objectShader_.set("uIllumination", 4);
     objectShader_.set("uWindowMask", 5);
+    objectShader_.set("uSignMask", 6);
     // Materials frequently share textures. Track bindings for this pass only,
     // since the terrain, UI and texture loader use the same context.
-    std::array<GLuint, 6> bound;
+    std::array<GLuint, 7> bound;
     bound.fill(std::numeric_limits<GLuint>::max());
     const auto bind = [&](int unit, GLuint texture) {
         if (bound[unit] == texture) return;
         bindTexture(unit, texture);
         bound[unit] = texture;
     };
-    for (int unit = 2; unit <= 5; ++unit) bind(unit, textures_.white().id);
+    for (int unit = 2; unit <= 6; ++unit) bind(unit, textures_.white().id);
     for (Batch& b : batches_) {
         const auto inPass = [&](const Part& p) {
             if (p.pass == Pass::Additive && options.light.darkness <= 0) return false; // lamps are off
@@ -2837,6 +3028,9 @@ void CityRenderer::drawObjects(bool translucent, const RenderOptions& options, R
                                                       b.mesh->boundsMin.y + std::min(3.8f, std::max(2.5f, extent.y * 0.8f))});
         }
         objectShader_.set("uMonument", a.windows && b.monument ? 1 : 0);
+        objectShader_.set("uLouvrePyramid", a.windows && b.louvre == LouvreModel::Pyramid ? 1 : 0);
+        objectShader_.set("uBigBenClock", a.windows && b.landmark == LandmarkModel::Westminster &&
+                          b.mesh->boundsMax.y > 90.0f && b.mesh->boundsMax.x - b.mesh->boundsMin.x < 30.0f ? 1 : 0);
         objectShader_.set("uAmusement", a.windows && b.amusement ? 1 : 0);
         objectShader_.set("uEiffel", b.landmark == LandmarkModel::Eiffel && a.landmarkLight > 0 ? 1 : 0);
         objectShader_.set("uLandmark", a.landmarkLight > 0 ? static_cast<int>(b.landmark) : 0);
@@ -2894,10 +3088,15 @@ void CityRenderer::drawObjects(bool translucent, const RenderOptions& options, R
             bind(1, part.occlusion);
             int maps = 0;
             if (options.surfaceDetail && part.normal) maps |= 1, bind(2, part.normal);
-            if (options.surfaceDetail && part.specular) maps |= 2, bind(3, part.specular);
+            if (options.surfaceDetail && part.specular) maps |= 2;
+            if ((options.surfaceDetail || b.louvre == LouvreModel::Pyramid) && part.specular) bind(3, part.specular);
             if (part.illumination) maps |= 4, bind(4, part.illumination);
             const bool glass = windows && part.windows != 0;
             if (glass) bind(5, part.windows);
+            const bool sign = a.windows && part.signMask && options.light.darkness > 0;
+            if (sign) bind(6, part.signMask);
+            objectShader_.set("uSignStyle", sign ? part.signStyle : 0);
+            objectShader_.set("uSignFrameRate", a.windows ? part.signFrameRate : 0.0f);
             const bool vehicleFallback = road && !nativeLamps && part.specular && options.light.darkness > 0;
             const bool cabinFallback = a.headlights && b.publicVehicle && !part.illumination && part.specular && options.light.darkness > 0;
             if (vehicleFallback || cabinFallback) bind(3, part.specular);
@@ -2938,6 +3137,7 @@ void CityRenderer::drawScene(const Camera& camera, float aspect, float seconds, 
     if (options.terrain && !chunks_.empty()) {
         setCommon(terrainShader_, vp, camera, options, shadow);
         terrainShader_.set("uUnderground", options.underground ? 1 : 0);
+        terrainShader_.set("uWeatherTime", seconds);
         drawTerrain(camera, frustum, stats);
         if (options.underground && earthCount_) {
             setCommon(earthShader_, vp, camera, options, false);
@@ -2947,6 +3147,7 @@ void CityRenderer::drawScene(const Camera& camera, float aspect, float seconds, 
     if (things) {
         setCommon(objectShader_, vp, camera, options, shadow);
         objectShader_.set("uTime", seconds);
+        objectShader_.set("uWeatherTime", seconds);
         const Vec3 eye = camera.eye();
         View view{frustum};
         view.eye = &eye;
@@ -2996,6 +3197,14 @@ CityRenderer::Batch::Kind CityRenderer::kindOf(const ObjectDef* def) {
     return Batch::Kind::Other;
 }
 
+CityRenderer::Batch::Kind CityRenderer::cullKind(const ObjectDef* def) {
+    const Batch::Kind k = kindOf(def);
+    if (k != Batch::Kind::Other || !def) return k;
+    const std::string& t = def->type;
+    if (t.ends_with("_TRAM") || t == "GRID_ITEM_GROUND_METRO" || t == "GRID_ITEM_SUBWAY_METRO" || t == "GRID_ITEM_ELEVATED_METRO") return Batch::Kind::Way;
+    return k;
+}
+
 namespace {
 
 /// The camera's axes: where it looks, its right and its up.
@@ -3043,8 +3252,14 @@ void CityRenderer::drawSky(const Camera& camera, float aspect, float seconds, co
 }
 
 void CityRenderer::applyLandmarkGlow(const RenderOptions& options, RenderStats& stats) {
-    if (options.atmosphere.landmarkLight <= 0 || options.light.darkness <= 0.0f || options.underground || options.wireframe) return;
-    if (std::none_of(batches_.begin(), batches_.end(), [](const Batch& b) { return b.landmark != LandmarkModel::None && b.visible; })) return;
+    if (options.light.darkness <= 0.0f || options.underground || options.wireframe) return;
+    const bool monument = options.atmosphere.landmarkLight > 0 && std::any_of(batches_.begin(), batches_.end(), [](const Batch& b) {
+        return b.landmark != LandmarkModel::None && b.visible;
+    });
+    const bool signs = options.atmosphere.windows && std::any_of(batches_.begin(), batches_.end(), [](const Batch& b) {
+        return b.visible && std::any_of(b.parts.begin(), b.parts.end(), [](const Part& p) { return p.signMask != 0; });
+    });
+    if (!monument && !signs) return;
     GLint viewport[4], target;
     glGetIntegerv(GL_VIEWPORT, viewport);
     glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &target);
@@ -3080,7 +3295,8 @@ void CityRenderer::applyLandmarkGlow(const RenderOptions& options, RenderStats& 
     gl::BindFramebuffer(GL_FRAMEBUFFER, static_cast<GLuint>(target));
     landmarkGlowShader_.use();
     landmarkGlowShader_.set("uScene", 0);
-    landmarkGlowShader_.set("uStrength", options.light.darkness * (0.65f + options.atmosphere.mist * 0.35f));
+    landmarkGlowShader_.set("uStrength", options.light.darkness * ((monument ? 0.65f : 0.28f) + options.atmosphere.mist * 0.15f));
+    landmarkGlowShader_.set("uHighlightRange", monument ? Vec2{0.32f, 0.85f} : Vec2{0.65f, 0.95f});
     bindTexture(0, glowTexture_);
     glDisable(GL_DEPTH_TEST);
     glDepthMask(GL_FALSE);
@@ -3189,25 +3405,41 @@ void CityRenderer::drawLampHalos(const Camera& camera, const Mat4& viewProjectio
 void CityRenderer::drawPrecipitation(const Camera& camera, const Mat4& viewProjection, float seconds, const RenderOptions& options, RenderStats& stats) {
     const Atmosphere& a = options.atmosphere;
     const Axes axes = axesOf(camera);
-    // A box between the eye and what it looks at, as large as the view is.
-    const float box = std::clamp(camera.distance * 1.1f, 40.0f, 420.0f), scale = box / 60;
-    const Vec3 centre = camera.eye() + axes.forward * (camera.distance * 0.55f);
-    const Vec3 wind = Vec3{1.5f, 0, -1.0f} * (a.wind * 1.2f); // engine.script's windVelocity
-    for (const bool snow : {false, true}) {
+    GLint viewport[4];
+    glGetIntegerv(GL_VIEWPORT, viewport);
+    const float pixelScale = 2.0f * std::tan(camera.fovY * 0.5f) / static_cast<float>(std::max(1, viewport[3]));
+    const Vec3 wind = Vec3{1.5f, 0, -1.0f} * (a.wind * 1.2f);
+    // A near curtain retains fine drops; a second volume carries the shower
+    // across the city. Snow keeps its own slower, single volume.
+    for (int layer = 0; layer < 3; ++layer) {
+        const bool snow = layer == 2;
         const float amount = snow ? a.snow : a.rain;
         if (amount <= 0.01f) continue;
-        const int drops = static_cast<int>(static_cast<float>(kFallDrops) * std::min(1.0f, amount));
+        const float box = snow ? std::clamp(camera.distance * 1.1f, 40.0f, 420.0f) :
+                          layer == 0 ? 65.0f : std::clamp(camera.distance * 0.95f, 110.0f, 1100.0f);
+        const Vec3 centre = snow ? camera.eye() + axes.forward * (camera.distance * 0.55f) :
+                            layer == 0 ? camera.eye() + axes.forward * 30.0f :
+                            camera.eye() + axes.forward * (camera.distance * 0.65f);
+        const float nearShare = 0.50f * std::clamp((300.0f - camera.distance) / 210.0f, 0.0f, 1.0f);
+        const float density = snow ? amount : std::pow(amount, 0.75f) * (layer == 0 ? nearShare : 1.0f);
+        const int drops = static_cast<int>(static_cast<float>(kFallDrops) * std::min(1.0f, density));
         setCommon(fallShader_, viewProjection, camera, options, false);
         fallShader_.set("uBoxOrigin", centre - Vec3{box, box, box} * 0.5f);
         fallShader_.set("uBox", box);
-        const Vec3 velocity = snow ? Vec3{0, -1.1f, 0} + wind * 0.6f : Vec3{0, -9.5f, 0} * scale + wind * (0.5f * scale);
+        // Physical speed and size stay independent of zoom. Storm wind bends
+        // the streaks more strongly, with slow continuous gusts.
+        const float gustOffset = -0.22f / 0.73f * std::cos(seconds * 0.73f) - 0.12f / 1.31f * std::cos(seconds * 1.31f);
+        const Vec3 velocity = snow ? Vec3{0, -1.1f, 0} + wind * 0.6f :
+                              Vec3{0, -17.0f - amount * 7.0f, 0} + wind * 1.4f;
         fallShader_.set("uVelocity", velocity);
-        fallShader_.set("uTime", std::fmod(seconds, 3600.0f));
-        fallShader_.set("uSize", snow ? Vec2{0, 0.025f} : Vec2{0.55f * scale, 0.016f * scale});
+        fallShader_.set("uGustOffset", wind * (1.4f * gustOffset));
+        fallShader_.set("uPixelScale", pixelScale);
+        fallShader_.set("uTime", seconds + (layer == 1 ? 137.0f : 0.0f));
+        fallShader_.set("uSize", snow ? Vec2{0, 0.025f} : Vec2{0.12f + amount * 0.10f, 0.009f});
         fallShader_.set("uSnow", snow ? 1 : 0);
         fallShader_.set("uRight", axes.right);
         fallShader_.set("uUp", axes.up);
-        fallShader_.set("uOpacity", snow ? 0.9f : 0.32f + 0.2f * amount);
+        fallShader_.set("uOpacity", snow ? 0.9f : layer == 0 ? 0.26f : 0.38f);
         glEnable(GL_BLEND);
         glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
         glDepthMask(GL_FALSE);

@@ -10,6 +10,60 @@ These rules protect the project. A contribution that breaks one is refused.
 - Do not help anyone to obtain the game without buying it, to bypass its protection, or to use add-ons they do not own.
 - State the origin and licence of any code that you did not write.
 
+## Building from source
+
+Players download OpenCiM from the [releases](https://github.com/VHSMODDING/OpenCIM/releases); building is only needed to work on it. You need CMake 3.24+, a C++20 compiler, Git and, for the first build, Internet access: the build downloads SDL3, Dear ImGui, miniaudio and doctest. Run the commands below from the repository root.
+
+### macOS
+
+Install Apple's Command Line Tools and CMake if needed, then run from the repository root:
+
+```sh
+xcode-select --install
+./scripts/build.sh
+./build/opencim
+```
+
+### Linux
+
+On Debian or Ubuntu, install the development packages first:
+
+```sh
+sudo apt install build-essential cmake git zlib1g-dev libgl1-mesa-dev libx11-dev libxext-dev \
+  libxrandr-dev libxcursor-dev libxfixes-dev libxi-dev libxss-dev libxtst-dev libxkbcommon-dev libwayland-dev \
+  wayland-protocols libegl1-mesa-dev libdbus-1-dev libudev-dev
+```
+
+Then build and launch:
+
+```sh
+./scripts/build.sh
+./build/opencim
+```
+
+### Windows
+
+Install Git, CMake 3.24+ and Visual Studio 2022 (or its Build Tools) with the **Desktop development with C++** workload, including MSVC and the Windows SDK. Open **Developer PowerShell for VS 2022** in the repository root, then build for x64 and launch:
+
+```powershell
+.\scripts\build.ps1 -A x64 -DOPENCIM_BUNDLED_ZLIB=ON
+.\build\Release\opencim.exe --original-ui
+```
+
+The script downloads the dependencies, including zlib, and runs the tests. A graphics driver with OpenGL 4.1 support is required.
+
+The build scripts also run the test suite. To configure and build manually:
+
+```sh
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build --config Release --parallel
+ctest --test-dir build -C Release --output-on-failure
+```
+
+## Releases
+
+A tag `vX.Y.Z` pushed to GitHub runs `.github/workflows/release.yml`: it builds `OpenCiM.app` for Apple Silicon and the Windows folder, each with `content`, and publishes them with the notes of `.github/release-notes.md`. Update the version in `CMakeLists.txt` and the notes before tagging.
+
 ## Facts about formats
 
 Do not guess. Each statement in `docs/formats` is one of:

@@ -69,6 +69,71 @@ double coveredRoadShare(const City& city) {
 
 TEST_SUITE("installation") {
 
+TEST_CASE("realistic time lets visible pedestrians finish long walks") {
+    const Vfs* vfs = game();
+    if (!vfs) return;
+    const City city = City::load(*vfs, "metro/maps/helsinki.grid");
+    Simulation::Options options;
+    options.presimulate = false;
+    options.realisticCity = true;
+    Simulation simulation(*vfs, city, options);
+    simulation.citizens().setDate(719529, 1440);
+    simulation.citizens().setClock(12, DayInfo{});
+    std::size_t premature = 0, longWalks = 0, completed = 0;
+    for (int second = 0; second < 180; ++second) {
+        std::set<std::uint32_t> before, unfinished, after;
+        for (const auto& person : simulation.pedestrians().people()) {
+            if (person.citizen == Pedestrians::kStroller) continue;
+            before.insert(person.serial);
+            // Three grid cells cannot be crossed in the next second. Their
+            // disappearance would be a forced arrival, not a completed walk.
+            if (person.path.size() >= 3) unfinished.insert(person.serial);
+        }
+        simulation.update(1);
+        for (const auto& person : simulation.pedestrians().people()) {
+            after.insert(person.serial);
+            if (person.citizen != Pedestrians::kStroller && person.age > 91) ++longWalks;
+        }
+        for (auto serial : unfinished) premature += !after.contains(serial);
+        for (auto serial : before) completed += !after.contains(serial);
+    }
+    CHECK(premature == 0);
+    CHECK(longWalks > 0);
+    CHECK(completed > 0); // actual arrivals still remove the visible person
+}
+
+TEST_CASE("character walks loop continuously without their shoes sinking below ground") {
+    const Vfs* vfs = game();
+    if (!vfs) return;
+    std::size_t checked = 0;
+    for (const auto& [path, file] : vfs->files()) {
+        if (path.find("/characters/") == std::string::npos || !path.ends_with(".object")) continue;
+        const std::string script = stripExtension(path) + ".script";
+        if (!vfs->exists(script)) continue;
+        bool walking = false;
+        for (const auto& call : scanCalls(vfs->readText(script)))
+            if (call.function == "loadAnimation" && !call.args.empty())
+                if (const auto* name = std::get_if<std::string>(&call.args[0]); name && *name == "walk") walking = true;
+        if (!walking) continue;
+        INFO(path);
+        const WalkCycle cycle = WalkCycle::load(*vfs, path);
+        REQUIRE(cycle.frames.size() == WalkCycle::kFrames);
+        float largestStep = 0, seam = 0, lowest = 0;
+        for (std::size_t f = 0; f < cycle.frames.size(); ++f)
+            for (std::size_t v = 0; v < cycle.frames[f].size(); ++v) {
+                const Vec3 p = cycle.frames[f][v].position;
+                lowest = std::min(lowest, p.y);
+                const float delta = length(p - cycle.frames[(f + 1) % cycle.frames.size()][v].position);
+                if (f + 1 == cycle.frames.size()) seam = std::max(seam, delta);
+                else largestStep = std::max(largestStep, delta);
+            }
+        CHECK(lowest >= -0.00001f);
+        CHECK(seam <= largestStep * 2.0f + 0.02f);
+        ++checked;
+    }
+    CHECK(checked >= 14);
+}
+
 TEST_CASE("every file decompresses and every known format parses") {
     const Vfs* vfs = game();
     if (!vfs) return;
@@ -308,7 +373,7 @@ TEST_CASE("bus lines of the saved games run again") {
 TEST_CASE("running costs are those of the saved companies") {
     const Vfs* vfs = game();
     if (!vfs) return;
-    std::size_t accounts = 0, vehicles = 0, stops = 0;
+    std::size_t accounts = 0, vehicles = 0, stops = 0, changed = 0;
     for (const MapInfo& m : listMaps(*vfs)) {
         if (!m.scenario) continue;
         const City city = City::load(*vfs, m.path);
@@ -318,12 +383,13 @@ TEST_CASE("running costs are those of the saved companies") {
         INFO(m.path);
         CHECK(saved->unknown.empty());
         vehicles += saved->sameVehicleCosts();
-        stops += saved->game.stopUpkeep == saved->computed.stopUpkeep;
+        if (saved->game.stopUpkeep == saved->computed.stopUpkeep) ++stops;
+        else if (saved->changedSince) ++changed; // stops built or taken away after the month was closed
     }
-    MESSAGE(accounts << " saved companies, vehicle costs equal in " << vehicles << ", stop costs in " << stops);
+    MESSAGE(accounts << " saved companies, vehicle costs equal in " << vehicles << ", stop costs in " << stops << ", others changed since " << changed);
     CHECK(accounts >= 14);
     CHECK(vehicles == accounts);
-    CHECK(stops + 3 >= accounts); // stops were built or taken away after the month was closed
+    CHECK(stops + changed == accounts);
 }
 
 TEST_CASE("a saved company earns and pays every month") {
@@ -538,15 +604,18 @@ TEST_CASE("rails laid round a block carry a new tram line") {
     std::size_t pieces = 0;
     Money spent = 0;
     for (std::size_t i = 0; i < 4; ++i) {
-        const RailLayout::Plan plan = simulation.planRails(corners[i], corners[(i + 1) % 4]);
+        const MetroLayout::Plan plan = simulation.planRails(corners[i], corners[(i + 1) % 4]);
         INFO(i << ": " << plan.refusal);
         REQUIRE(plan.refusal.empty());
-        pieces += plan.changes.size();
-        spent += simulation.railsPrice(plan);
-        // hoverinfo.script: the class of each new piece; the road under it stays.
-        Money expected = 0;
-        for (const auto& change : plan.changes) expected += simulation.company().price(MetroLayout::price(*change.piece.def));
-        if (i == 0) CHECK(simulation.railsPrice(plan) == expected);
+        pieces += plan.pieces.size();
+        spent += simulation.metroPrice(plan);
+        // FUN_100f5520: the rails of the road under each node (small, large or
+        // avenue); the roads stay, only rails already there are replaced.
+        for (const auto& piece : plan.pieces) CHECK(isTramTrack(*piece.def));
+        for (const std::uint32_t id : plan.removed) { // rails joined, and props in the way (GRID_ITEM_OPTIONAL, FUN_100ba2e0)
+            const ObjectDef& gone = *simulation.standing(id)->def;
+            CHECK((isTramTrack(gone) || gone.optional));
+        }
         REQUIRE(simulation.layRails(corners[i], corners[(i + 1) % 4]));
     }
     CHECK(simulation.company().money() == before - spent);
@@ -930,7 +999,10 @@ TEST_CASE("a new line can be built in a city") {
     CHECK(simulation.runningCosts().energy == costs.energy);
     CHECK(simulation.fleetValue() == value + transit.types()[type].price);
     for (int i = 0; i < 400; ++i) simulation.update(1);
-    CHECK(transit.line(line)->carried > 20);
+    // Both buses start together from the first stop (linepanel.script only
+    // calls $line.addVehicle), so the second follows the first and finds the
+    // stops empty: about 5 passengers every 50 s, all in the first bus.
+    CHECK(transit.line(line)->carried >= 15);
     CHECK(transit.depot().front().condition == 1); // no wear in the depot
     simulation.removeLine(line);
     CHECK(transit.stats().aboard + transit.stats().waiting == 0);
@@ -1571,6 +1643,42 @@ TEST_CASE("the query tool picks people and cars and the secondary view follows t
         const auto still = grid->view()->target;
         run(2);
         CHECK(length(grid->view()->target - still) < 1);
+        picked = true;
+    }
+    CHECK(picked);
+
+    // A train, plane or ship of the city's own: a vehicle without passengers,
+    // whose view gives its model's name (secondaryview.script).
+    picked = false;
+    for (int tries = 0; tries < 60 && !picked; ++tries) {
+        const auto& all = sim.world().vehicles();
+        const auto v = std::find_if(all.begin(), all.end(), [](const WorldVehicles::Vehicle& w) {
+            return w.phase == WorldVehicles::Phase::Running && w.kind != WorldVehicles::Kind::Airplane && w.s > w.length() && w.s < w.total;
+        });
+        if (v == all.end()) {
+            run(5);
+            continue;
+        }
+        const std::uint32_t id = v->id;
+        look(sim.world().middle(*v));
+        const auto* now = sim.world().find(id);
+        if (!now) continue;
+        const auto at = onScreen(sim.world().middle(*now) + Vec3{0, 2, 0});
+        if (!at) {
+            run(1);
+            continue;
+        }
+        click(*at);
+        const auto target = std::dynamic_pointer_cast<ui::GridWorldVehicle>(eval("MAIN.$secondaryView.$secondaryCamera.target").object());
+        if (!target) {
+            run(1);
+            continue;
+        }
+        const std::string name = eval("MAIN.$secondaryView.$infoItemMap[\"name\"].$text.text").toString();
+        MESSAGE("city vehicle " << target->id << " (" << target->model() << "): " << name);
+        CHECK(target->id == id);
+        CHECK(!name.empty());
+        CHECK(name != "-");
         picked = true;
     }
     CHECK(picked);
@@ -2310,6 +2418,154 @@ TEST_CASE("existing stop labels and shelters can be clicked to extend a line") {
     std::filesystem::remove_all(user);
 }
 
+TEST_CASE("tram rails are laid off the roads, on open ground") {
+    const Vfs* vfs = game();
+    if (!vfs) return;
+    const City city = City::load(*vfs, "metro/maps/berlin.grid");
+    Simulation simulation(*vfs, city);
+    simulation.company().setMoney(100000000);
+    MetroLayout::RoadTool tool;
+    tool.road = MetroLayout::Road::Tram;
+    // Somewhere near the middle where the ground is free for 48 cells along x.
+    const float cs = city.map.cellSize;
+    const Vec3 middle = city.center();
+    std::optional<MetroLayout::Plan> found;
+    Vec3 from, to;
+    for (int r = 0; r < 120 && !found; r += 4)
+        for (int a = 0; a < 16 && !found; ++a) {
+            const float angle = static_cast<float>(a) * 3.14159f / 8;
+            from = middle + Vec3{std::cos(angle) * static_cast<float>(r) * cs * 2, 0, std::sin(angle) * static_cast<float>(r) * cs * 2};
+            to = from + Vec3{48 * cs, 0, 0};
+            MetroLayout::Plan plan = simulation.planRoad(from, to, tool);
+            const bool alone = std::all_of(plan.pieces.begin(), plan.pieces.end(), [&](const MetroLayout::Piece& p) {
+                const auto& cell = city.map.cell(static_cast<std::uint32_t>(p.x + 1), static_cast<std::uint32_t>(p.z + 1));
+                return cell.coverMask() == 0 && p.def->name.starts_with("tram_small");
+            });
+            if (plan.refusal.empty() && plan.pieces.size() >= 10 && alone) found = plan;
+        }
+    REQUIRE(found);
+    for (const auto& piece : found->pieces) CHECK(piece.def->type == "GRID_ITEM_SMALL_TRAM");
+    // A diagonal way uses the diagonal pieces.
+    const MetroLayout::Plan diagonal = simulation.planRoad(from, from + Vec3{24 * cs, 0, 24 * cs}, tool);
+    bool diag = false;
+    for (const auto& piece : diagonal.pieces) diag = diag || piece.def->name.find("diag") != std::string::npos;
+    CHECK(diag);
+
+    const std::size_t lanesBefore = simulation.network().lanes().size();
+    REQUIRE(simulation.buildMetro(*found));
+    std::size_t tramLanes = 0;
+    for (std::size_t i = lanesBefore; i < simulation.network().lanes().size(); ++i)
+        tramLanes += simulation.network().lanes()[i].way == RoadNetwork::Tram;
+    CHECK(tramLanes >= found->pieces.size());
+    // The rails carry places for tram stops (GRID_PATH_STOP on the straight pieces).
+    CHECK(simulation.transit().nearestSite((from + to) * 0.5f, 20, RoadNetwork::Tram) != Transit::kNone);
+}
+
+TEST_CASE("tram stops can be clicked to make a tram line") {
+    Vfs* vfs = game();
+    if (!vfs) return;
+    const auto user = std::filesystem::temp_directory_path() / "opencim-test-tram-stops";
+    std::filesystem::remove_all(user);
+    std::filesystem::create_directories(user);
+    std::string file = GraphicsSettings{}.writeTo(vfs->readText("metro/defaults/settings.script"));
+    file.replace(file.find("$language = \"\""), 14, "$language = \"en_US\"");
+    std::ofstream(user / "settings.script", std::ios::binary) << file;
+    {
+        ui::UiEngine engine(*vfs, user);
+        engine.start(1440, 900);
+        const auto run = [&](double seconds) {
+            for (double t = 0; t < seconds; t += 1.0 / 30) engine.update(1.0 / 30);
+        };
+        int evaluated = 0;
+        const auto eval = [&](const std::string& e) {
+            return engine.interpreter().evaluate("return (" + e + ");", "test#tramstop" + std::to_string(++evaluated), nullptr);
+        };
+        run(12);
+        REQUIRE(engine.act("click:New game"));
+        run(2);
+        REQUIRE(engine.act("click:Sandbox"));
+        run(3);
+        REQUIRE(engine.act("click:Helsinki"));
+        REQUIRE(engine.act("click:START"));
+        run(40);
+        REQUIRE(engine.act("click:Play"));
+        run(3);
+        const auto grid = engine.grid();
+        REQUIRE(grid);
+        Simulation& sim = *grid->simulation();
+        sim.company().setMoney(100000000);
+        const City& city = *grid->city();
+        const auto view = grid->view();
+        REQUIRE(view);
+        // Rails between two junctions of small roads in a straight line, near the view.
+        std::vector<Vec3> junctions;
+        for (const Placement& p : city.placements)
+            if (p.def->name.starts_with("road_small_junction")) junctions.push_back(p.position);
+        std::sort(junctions.begin(), junctions.end(), [&](Vec3 a, Vec3 b) { return Transit::distance(a, view->target) < Transit::distance(b, view->target); });
+        std::optional<std::pair<Vec3, Vec3>> ends;
+        for (std::size_t i = 0; i < junctions.size() && i < 200 && !ends; ++i)
+            for (std::size_t j = 0; j < junctions.size() && j < 200 && !ends; ++j) {
+                const Vec3 a = junctions[i], b = junctions[j];
+                if (std::abs(a.z - b.z) < 0.5f && b.x - a.x > 60 && b.x - a.x < 200 && sim.planRails(a, b).refusal.empty()) ends = {a, b};
+            }
+        REQUIRE(ends);
+        REQUIRE(sim.layRails(ends->first, ends->second));
+        grid->changed({});
+        const auto& transit = sim.transit();
+        const Vec3 along = ends->second - ends->first;
+        const std::uint32_t first = transit.nearestSite(ends->first + along * 0.25f, 30, RoadNetwork::Tram);
+        const std::uint32_t second = transit.nearestSite(ends->first + along * 0.75f, 30, RoadNetwork::Tram);
+        REQUIRE(first != Transit::kNone);
+        REQUIRE(second != Transit::kNone);
+        REQUIRE(first != second);
+        REQUIRE(grid->buildStop(first, 0, "First"));
+        REQUIRE(grid->buildStop(second, 0, "Second"));
+
+        eval("MAIN.$linepanel.selectType(1)");
+        eval("MAIN.$linepanel.createNewLine()");
+        eval("MAIN.$linepanel.toggleAddStop()");
+        const auto line = std::dynamic_pointer_cast<ui::GridLine>(eval("MAIN.$player.toolLine").object());
+        REQUIRE(line);
+        REQUIRE(line->line());
+        CHECK(line->line()->transport == RoadNetwork::Tram);
+        const auto click = [&](std::uint32_t site) {
+            const Vec3 pos = grid->toScript(transit.sites()[site].position);
+            eval("MAIN.$gameUI.setCameraPos(" + std::to_string(pos.x) + ", " + std::to_string(pos.z) + ", true)");
+            run(1);
+            const auto marker = grid->project(transit.sites()[site].position + Vec3{0, 2, 0});
+            REQUIRE(marker);
+            engine.mouseMove(marker->first, marker->second);
+            engine.mouseButton(0, true);
+            engine.mouseButton(0, false);
+            run(0.5);
+        };
+        click(first);
+        REQUIRE(line->line()->stops.size() == 1);
+        // The second by its model, beside the rails, not by its marker.
+        {
+            const Vec3 pos = grid->toScript(transit.sites()[second].position);
+            eval("MAIN.$gameUI.setCameraPos(" + std::to_string(pos.x) + ", " + std::to_string(pos.z) + ", true)");
+            run(1);
+            const auto a = sim.stopAgent(second, transit.stops()[second].look);
+            REQUIRE(a);
+            const ObjectDef& def = *sim.kinds()[a->kind].def;
+            const float side = std::max(1.5f, static_cast<float>(def.width) * city.map.cellSize / 2 - 0.5f);
+            const Vec3 beside = a->position + Vec3{std::cos(a->yaw) * side, 0, -std::sin(a->yaw) * side};
+            const auto point = grid->project({beside.x, city.groundHeight(beside.x, beside.z), beside.z});
+            REQUIRE(point);
+            INFO("model " << def.name << " " << def.width << "x" << def.length << ", " << side << " m from the rails");
+            engine.mouseMove(point->first, point->second);
+            engine.mouseButton(0, true);
+            engine.mouseButton(0, false);
+            run(0.5);
+            REQUIRE(line->line()->stops.size() == 2);
+        }
+        CHECK(line->line()->stops.back() == second);
+        for (const auto& error : engine.interpreter().errors()) FAIL_CHECK(error);
+    }
+    std::filesystem::remove_all(user);
+}
+
 TEST_CASE("in a sandbox game the build menu's dock and heliport are placed with the mouse") {
     Vfs* vfs = game();
     if (!vfs) return;
@@ -2773,21 +3029,254 @@ $grid.vehicles.enabled = true;
     CHECK(in.errors().empty());
 }
 
-TEST_CASE("Paris keeps river traffic without ocean cargo ships" * doctest::test_suite("installation")) {
+TEST_CASE("tram rails of the saved games are the pieces the rails tool gives for their connections") {
     const Vfs* vfs = game();
     if (!vfs) return;
-    const City city = City::load(*vfs, "addons/paris/maps/paris.grid");
-    REQUIRE(city.location.region == "france");
-    Simulation sim(*vfs, city);
-    CHECK(sim.setWorldVehicles(WorldVehicles::Kind::Boat,
-          {{"cargo-ship-01"}, {"cargo-ship-02"}, {"tug-01-a"},
-           {"tug-01-a", "tug-01-b"}, {"tug-01-a", "tug-01-c"}}) == 3);
-    const auto& choices = sim.world().compositions(WorldVehicles::Kind::Boat);
-    REQUIRE(choices.size() == 3);
-    CHECK(choices[0].size() == 1);
-    CHECK(choices[1].size() == 2);
-    CHECK(choices[2].size() == 2);
-    for (const auto& choice : choices)
-        for (const auto& unit : choice)
-            CHECK(sim.kinds()[unit.kind].def->name.starts_with("tug-01-"));
+    std::size_t same = 0, total = 0, aligned = 0, onRoad = 0, roadOk = 0;
+    for (const char* path : {"metro/maps/scenario12/map.grid", "addons/munich/maps/germany03/map.grid"}) {
+        const City city = City::load(*vfs, path);
+        const MetroLayout layout(city);
+        for (const GridMap::Item& item : city.map.items) {
+            const ObjectDef* def = city.catalog.find(city.map.names[item.name]);
+            const int type = def ? MetroLayout::wayType(def->type) : 0;
+            if (type < 10 || type > 12 || def->stop || def->generatedDiagonal || !def->connections) continue;
+            ++total;
+            const auto m = layout.roadModel(type, def->variation, MetroLayout::turn32(def->connections, item.rotation),
+                                            MetroLayout::turn32(def->connections2, item.rotation), def->keyFlags);
+            const auto [nx, nz] = MetroLayout::wayNodeOf(*def, item.rotation, item.x, item.z);
+            aligned += nx % 4 == 0 && nz % 4 == 0;
+            same += m && m->def == def && MetroLayout::wayCornerOf(*m->def, m->rotation, nx, nz) == std::pair<int, int>{item.x, item.z};
+            if (m && m->def != def) MESSAGE(def->name << " -> " << m->def->name);
+            if (!m) MESSAGE(def->name << " no model");
+            if (type > 10) {
+                ++onRoad;
+                bool found = false;
+                for (const std::uint32_t road : layout.roadsAt(nx, nz))
+                    found = found || MetroLayout::wayType(layout.defOf(road)->type) == type - 6;
+                roadOk += found;
+            }
+        }
+    }
+    MESSAGE(same << " of " << total << ", aligned " << aligned << ", on roads " << roadOk << " of " << onRoad);
+    CHECK(total > 100);
+    CHECK(same == total);
+}
+
+TEST_CASE("stations of the saved games are placed back where the place tool puts them") {
+    const Vfs* vfs = game();
+    if (!vfs) return;
+    std::size_t same = 0, total = 0;
+    for (const char* path : {"metro/maps/scenario07/map.grid", "addons/munich/maps/germany04/map.grid"}) {
+        const City city = City::load(*vfs, path);
+        const float cs = city.map.cellSize;
+        for (const GridMap::Item& item : city.map.items) {
+            const ObjectDef* def = city.catalog.find(city.map.names[item.name]);
+            if (!def || def->type != "GRID_ITEM_METRO_STATION") continue;
+            ++total;
+            const int w = item.rotation & 1 ? def->length : def->width, l = item.rotation & 1 ? def->width : def->length;
+            // Some cell of the station's middle 4 by 4 puts it back exactly.
+            bool found = false;
+            for (int dz = 0; dz < 4 && !found; ++dz)
+                for (int dx = 0; dx < 4 && !found; ++dx) {
+                    const Vec3 pointer{(static_cast<float>(item.x + (w >> 1) + dx) + 0.5f) * cs, 0, (static_cast<float>(item.z + (l >> 1) + dz) + 0.5f) * cs};
+                    found = MetroLayout::stationCorner(*def, pointer, item.rotation, cs) == std::pair<int, int>{item.x, item.z};
+                }
+            same += found;
+        }
+    }
+    MESSAGE(same << " of " << total);
+    CHECK(total >= 10);
+    CHECK(same == total);
+}
+
+TEST_CASE("the stop tool takes the straight road under the pointer, on its side") {
+    const Vfs* vfs = game();
+    if (!vfs) return;
+    const City city = City::load(*vfs, "metro/maps/berlin.grid");
+    Simulation simulation(*vfs, city);
+    const float cs = city.map.cellSize;
+    std::size_t straight = 0, sides = 0, junctions = 0;
+    for (const Placement& p : city.placements) {
+        if (p.def->name == "road_small_basic" && straight < 20) {
+            // Each half of a straight small road has its own place, on that side.
+            const float c = std::cos(p.yaw), s = std::sin(p.yaw);
+            const Vec3 across{-s * cs, 0, c * cs}; // across the road (the road runs along x before turning)
+            const std::uint32_t a = simulation.stopSiteAt(p.position + across, RoadNetwork::Road);
+            const std::uint32_t b = simulation.stopSiteAt(p.position - across, RoadNetwork::Road);
+            if (a == Transit::kNone || b == Transit::kNone) continue;
+            ++straight;
+            sides += a != b;
+        } else if (p.def->name.starts_with("road_small_junction") && !(p.def->connections & 0xAA) && junctions < 20) {
+            // (the diagonal junctions overlap straight diagonal roads, which take stops)
+            ++junctions;
+            CHECK(simulation.stopSiteAt(p.position, RoadNetwork::Road) == Transit::kNone);
+        }
+    }
+    CHECK(straight >= 10);
+    CHECK(sides == straight);
+    CHECK(junctions >= 10);
+    // Far from any road: nothing, where the old tool took a place up to 15 m away.
+    CHECK(simulation.stopSiteAt(Vec3{-100, 0, -100}, RoadNetwork::Road) == Transit::kNone);
+}
+
+TEST_CASE("city boats keep to the water and queue behind each other instead of running through") {
+    const Vfs* vfs = game();
+    for (const char* path : {"metro/maps/amsterdam.grid", "addons/london/maps/london.grid"}) {
+        if (!vfs->exists(path)) continue;
+        const City city = City::load(*vfs, path);
+        Simulation simulation(*vfs, city);
+        const std::size_t made = simulation.setWorldVehicles(WorldVehicles::Kind::Boat, {{"cargo-ship-01"}, {"tug-01-a"}, {"tug-01-a", "tug-01-b"}});
+        simulation.world().setEnabled(true);
+        const WorldVehicles& world = simulation.world();
+        REQUIRE(made == 3);
+        const float cs = city.map.cellSize;
+        std::size_t spawned = 0, offWater = 0, close = 0, samples = 0, boatsClose = 0;
+        (void)cs;
+        std::set<const void*> seen;
+        for (int t = 0; t < 900; ++t) {
+            simulation.update(1);
+            std::vector<Agent> agents;
+            world.appendAgents(agents);
+            for (const auto& v : world.vehicles()) {
+                if (v.kind != WorldVehicles::Kind::Boat) continue;
+                if (seen.insert(&v).second && v.s < 5) ++spawned;
+            }
+            std::vector<Vec3> fronts;
+            for (const auto& v : world.vehicles())
+                if (v.kind == WorldVehicles::Kind::Boat && v.s > 0 && v.s < v.total) {
+                    const std::size_t k = static_cast<std::size_t>(std::upper_bound(v.starts.begin(), v.starts.end(), v.s) - v.starts.begin()) - 1;
+                    fronts.push_back(world.network().position(v.route[k], v.s - v.starts[k]));
+                }
+            for (std::size_t i = 0; i < fronts.size(); ++i)
+                for (std::size_t j = i + 1; j < fronts.size(); ++j)
+                    if (std::hypot(fronts[i].x - fronts[j].x, fronts[i].z - fronts[j].z) < 20) ++boatsClose;
+            for (std::size_t i = 0; i < agents.size(); ++i) {
+                ++samples;
+                const int x = static_cast<int>(agents[i].position.x / cs), z = static_cast<int>(agents[i].position.z / cs);
+                if (x >= 0 && z >= 0 && x < static_cast<int>(city.map.width) && z < static_cast<int>(city.map.depth) && !city.map.cell(static_cast<std::uint32_t>(x), static_cast<std::uint32_t>(z)).water()) ++offWater;
+                for (std::size_t j = i + 1; j < agents.size(); ++j)
+                    if (std::hypot(agents[i].position.x - agents[j].position.x, agents[i].position.z - agents[j].position.z) < 8) ++close;
+            }
+        }
+        MESSAGE(std::string(path) << ": spawned " << spawned << ", off water " << offWater << " of " << samples << ", overlapping pairs " << close << ", boats within 20 m " << boatsClose);
+        CHECK(spawned >= 2);
+        CHECK(offWater == 0);
+        // Before the holding of FUN_1010de50, 98 and 540 overlapping pairs.
+        CHECK(close <= samples / 500);
+    }
+}
+
+TEST_CASE("cargo ships keep off the rivers under low bridges, as in Paris, and still come into Amsterdam") {
+    const Vfs* vfs = game();
+    for (const char* path : {"addons/paris/maps/paris.grid", "metro/maps/amsterdam.grid"}) {
+        if (!vfs || !vfs->exists(path)) continue;
+        const City city = City::load(*vfs, path);
+        Simulation simulation(*vfs, city);
+        // game.script's updateERA gives every city the same boats.
+        simulation.setWorldVehicles(WorldVehicles::Kind::Boat, {{"cargo-ship-01"}, {"cargo-ship-02"}, {"tug-01-a"}, {"tug-01-a", "tug-01-b"}, {"tug-01-a", "tug-01-c"}});
+        simulation.world().setEnabled(true);
+        std::set<const void*> seen;
+        std::size_t tall = 0, small = 0;
+        for (int t = 0; t < 1800; ++t) {
+            simulation.update(1);
+            for (const auto& v : simulation.world().vehicles())
+                if (v.kind == WorldVehicles::Kind::Boat && seen.insert(&v).second && v.s < 5) ++(v.units.front().height > 1 ? tall : small);
+        }
+        MESSAGE(std::string(path) << ": cargo ships " << tall << ", tugs " << small);
+        CHECK(small > 0);
+        if (std::string(path).find("paris") != std::string::npos) CHECK(tall == 0);
+        else CHECK(tall > 0);
+    }
+}
+
+namespace {
+
+/// A unit of a vehicle as a stretch of line between its bumpers.
+struct Body { Vec3 a, b; std::size_t owner; };
+
+Body bodyOf(const Agent& a, std::size_t owner) {
+    const Vec3 f{-std::sin(a.yaw) * std::cos(a.pitch), std::sin(a.pitch), -std::cos(a.yaw) * std::cos(a.pitch)};
+    return {a.position + f * a.front, a.position - f * a.rear, owner};
+}
+
+/// The least distance on the ground between two stretches, sampled.
+float apart(const Body& p, const Body& q) {
+    float best = 1e30f;
+    for (int i = 0; i <= 8; ++i) {
+        const Vec3 x = p.a + (p.b - p.a) * (static_cast<float>(i) / 8);
+        const Vec3 d = q.b - q.a;
+        const float len2 = d.x * d.x + d.z * d.z;
+        const float t = len2 > 0 ? std::clamp(((x.x - q.a.x) * d.x + (x.z - q.a.z) * d.z) / len2, 0.0f, 1.0f) : 0;
+        const Vec3 y = q.a + d * t;
+        if (std::abs(x.y - y.y) > 2.5f) continue; // over or under it
+        best = std::min(best, std::hypot(x.x - y.x, x.z - y.z));
+    }
+    return best;
+}
+
+/// Pairs of units of different vehicles nearer than `clearance`.
+std::size_t overlaps(const std::vector<Body>& bodies, float clearance) {
+    std::size_t n = 0;
+    for (std::size_t i = 0; i < bodies.size(); ++i)
+        for (std::size_t j = i + 1; j < bodies.size(); ++j) {
+            const Body &p = bodies[i], &q = bodies[j];
+            if (p.owner == q.owner) continue;
+            const Vec3 mp = (p.a + p.b) * 0.5f, mq = (q.a + q.b) * 0.5f;
+            const float reach = (length(p.b - p.a) + length(q.b - q.a)) * 0.5f + clearance;
+            if (std::abs(mp.x - mq.x) > reach || std::abs(mp.z - mq.z) > reach) continue;
+            n += apart(p, q) < clearance && apart(q, p) < clearance;
+        }
+    return n;
+}
+
+} // namespace
+
+TEST_SUITE("installation") {
+TEST_CASE("vehicles do not run through each other") {
+    const Vfs* vfs = game();
+    if (!vfs) return;
+    for (const char* path : {"metro/maps/scenario01/map.grid", "metro/maps/amsterdam.grid", "addons/london/maps/london.grid"}) {
+        if (!vfs->exists(path)) continue;
+        const City city = City::load(*vfs, path);
+        Simulation simulation(*vfs, city);
+        simulation.setWorldVehicles(WorldVehicles::Kind::Boat, {{"cargo-ship-01"}, {"cargo-ship-02"}, {"tug-01-a"}, {"tug-01-a", "tug-01-b"}, {"tug-01-a", "tug-01-c"}});
+        simulation.setWorldVehicles(WorldVehicles::Kind::PassengerTrain, {{"diesel-locomotive", "passenger-carriage", "passenger-carriage"}});
+        simulation.setWorldVehicles(WorldVehicles::Kind::CargoTrain, {{"diesel-locomotive", "open-carriage-02", "box-carriage"}});
+        simulation.world().setEnabled(true);
+        std::size_t road = 0, rails = 0, water = 0, roadSamples = 0, worldSamples = 0;
+        for (int t = 0; t < 600; ++t) {
+            simulation.update(1);
+            if (t < 60 || t % 5) continue;
+            std::vector<Body> cars, trains, boats;
+            std::vector<Agent> parts;
+            const auto& all = simulation.traffic().cars();
+            for (std::size_t i = 0; i < all.size(); ++i) {
+                parts.clear();
+                simulation.traffic().appendAgents(all[i], parts);
+                for (const Agent& a : parts) cars.push_back(bodyOf(a, i));
+            }
+            const auto& vehicles = simulation.world().vehicles();
+            parts.clear();
+            simulation.world().appendAgents(parts);
+            std::size_t k = 0;
+            for (std::size_t i = 0; i < vehicles.size(); ++i)
+                for (std::size_t u = 0; u < vehicles[i].units.size(); ++u)
+                    (vehicles[i].kind == WorldVehicles::Kind::Boat ? boats : trains).push_back(bodyOf(parts[k++], i));
+            // Middle lines nearer than a car's width, or a ship's.
+            road += overlaps(cars, 1.0f);
+            rails += overlaps(trains, 2.0f);
+            water += overlaps(boats, 6.0f);
+            roadSamples += cars.size();
+            worldSamples += trains.size() + boats.size();
+        }
+        MESSAGE(std::string(path) << ": road units overlapping " << road << " of " << roadSamples << ", city trains and planes " << rails << ", boats " << water << " of " << worldSamples);
+        // Before: 284, 174 and 266 on the road (lane changes beside each
+        // other), trains meeting head on out of a terminus, boats through
+        // each other where waterways cross. Left: a few boats that stand
+        // across each other's way, where one has to pass.
+        CHECK(road * 1000 < roadSamples);
+        CHECK(rails <= 2);
+        CHECK(water <= 12);
+    }
+}
 }

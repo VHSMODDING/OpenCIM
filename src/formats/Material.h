@@ -9,8 +9,8 @@ namespace ocim {
 
 /// Contents of a .material file. Layout: docs/formats/material.md.
 struct Material {
-    /// Use of the diffuse map's alpha channel, unless the object has a colour
-    /// map: it is then a tint mask, see ObjectDef::colorMap.
+    /// Use of the diffuse map's alpha channel. With a colour map, continuous
+    /// alpha is a tint mask; binary DXT1 transparency still cuts holes.
     enum class Alpha {
         None,
         Test,  ///< cut out
@@ -32,6 +32,12 @@ struct Material {
     bool swapUv() const { return flags & 0x400; }
     /// Drawn on top of another surface at the same height.
     bool decal() const { return flags & 0x200; }
+
+    /// Binary texture alpha is transparency even when a palette also tints
+    /// the object (bicycle spokes, railings). Continuous alpha can be paint.
+    bool cutsOut(bool tintMask = false, bool binaryAlpha = false) const {
+        return alpha == Alpha::Test && (!tintMask || binaryAlpha);
+    }
 
     static Material parse(ByteView data);
 };

@@ -259,6 +259,27 @@ std::uint32_t RailLayout::endPorts(std::uint32_t tile, std::uint32_t port) const
     return alone;
 }
 
+RailLayout::Plan RailLayout::planAt(Vec3 at) const {
+    Plan result;
+    const std::uint32_t tile = tileAt(at);
+    if (tile == kNone) {
+        result.refusal = "Rails are laid on roads.";
+        return result;
+    }
+    const Tile& t = tiles_[tile];
+    if (t.fixed || t.rails) return result;
+    for (std::uint32_t port = 0; port < t.ports.size(); ++port) {
+        const std::uint32_t ports = endPorts(tile, port);
+        if (!(ports & ~(1u << port))) continue; // no way across from this side
+        if (const auto p = piece(tile, ports)) {
+            result.changes.push_back({tile, ports, *p});
+            return result;
+        }
+    }
+    result.refusal = "No rails fit this road.";
+    return result;
+}
+
 RailLayout::Plan RailLayout::plan(Vec3 from, Vec3 to) const {
     Plan result;
     const std::uint32_t start = tileAt(from), goal = tileAt(to);

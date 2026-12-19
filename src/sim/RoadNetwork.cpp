@@ -704,7 +704,10 @@ void RoadNetwork::prepareLandmarks() const {
 std::vector<std::uint32_t> RoadNetwork::route(std::uint32_t from, std::uint32_t to, std::uint32_t variety, const std::vector<std::uint16_t>* queues, bool allowStationTurns, bool allowBufferTurns) const {
     prepareLandmarks();
     using Open = Search::Open;
-    Search& s0 = search_;
+    // One search state per thread: ways may be looked for on several cores
+    // at once (prepareRoutes() first). Entries of another network or search
+    // never carry this search's number, so the state can be shared.
+    thread_local Search s0;
     const auto prepare = [&](std::uint32_t i) {
         if (s0.cached[i] == s0.round) return;
         s0.cached[i] = s0.round;

@@ -20,6 +20,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <tuple>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -36,6 +37,7 @@ public:
     struct Kind {
         const ObjectDef* def = nullptr;
         std::optional<WalkCycle> walk; ///< set for people
+        bool fixed = false;            ///< a piece that stands (rails, tracks, stops, what the player built), not a vehicle
     };
 
     /// The city must outlive the simulation.
@@ -164,19 +166,20 @@ public:
     Company::Ledger runningCosts() const;
     /// Why the last purchase was refused, or "".
     const std::string& refusal() const { return refusal_; }
-    /// Tram rails along the roads between two points, as the build menu's
-    /// "track" tool lays them. Pays for each new piece.
-    RailLayout::Plan planRails(Vec3 from, Vec3 to) const { return rails_->plan(from, to); }
-    const RailLayout& rails() const { return *rails_; }
-    bool layRails(Vec3 from, Vec3 to) { return layRails(rails_->plan(from, to)); }
-    /// Pays for the pieces and lays them. Stops on rails that get replaced go on on the new ones.
-    bool layRails(const RailLayout::Plan& plan);
+    /// Tram rails between two points, as the build menu's rails tool lays
+    /// them (GRIDMODE_LAY_RAILS, FUN_100f83e0): on the roads and off them,
+    /// node by node. Laid and paid with buildMetro.
+    MetroLayout::Plan planRails(Vec3 from, Vec3 to) const;
+    /// The build menu's stop tool (FUN_100f7520): the place for a stop on the
+    /// straight road (way 0) or rails (way 1) under the pointer, on the side of
+    /// the pointer, or Transit::kNone.
+    std::uint32_t stopSiteAt(Vec3 at, int way) const;
+    bool layRails(Vec3 from, Vec3 to) { return buildMetro(planRails(from, to)); }
 
     /// Something that stands in the city, for the tools: an item of the map by
     /// its index in GridMap::items, or a number with one of these bits.
     using Thing = std::uint32_t;
     static constexpr Thing kBuiltThing = MetroLayout::kLaid; ///< a piece of buildMetro
-    static constexpr Thing kRailThing = 0x40000000;          ///< a piece of layRails
     static constexpr Thing kStopThing = 0x20000000;          ///< a stop built since, by its place in the network
     static constexpr Thing kNothing = 0xFFFFFFFF;
     /// Its model and where it stands, or none when it is gone.
@@ -201,12 +204,7 @@ public:
     std::vector<std::pair<std::uint32_t, std::uint32_t>> takeMovedStops() { return std::exchange(movedStops_, {}); }
     /// Marks in the city the ground covered and uncovered by what was built and demolished.
     void settleGround(City& city);
-    /// 20.00 a piece in game.script, before inflation. That it is per piece is assumed.
-    /// What rails cost today, as hoverinfo.script's onHoverConstruct: each new
-    /// piece at the price of its class, less the price of the rails it replaces.
-    /// The road stays: it is still under the rails in the saved games.
-    Money railsPrice(const RailLayout::Plan& plan) const;
-    /// The pieces the player laid that are still there.
+    /// The rails pieces the player laid that are still there.
     std::size_t railPieces() const;
     // Building the metro, as the build menu's metro tools do.
     MetroLayout::Plan planMetro(Vec3 from, Vec3 to, MetroLayout::Kind kind, int level = MetroLayout::kDefaultLevel) const {
@@ -324,14 +322,7 @@ private:
     std::array<int, 2 * kStopLooks> stopPrices_{}, stopUpkeep_{}; ///< by bus or tram, and look
     std::unordered_map<std::uint32_t, int> platformUpkeep_; ///< metro platforms of the map, by stop: their $maintenanceCost
 
-    struct LaidRail {
-        RailPiece piece;
-        std::uint16_t kind = 0;
-        std::uint32_t firstLane = 0, laneCount = 0;
-        bool removed = false;
-    };
     std::unique_ptr<RailLayout> rails_;
-    std::vector<LaidRail> laid_;
     std::unordered_map<const ObjectDef*, std::uint16_t> railKinds_;
 
     struct LaidMetro {
@@ -363,10 +354,12 @@ private:
     void hideItem(std::uint32_t item);
     /// Takes away and adds the pieces of a plan, without paying.
     void build(const MetroLayout::Plan& plan);
-    void build(const RailLayout::Plan& plan);
+    /// Built stops on the lanes of what a plan takes away: the stop, where it is and its way.
+    std::vector<std::tuple<std::uint32_t, Vec3, RoadNetwork::Way>> stopsOnRemoved(const MetroLayout::Plan& plan) const;
+    /// Does the plan lay a piece of that way where the stop is?
+    bool replacedUnder(const MetroLayout::Plan& plan, Vec3 position, RoadNetwork::Way way) const;
     /// Stops that stand on a lane range.
     std::vector<std::uint32_t> stopsOn(std::uint32_t firstLane, std::uint32_t laneCount) const;
-    std::pair<std::uint32_t, std::uint32_t> railLanes(std::uint32_t tile) const;
     void dropStop(std::uint32_t site);
     std::vector<std::pair<std::uint32_t, std::uint32_t>> movedStops_;
     struct GroundChange {

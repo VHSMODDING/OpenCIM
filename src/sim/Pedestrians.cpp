@@ -417,7 +417,8 @@ void Pedestrians::step(float seconds, const std::function<bool(Vec3)>& danger) {
     };
     std::erase_if(people_, [&](const Person& p) {
         if (p.citizen == kStroller) return false;
-        if (p.age < longest_ && (!p.path.empty() || length(goal(p) - p.position) > 0.3f)) return false;
+        // A visible walk ends at its destination, never at a clock deadline.
+        if (!p.path.empty() || length(goal(p) - p.position) > 0.3f) return false;
         arrivals_.push_back(p.citizen);
         return true;
     });
@@ -439,11 +440,17 @@ void Pedestrians::step(float seconds, const std::function<bool(Vec3)>& danger) {
             choose(p);
             if (length(goal(p) - p.position) < 0.05f) continue; // nowhere to go
         }
-        const Vec3 way = goal(p) - p.position;
+        const Vec3 aim = goal(p), way = aim - p.position;
         const float remaining = length(way);
         if (remaining < 1e-4f) continue;
         p.position = p.position + way * (std::min(move, remaining) / remaining);
-        float turn = std::atan2(-way.x, -way.z) - p.yaw;
+        // Walking straight to the same goal, the heading stays the same.
+        if (aim.x != p.aimX || aim.z != p.aimZ) {
+            p.heading = std::atan2(-way.x, -way.z);
+            p.aimX = aim.x;
+            p.aimZ = aim.z;
+        }
+        float turn = p.heading - p.yaw;
         turn -= 2 * kPi * std::round(turn / (2 * kPi));
         p.yaw += turn * std::min(1.0f, seconds * 6);
         p.phase += seconds / m.cycleSeconds;

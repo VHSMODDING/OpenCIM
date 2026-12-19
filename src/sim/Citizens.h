@@ -10,6 +10,7 @@
 #include "sim/Transit.h"
 
 #include <functional>
+#include <optional>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -69,6 +70,8 @@ public:
     /// economy.script: the weight of prices follows the economy.
     void setPriceMultiplier(float m) { priceMultiplier_ = m; }
     void step(float seconds, Traffic& traffic, Pedestrians& pedestrians, Transit& transit);
+    /// The end of a step: those who set out by car in it take their way.
+    void finishLeaving(Traffic& traffic, Pedestrians& pedestrians, Transit& transit);
 
     /// The game's date (days as it counts them), for the opening times of
     /// buildings (Places::open). `dayLength` is the seconds a day lasts: 8.64
@@ -191,7 +194,7 @@ private:
     /// Draws a vehicle for a duty, or an own car (None): a model, -1 for no car.
     std::int16_t drawVehicle(const Citizen& c, Visit duty);
     /// Draws a building by its places, favouring those close to home.
-    std::uint32_t near(const Pool& pool, std::uint32_t home, std::uint8_t kind, Visit visit = Visit::None);
+    std::uint32_t nearHome(const Pool& pool, std::uint32_t home, std::uint8_t kind, Visit visit = Visit::None);
     /// The building takes visitors of that kind today (Places::open).
     bool opened(const Building& b, Visit visit) const;
     /// Realistic time: whether the next stop may be set out for now; if not,
@@ -212,7 +215,26 @@ private:
     void dismiss(Citizen& c);
     void makePlan(Citizen& c);
     std::uint32_t destination(const Citizen& c, Stop stop);
-    void leave(std::uint32_t id, Traffic& traffic, Pedestrians& pedestrians, Transit& transit);
+    /// A citizen setting out, between deciding where and taking a way: the
+    /// car's way is looked for with those of the others setting out in the
+    /// same step, on all the cores.
+    struct Trip {
+        std::uint32_t id = 0;
+        Stop stop = Stop::Home;
+        float cycle = 0, speed = 1, walk = 0;
+        bool close = false;
+        bool own = false;   ///< with the citizen's own car, or on foot or by line
+        bool able = false;  ///< with a vehicle of the employer
+        bool byCar = false; ///< the car is weighed: `route` is its way
+        bool routed = false; ///< `route` is known; else it is looked for from `seed`
+        std::uint32_t seed = 0;
+        std::vector<std::uint32_t> route;
+    };
+    /// Up to the car's way; nothing when the citizen does not set out now.
+    std::optional<Trip> leave(std::uint32_t id, Traffic& traffic, Pedestrians& pedestrians);
+    /// The rest, once the way is known.
+    void setOut(Trip& trip, Traffic& traffic, Pedestrians& pedestrians, Transit& transit);
+    void skipStop(Citizen& c);
     /// Sets out for a stop, if a line goes to the target.
     bool ride(std::uint32_t id, const Transit::Journey& journey, Pedestrians& pedestrians, Transit& transit);
     void arrive(Citizen& c);
@@ -237,6 +259,8 @@ private:
     std::unordered_map<std::uint32_t, std::uint8_t> used_; ///< kinds of line, of those in state FromStop
     std::vector<Ride> rides_;
     Trips trips_;
+    std::vector<Trip> leaving_; ///< setting out by car at the end of this step
+    Traffic::WayBatch carWays_; ///< their ways
     unsigned modelMask_ = ~0u;
     float share_ = 1;
     float priceMultiplier_ = 1;

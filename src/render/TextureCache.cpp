@@ -188,6 +188,59 @@ GLuint TextureCache::array(const std::vector<std::string>& paths) {
     return t.id;
 }
 
+GLuint TextureCache::signMask(const std::string& diffuse, const std::string& emission, SignProfile profile) {
+    if (profile == SignProfile::None) return 0;
+    const std::string key = "sign-mask:" + Vfs::normalise(diffuse) + ":" + Vfs::normalise(emission) + ":" + std::to_string(static_cast<int>(profile));
+    if (const auto it = textures_.find(key); it != textures_.end()) return it->second.id == white_.id ? 0 : it->second.id;
+    try {
+        const DdsImage image = DdsImage::parse(vfs_.read(diffuse));
+        std::size_t level = 0;
+        // Tiny painted restaurant letters disappear when their atlas is
+        // downsampled before masking. Keep those profiles at source detail.
+        const unsigned limit = profile == SignProfile::Billboard || profile == SignProfile::AuthoredShop ? 512 : 1024;
+        while (level + 1 < image.levels.size() && std::max(image.levels[level].width, image.levels[level].height) > limit) ++level;
+        const auto w = image.levels[level].width, h = image.levels[level].height;
+        const Bytes colour = image.toRgba(level);
+        Bytes glow;
+        std::uint32_t ew = 1, eh = 1;
+        if (!emission.empty()) {
+            const DdsImage lights = DdsImage::parse(vfs_.read(emission));
+            glow = lights.toRgba();
+            ew = lights.levels[0].width;
+            eh = lights.levels[0].height;
+        }
+        Bytes mask(static_cast<std::size_t>(w) * h * 4, 0);
+        bool any = false;
+        for (std::uint32_t y = 0; y < h; ++y) for (std::uint32_t x = 0; x < w; ++x) {
+            const std::size_t i = (static_cast<std::size_t>(y) * w + x) * 4;
+            Vec3 lit{};
+            if (!glow.empty()) {
+                const std::size_t j = (static_cast<std::size_t>(y * eh / h) * ew + x * ew / w) * 4;
+                lit = Vec3{float(glow[j]), float(glow[j + 1]), float(glow[j + 2])} * (1.0f / 255);
+            }
+            const Vec3 texel = Vec3{float(colour[i]), float(colour[i + 1]), float(colour[i + 2])} * (1.0f / 255);
+            const float coverage = ocim::signMask(profile, {(x + 0.5f) / w, (y + 0.5f) / h}, texel, lit);
+            mask[i] = static_cast<std::uint8_t>(coverage * 255);
+            mask[i + 3] = 255;
+            any |= mask[i] != 0;
+        }
+        if (!any) { textures_[key] = white_; return 0; }
+        Texture t{0, static_cast<int>(w), static_cast<int>(h)};
+        glGenTextures(1, &t.id);
+        glBindTexture(GL_TEXTURE_2D, t.id);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, t.width, t.height, 0, GL_RGBA, GL_UNSIGNED_BYTE, mask.data());
+        gl::GenerateMipmap(GL_TEXTURE_2D);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        textures_[key] = t;
+        return t.id;
+    } catch (const std::exception& e) {
+        log::warning("sign mask " + diffuse + ": " + e.what());
+        textures_[key] = white_;
+        return 0;
+    }
+}
+
 GLuint TextureCache::buildingWindows(const std::string& specular, int threshold) {
     const std::string key = "building-windows:" + Vfs::normalise(specular) + ":" + std::to_string(threshold);
     if (const auto it = textures_.find(key); it != textures_.end())
@@ -329,6 +382,7 @@ TextureCache::Texture TextureCache::upload(const std::string& path) const {
         img = DdsImage::parse(vfs_.read(path));
     }
     Texture t{0, static_cast<int>(img.levels[0].width), static_cast<int>(img.levels[0].height)};
+    t.binaryAlpha = img.format == DdsImage::Format::Dxt1;
     glGenTextures(1, &t.id);
     glBindTexture(GL_TEXTURE_2D, t.id);
     glPixelStorei(GL_UNPACK_ALIGNMENT, 1);

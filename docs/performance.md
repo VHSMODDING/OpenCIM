@@ -44,3 +44,25 @@ Regression checks compare routes with an independent shortest-path scan,
 exercise congestion and topology changes, and compare spatial queries with
 the former exhaustive vehicle scan. Performance on other CPUs and GPUs needs
 measurement on those machines.
+
+## Paris, realistic city, speed x10 (second pass)
+
+```sh
+build/opencim-cli frames addons/paris/maps/paris.grid 40 realistic x10
+```
+
+| Displayed time | Before | After |
+| --- | ---: | ---: |
+| 10 s | 10.92 ms | 4.62 ms |
+| 20 s | 18.09 ms | 7.22 ms |
+| 30 s | 24.41 ms | 9.44 ms |
+| 40 s | 28.44 ms | 11.43 ms |
+
+- Each car's look ahead is computed for all cars at the start of a step on
+  the worker pool (`core/Parallel`), from the positions at the start of the
+  step; decisions at crossings stay sequential.
+- Cars by segment are a flat linked list (one index per segment and per car).
+- Car route searches of the citizens setting out, and the detours of blocked
+  cars, run as a background `Batch` during the step and are collected at its
+  end. Route search state is per thread.
+- Results do not depend on the number of cores: two runs give the same counts.

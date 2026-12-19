@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 #include "render/Gl.h"
+#include "game/Lighting.h"
 #include "vfs/Vfs.h"
 
 #include <string>
@@ -16,6 +17,7 @@ public:
         GLuint id = 0;
         int width = 0, height = 0;
         GLenum target = GL_TEXTURE_2D;
+        bool binaryAlpha = false; ///< DXT1: transparent holes, not a continuous paint mask
     };
 
     explicit TextureCache(const Vfs& vfs);
@@ -29,6 +31,8 @@ public:
     /// present, otherwise derives one from the diffuse and specular maps.
     /// Returns zero if there is no reliable source for the mask.
     GLuint vehiclePaint(const std::string& diffuse, const std::string& specular, bool infer = true);
+    /// R: sign pixels only; cached once, independent of animation time.
+    GLuint signMask(const std::string& diffuse, const std::string& emission, SignProfile profile);
     /// Bright glass islands in a building's specular map, with a stable seed
     /// shared by each connected pane. The result is cached, or zero on failure.
     GLuint buildingWindows(const std::string& specular, int threshold = 155);

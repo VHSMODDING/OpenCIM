@@ -291,8 +291,7 @@ bool GridPlayer::apply() {
             const auto stop = std::dynamic_pointer_cast<GridStop>(done.added.front());
             built = grid->buildStop(done.site, *stop->planned, names.empty() ? std::string() : names.front().second);
         } else {
-            if (mode_ == kLayRails) built = sim->layRails(done.rails);
-            else if (mode_ == kRemove) built = sim->demolish(done.thing);
+            if (mode_ == kRemove) built = sim->demolish(done.thing);
             else built = sim->buildMetro(done.metro);
             if (built) grid->changed(names);
         }
@@ -400,7 +399,7 @@ void GridPlayer::plan(Project project) {
             }
             for (Agent& a : grid->preview) a.marked = !project_.valid;
             for (const Simulation::Thing t : sim->partsOf(project_.thing, true)) {
-                if (!(t & (Simulation::kBuiltThing | Simulation::kRailThing | Simulation::kStopThing))) {
+                if (!(t & (Simulation::kBuiltThing | Simulation::kStopThing))) {
                     grid->marked.push_back(t);
                     continue;
                 }
@@ -431,14 +430,14 @@ std::optional<Vec3> GridPlayer::pointed() const {
 }
 
 GridPlayer::Project GridPlayer::projectStop() const {
-    constexpr float kReach = 15; // metres from the pointer to the stop (assumed)
     Project p;
     const auto grid = engine.grid();
     const auto at = pointed();
     if (!at) return p;
     const Transit& transit = grid->simulation()->transit();
     const auto look = static_cast<std::uint8_t>(std::clamp<std::int64_t>(whole(*this, "toolType"), 0, Simulation::kStopLooks - 1));
-    const std::uint32_t site = transit.nearestSite(*at, kReach, static_cast<int>(whole(*this, "toolMode")));
+    // FUN_100f7520: on the straight road or rails under the pointer, on its side.
+    const std::uint32_t site = grid->simulation()->stopSiteAt(*at, static_cast<int>(whole(*this, "toolMode")));
     if (site == Transit::kNone) return p;
     const Transit::Stop& there = transit.stops()[site];
     // FUN_100f7520: a stop of another kind replaces the one there.
@@ -455,25 +454,15 @@ GridPlayer::Project GridPlayer::projectStop() const {
 }
 
 GridPlayer::Project GridPlayer::projectRails() const {
+    // GRIDMODE_LAY_RAILS (FUN_100f83e0): one tool on the roads and off them,
+    // node by node as the road tools; before the button goes down it shows
+    // the piece under the pointer.
     Project p;
-    const auto grid = engine.grid();
     const auto at = pointed();
-    if (!at || !start_) return p;
-    const Simulation& sim = *grid->simulation();
-    p.rails = sim.planRails(*start_, *at);
-    p.valid = p.rails.refusal.empty() && !p.rails.changes.empty();
-    for (const auto& change : p.rails.changes) {
-        Placement piece;
-        piece.def = change.piece.def;
-        piece.position = change.piece.position;
-        piece.yaw = change.piece.yaw;
-        p.added.push_back(grid->plannedPiece(piece));
-        if (const std::uint32_t laid = sim.rails().laidOn(change.tile); laid != RailLayout::kNone) {
-            if (const auto old = grid->thing(Simulation::kRailThing | laid)) p.replaced.push_back(old);
-        } else if (const std::uint32_t item = sim.rails().itemOn(change.tile); item != RailLayout::kNone) {
-            if (const auto old = grid->thing(item)) p.replaced.push_back(old);
-        }
-    }
+    if (!at) return p;
+    MetroLayout::RoadTool tool;
+    tool.road = MetroLayout::Road::Tram;
+    show(p, engine.grid()->simulation()->planRoad(start_ ? *start_ : *at, *at, tool));
     return p;
 }
 
@@ -514,13 +503,17 @@ GridPlayer::Project GridPlayer::projectRoad() const {
 GridPlayer::Project GridPlayer::projectTracks() const {
     Project p;
     const auto at = pointed();
-    if (!at || !start_) return p;
+    if (!at) return p;
     const std::int64_t kind = whole(*this, "toolMode"), level = whole(*this, "toolSize");
     // GRIDMETRO_*; toolType is selectTool's variation, 1 for Tokyo's monorail.
     const auto what = kind == 7   ? MetroLayout::Kind::Ground
                       : kind == 9 ? (whole(*this, "toolType") == 1 ? MetroLayout::Kind::Mono : MetroLayout::Kind::Elevated)
                                   : MetroLayout::Kind::Subway;
-    show(p, engine.grid()->simulation()->planMetro(*start_, *at, what, level < 0 ? static_cast<int>(level) : MetroLayout::kDefaultLevel));
+    // Before the button goes down: one length of track from the pointer, to show what the tool lays.
+    const float step = static_cast<float>(MetroLayout::kStep) * engine.grid()->city()->map.cellSize;
+    const Vec3 from = start_ ? *start_ : *at;
+    const Vec3 to = start_ ? *at : Vec3{at->x + step, at->y, at->z};
+    show(p, engine.grid()->simulation()->planMetro(from, to, what, level < 0 ? static_cast<int>(level) : MetroLayout::kDefaultLevel));
     return p;
 }
 
@@ -748,8 +741,7 @@ void GridPlayer::released(int button) {
     if (ready) engine.interpreter().fire(self, "onTryApplyTool");
     if (deciding_) return;
     start_.reset();
-    if (mode_ == kLayRails || (mode_ == kLayTrack && !laysWays())) plan({});
-    else if (laysWays()) aim(true); // the piece under the pointer again
+    if (mode_ == kLayRails || mode_ == kLayTrack || laysWays()) aim(true); // the piece under the pointer again
 }
 
 // The map editor's ground tools (FUN_100fb460, rules in game/Terrain.h).

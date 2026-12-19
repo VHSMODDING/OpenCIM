@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
+#include "core/Parallel.h"
 #include "sim/Agent.h"
 #include "sim/RoadNetwork.h"
 
@@ -68,6 +69,24 @@ public:
     bool depart(std::uint32_t driver, std::uint16_t model, std::vector<std::uint32_t> route, Vec3 tint);
     /// The route a driver would take now, as depart() finds it; empty if there is none.
     std::vector<std::uint32_t> way(std::uint32_t from, std::uint32_t to);
+    /// The same in two steps: the variety of the next driver's way (drawn as
+    /// way() draws it), then the ways of several drivers at once, on all the
+    /// cores, each as way() would give it with that variety.
+    std::uint32_t wayVariety() { return random_.next(); }
+    struct WayAsked { std::uint32_t from = 0, to = 0, variety = 0; };
+    std::vector<std::vector<std::uint32_t>> ways(const std::vector<WayAsked>& asked) const;
+    /// Ways looked for while the simulation goes on, with the standing cars
+    /// as they are now. `found` is ready after `batch.finish()`, which must
+    /// come before the network or the traffic changes again.
+    struct WayBatch {
+        std::vector<WayAsked> asked;
+        std::vector<std::vector<std::uint32_t>> found;
+        std::vector<std::uint16_t> queues;
+        Batch batch;
+    };
+    void askWays(WayBatch& ways) const;
+    /// Blocked cars take the other ways looked for during the step.
+    void takeDetours();
     /// Seconds along a route at the speed limits, for that model.
     float seconds(std::uint16_t model, const std::vector<std::uint32_t>& route) const;
     void step(float seconds);
@@ -82,6 +101,9 @@ public:
     /// Sends a halted vehicle on. False if there is no way. With an
     /// alternative, it takes the nearer of the two places.
     bool proceed(std::uint32_t id, std::uint32_t segment, float halt, std::uint32_t alternative = kNone, float alternativeHalt = 0);
+    /// A halted boat turns round at its dock: it stands at the start of the
+    /// dock's other lane (where both lanes meet), facing the way out.
+    bool turnAround(std::uint32_t id, std::uint32_t segment);
     void remove(std::uint32_t id);
     /// A driver leaves the car after standing `giveUp` seconds (150 by
     /// default), and is there at once after `longest` seconds on the road
@@ -110,6 +132,8 @@ public:
     /// Distance between the front of a car and the rear of the next one on its
     /// path, or a large number.
     float gapAhead(const Car& car, float& leaderSpeed) const;
+    /// The same for the cars beside a lane change, nearer than `best`.
+    float besideGap(const Car& car, float best, float& leaderSpeed) const;
 
 private:
     struct Claim { std::uint32_t car = 0; float since = 0, seen = -10; };
@@ -121,7 +145,27 @@ private:
     void configureSpace();
     void addSpatial(std::uint32_t car, Vec3 point);
     bool nearby(Vec3 point, float radius, const std::function<bool(std::uint32_t)>& test) const;
+    bool nearbyIn(const std::vector<std::vector<std::uint32_t>>& grid, Vec3 point, float radius, const std::function<bool(std::uint32_t)>& test) const;
+    /// On a lane change, or about to take one.
+    bool changing(const Car& c) const;
     float distanceTo(const Car& car, std::size_t pathIndex) const;
+    /// What a car sees ahead before it decides, worked out for every car at
+    /// once at the start of a step, on the other cores: the gap to the next
+    /// car and the segments up to the first crossing it has not reserved.
+    struct Look {
+        float gap = 0, leaderSpeed = 0;
+        std::size_t crossing = 0; ///< path index of that crossing, or the end of the look
+        float start = 0;          ///< metres from the front bumper to its start
+        bool atCrossing = false;  ///< the look stopped at such a crossing
+        bool brake = false;       ///< a lower limit ahead needs full braking
+    };
+    /// From path index `i`, `start` metres ahead: along the segments until a
+    /// crossing whose lanes are not held yet (true) or the end of the look.
+    bool lookAhead(const Car& car, std::size_t& i, float& start, bool& brake) const;
+    /// Calls `visit` for each car whose front is on that segment, by index.
+    template <typename F> void onSegment(std::uint32_t segment, F&& visit) const {
+        for (std::uint32_t k = head_[segment]; k != kNone; k = link_[k]) visit(k);
+    }
     enum class Reservation { Granted, Busy, NoRoom };
     /// Reserves the lanes from path index `entry` up to the first place where
     /// the car could stop without blocking a crossing: all of them or none.
@@ -133,11 +177,17 @@ private:
     std::vector<Model> models_;
     std::vector<float> lengths_; ///< of the models
     std::vector<Car> cars_;
-    std::vector<std::vector<std::uint32_t>> onSegment_; ///< car indices by front segment
+    std::vector<std::uint32_t> head_; ///< by front segment: the first car index there, or kNone
+    std::vector<std::uint32_t> link_; ///< by car index: the next car on the same segment, or kNone
+    std::vector<Look> looks_;          ///< by car index, for the current step
+    WayBatch detourWays_;
+    std::vector<std::pair<std::uint32_t, std::size_t>> detours_; ///< car id, last path index kept
     std::vector<std::uint32_t> used_;
     std::vector<Vec3> positions_; ///< front positions, refreshed with the traffic index
     std::vector<std::vector<std::uint32_t>> spatial_;
     std::vector<std::uint32_t> spatialUsed_;
+    std::vector<std::vector<std::uint32_t>> changingSpatial_; ///< the same, for the cars on a lane change
+    std::vector<std::uint32_t> changingUsed_;
     float spatialX_ = 0, spatialZ_ = 0;
     int spatialWidth_ = 1, spatialDepth_ = 1;
     std::vector<std::uint16_t> holders_; ///< per lane

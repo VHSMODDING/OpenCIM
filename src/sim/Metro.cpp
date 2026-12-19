@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "sim/Metro.h"
+#include "sim/RoadNetwork.h"
 
 #include <algorithm>
 #include <bit>
@@ -270,34 +271,37 @@ std::string MetroLayout::blocked(const Piece& p, const std::unordered_set<std::u
     // FUN_100ba2e0, the terrain part.
     if (p.x < 0 || p.z < 0 || p.x + w > static_cast<int>(city_.map.width) || p.z + l > static_cast<int>(city_.map.depth)) return "Too close to the edge of the map.";
     const auto kind = metroKind(def.type, def.variation);
+    int dry = 0;
+    for (int j = p.z; j < p.z + l; ++j)
+        for (int i = p.x; i < p.x + w; ++i) dry += !city_.map.cell(static_cast<std::uint32_t>(i), static_cast<std::uint32_t>(j)).water();
+    const bool dockOrHeliport = def.type == "GRID_ITEM_DOCK" || def.type == "GRID_ITEM_HELIPORT";
+    // FUN_100ba2e0: a metro station, or a dock or heliport building that covers
+    // the ground, stands with at least half its cells dry; the platform of a
+    // dock (GRID_ITEM_STOP) with at most a quarter.
+    if ((def.type == "GRID_ITEM_METRO_STATION" || (dockOrHeliport && def.covers)) && dry < w * l / 2) return "On water.";
+    if (def.type == "GRID_ITEM_DOCK" && !def.covers && def.stop && dry > w * l / 4) return "The platform must stand on water.";
     if (p.parent == kNone) {
-        int dry = 0;
-        for (int j = p.z; j < p.z + l; ++j)
-            for (int i = p.x; i < p.x + w; ++i) dry += !city_.map.cell(static_cast<std::uint32_t>(i), static_cast<std::uint32_t>(j)).water();
-        const bool groundTrack = kind == Kind::Ground;
-        if ((groundTrack || def.type == "GRID_ITEM_METRO_STATION") && dry < w * l / 2) return "On water.";
+        // FUN_100ba2e0: item types 10 to 13, the tram rails and the ground metro,
+        // when they hang on nothing.
+        const bool groundTrack = kind == Kind::Ground || isTramTrack(def);
+        if (groundTrack && dry < w * l / 2) return "On water.";
         if (groundTrack && std::abs(static_cast<int>(ground(p.x, p.z, w, l)) / 128 - p.height / 128) > 5) return "The ground is too steep.";
-        if (def.tunnel && !def.covers)
-            for (int j = p.z; j < p.z + l; ++j)
-                for (int i = p.x; i < p.x + w; ++i)
-                    if (city_.map.cell(static_cast<std::uint32_t>(i), static_cast<std::uint32_t>(j)).height < p.height + def.height * 256) return "Too close to the surface.";
-        // Docks and heliports stand on land (*assumed*).
-        if ((def.type == "GRID_ITEM_DOCK" || def.type == "GRID_ITEM_HELIPORT") && dry < w * l) return "On water.";
-        if (def.bridge && !def.covers)
-            for (int j = p.z; j < p.z + l; ++j)
-                for (int i = p.x; i < p.x + w; ++i) {
-                    const int g = city_.map.cell(static_cast<std::uint32_t>(i), static_cast<std::uint32_t>(j)).height;
-                    if (g > p.height) return "The ground is too high.";
-                    if (g < p.height - 0xA00) return "Too high above the ground.";
-                }
     }
-    if (def.type == "GRID_ITEM_DOCK" && def.stop)
+    if (def.tunnel && !def.covers)
         for (int j = p.z; j < p.z + l; ++j)
             for (int i = p.x; i < p.x + w; ++i)
-                if (!city_.map.cell(static_cast<std::uint32_t>(i), static_cast<std::uint32_t>(j)).water()) return "The platform must stand on water.";
+                if (city_.map.cell(static_cast<std::uint32_t>(i), static_cast<std::uint32_t>(j)).height < p.height + def.height * 256) return "Too close to the surface.";
+    if (def.bridge && !def.covers)
+        for (int j = p.z; j < p.z + l; ++j)
+            for (int i = p.x; i < p.x + w; ++i) {
+                const int g = city_.map.cell(static_cast<std::uint32_t>(i), static_cast<std::uint32_t>(j)).height;
+                if (g > p.height) return "The ground is too high.";
+                if (g < p.height - 0xA00) return "Too high above the ground.";
+            }
     // What stands there already.
     const int low = p.height - def.negHeight * 256, high = std::max(p.height + def.height * 256, low + 1);
     const bool track = kind.has_value() && !def.stop;
+    const bool tramPiece = isTramTrack(def);
     std::uint32_t way = kNone;
     if (wayType(def.type) && !def.stop) {
         const auto [nx, nz] = wayNodeOf(def, p.rotation, p.x, p.z);
@@ -310,6 +314,13 @@ std::string MetroLayout::blocked(const Piece& p, const std::unordered_set<std::u
             for (const Block& b : it->second) {
                 if (b.low >= high || low >= b.high || replaced.contains(b.id)) continue;
                 if (track && b.track && b.subway == def.tunnel) continue; // pieces of neighbouring nodes
+                if (tramPiece) {
+                    // The rails tool (FUN_100f83e0): GRID_ITEM_DISABLE_TRAM refuses the
+                    // rails; on a road the rails lie on it, at its own node.
+                    const ObjectDef* other = defs_.at(b.id);
+                    if (other->disableTram) return "Trams cannot go there.";
+                    if (const int t = wayType(other->type); b.way == way && t >= 2 && t <= 6 && b.low == low) continue; // FUN_100ea530
+                }
                 if (way != kNone && b.way != kNone && b.way != way) continue; // roads of neighbouring nodes
                 // FUN_100ba2e0: an optional item in the way is taken away.
                 if (b.optional) {
@@ -412,6 +423,24 @@ MetroLayout::Plan MetroLayout::plan(Vec3 from, Vec3 to, Kind kind, int level) co
     std::vector<int> h(n);
     std::vector<std::uint8_t> conn(n);
     std::vector<const Node*> joined(n, nullptr);
+    // FUN_100f93d0, elevated: the height picked under the pointer at the start
+    // and at the end, that of a track there, else 0x100 over what stands
+    // there, else 0x200 over the ground. The nodes between keep the lower of
+    // the two, raised only to clear the ground and what they cross.
+    const auto picked = [&](int nx, int nz) {
+        for (const auto& [k, other] : nodes_)
+            if ((k & 0xFFFFFFFFu) == (key(nx, nz, false, 0) & 0xFFFFFFFFu) && !(k >> 32 & 1)) return other.height;
+        const auto cx = static_cast<std::uint32_t>(std::clamp(nx + kStep / 2, 0, static_cast<int>(city_.map.width) - 1));
+        const auto cz = static_cast<std::uint32_t>(std::clamp(nz + kStep / 2, 0, static_cast<int>(city_.map.depth) - 1));
+        int h = city_.map.cell(cx, cz).height + 0x200;
+        if (const auto it = blocks_.find(cz * city_.map.width + cx); it != blocks_.end())
+            for (const Block& b : it->second)
+                if (!b.optional && !b.subway) h = std::max(h, (b.high + 0x100 + 0x40) & ~0x7F);
+        return h;
+    };
+    const bool raised = kind == Kind::Elevated || kind == Kind::Mono;
+    const int startHeight = raised ? picked(steps.front().x, steps.front().z) : 0;
+    const int endHeight = raised ? picked(steps.back().x, steps.back().z) : 0;
     for (std::size_t i = 0; i < n; ++i) {
         const Step& s = steps[i];
         conn[i] = static_cast<std::uint8_t>((s.back >= 0 ? 1u << s.back : 0u) | (s.forward >= 0 ? 1u << s.forward : 0u));
@@ -439,7 +468,10 @@ MetroLayout::Plan MetroLayout::plan(Vec3 from, Vec3 to, Kind kind, int level) co
         }
         const auto [cx, cz] = cornerOf(*flat->def, flat->rotation, s.x, s.z);
         if (joined[i]) height = joined[i]->height;
-        else if (kind == Kind::Elevated || kind == Kind::Mono) height = above(*flat->def, flat->rotation, cx, cz, elevation(*flat->def, flat->rotation, cx, cz));
+        else if (raised) {
+            const int base = i == 0 ? startHeight : i + 1 == n ? endHeight : std::min(startHeight, endHeight);
+            height = above(*flat->def, flat->rotation, cx, cz, std::max(base, elevation(*flat->def, flat->rotation, cx, cz)));
+        }
         else if (kind == Kind::Ground) {
             const auto [w, l] = extent(*flat->def, flat->rotation);
             height = static_cast<int>(std::lround(ground(cx, cz, w, l) / kRise)) * kRise;
@@ -526,17 +558,21 @@ MetroLayout::Plan MetroLayout::plan(Vec3 from, Vec3 to, Kind kind, int level) co
 }
 
 std::pair<int, int> MetroLayout::stationCorner(const ObjectDef& station, Vec3 centre, int rotation, float cellSize) {
-    const auto [w, l] = extent(station, rotation);
-    int x = static_cast<int>(std::lround(centre.x / cellSize - static_cast<float>(w) / 2));
-    int z = static_cast<int>(std::lround(centre.z / cellSize - static_cast<float>(l) / 2));
-    // Its tracks must end on nodes: all 14 stations of the saved games do.
-    for (const ObjectDef::Child& c : station.children)
-        if (c.track) {
-            const auto [u, v] = turnRect(static_cast<int>(c.x), static_cast<int>(c.z), kStep, kStep, station.width, station.length, rotation);
-            x -= ((x + u) % kStep + kStep) % kStep;
-            z -= ((z + v) % kStep + kStep) % kStep;
-            break;
-        }
+    // FUN_100f7030 (GRIDMODE_PLACE): the cell under the pointer less half the
+    // extent; a metro station (item type 0x10) or an item flagged
+    // GRID_ITEM_ALIGN_4 goes on the grid of 4 cells, shifted by its offsets
+    // turned with it, so that its tracks end on nodes.
+    const int r = rotation & 3;
+    int w = station.width, l = station.length, ox = station.offsetX, oz = station.offsetZ;
+    if (r == 1 || r == 2) ox = -(ox + w) & 3;
+    if (r == 2 || r == 3) oz = -(oz + l) & 3;
+    if (r & 1) {
+        std::swap(w, l);
+        std::swap(ox, oz);
+    }
+    const int x = static_cast<int>(std::floor(centre.x / cellSize)) - (w >> 1);
+    const int z = static_cast<int>(std::floor(centre.z / cellSize)) - (l >> 1);
+    if (station.type == "GRID_ITEM_METRO_STATION" || station.align4) return {(x & ~3) + ox, (z & ~3) + oz};
     return {x, z};
 }
 

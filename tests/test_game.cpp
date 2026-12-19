@@ -356,6 +356,48 @@ TEST_CASE("the editor's ground tools follow the engine's rules") {
     CHECK((a(14, 24) & terrain::kWater) != 0); // its own corner is still deep
 }
 
+TEST_CASE("animated signs exclude residential windows and unrelated glowing objects") {
+    CHECK(signProfile("addons/tokyo/ad-props/wall_ad01.object", true) == SignProfile::Billboard);
+    CHECK(signProfile("metro/objects/ad-props/roofad01.object", true) == SignProfile::Billboard);
+    CHECK(signProfile("metro/objects/ad-props/billboard01.object", false) == SignProfile::None);
+    CHECK(signProfile("addons/tokyo/buildings/cinema/cinema.object", true) == SignProfile::AuthoredShop);
+    CHECK(signProfile("addons/london/buildings/theatre/theatre.object", false) == SignProfile::Theatre);
+    CHECK(signProfile("addons/paris/buildings/restaurant/restaurant.object", false) == SignProfile::ParisRestaurant);
+    CHECK(signProfile("metro/objects/vehicles/era3/car01.object", true) == SignProfile::None);
+    CHECK(signProfile("metro/objects/buildings/blockhouse01.object", true) == SignProfile::None);
+    const Vec3 white{1, 1, 1}, black{};
+    CHECK(signMask(SignProfile::AuthoredShop, {}, white, {0.9f, 0.75f, 0.55f}) == 0); // warm room
+    CHECK(signMask(SignProfile::AuthoredShop, {}, white, white) == 0); // white window
+    CHECK(signMask(SignProfile::AuthoredShop, {}, white, {0.95f, 0.02f, 0.1f}) > 0); // red neon
+    CHECK(signMask(SignProfile::Billboard, {}, white, black) == 0); // unlit frame
+    CHECK(signMask(SignProfile::Billboard, {}, white, white) == 1);
+}
+
+TEST_CASE("fallback theatre and restaurant lights stay inside their sign atlas islands") {
+    const Vec3 white{1, 1, 1}, black{}, gold{0.8f, 0.65f, 0.3f};
+    CHECK(signMask(SignProfile::Theatre, {0.1f, 0.55f}, gold, black) > 0);
+    CHECK(signMask(SignProfile::Theatre, {0.6f, 0.412f}, white, black) > 0);
+    CHECK(signMask(SignProfile::Theatre, {0.1f, 0.3f}, gold, black) == 0); // roof
+    CHECK(signMask(SignProfile::Restaurant, {0.03f, 0.60f}, white, black) > 0);
+    CHECK(signMask(SignProfile::Restaurant, {0.03f, 0.60f}, {0.35f, 0.12f, 0.12f}, black) == 0); // sign backing
+    CHECK(signMask(SignProfile::Restaurant, {0.7f, 0.3f}, white, black) == 0); // masonry
+    CHECK(signMask(SignProfile::ParisRestaurant, {0.93f, 0.96f}, white, black) > 0);
+    CHECK(signMask(SignProfile::ParisRestaurant, {0.2f, 0.2f}, white, black) == 0);
+}
+
+TEST_CASE("Louvre lighting distinguishes the palace windows from the pyramid") {
+    ObjectDef def;
+    for (const char* path : {"addons/paris/buildings/louvre/louvre_middle01.object", "addons/paris/buildings/louvre/louvre_side.object"}) {
+        def.meshPath = path;
+        CHECK(louvreModel(def) == LouvreModel::Palace);
+    }
+    def.meshPath = "addons/paris/buildings/louvre/Louvre_pyramid.object";
+    CHECK(louvreModel(def) == LouvreModel::Pyramid);
+    def.name = "Louvre";
+    def.meshPath = "metro/objects/res-props/bicycleholder01.object";
+    CHECK(louvreModel(def) == LouvreModel::None);
+}
+
 TEST_CASE("architectural lighting recognizes London landmarks and their separate meshes") {
     ObjectDef def;
     for (const auto& [path, expected] : std::initializer_list<std::pair<const char*, LandmarkModel>>{

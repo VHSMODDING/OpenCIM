@@ -327,10 +327,18 @@ void Grid::describe(Interpreter& in, const std::shared_ptr<Stub>& type, const st
 
 Value GridType::get(Interpreter& in, const std::string& name) {
     if (!props.contains(name)) {
-        // What a script does not set has the engine's empty value.
-        for (const char* whole : {"width", "height", "negHeight", "length", "flags", "connections", "diagonals", "type", "variation", "offsetx", "offsetz", "capacity"})
+        // What a script does not set has the value the engine's constructor
+        // gives it (FUN_100f04e0): width, height and length 1, offsets 1.5,
+        // anchors 2. The shop's camera (objectlist/renderer.script) stands
+        // back by width + length + height, so a vehicle, which never sets its
+        // width and height, would fill its picture with zeros.
+        for (const char* one : {"width", "height", "length"})
+            if (name == one) return Value(std::int64_t{1});
+        if (name == "frontOffset" || name == "rearOffset") return Value(1.5);
+        if (name == "frontAnchor" || name == "rearAnchor") return Value(2.0);
+        for (const char* whole : {"negHeight", "flags", "connections", "diagonals", "type", "variation", "offsetx", "offsetz", "capacity"})
             if (name == whole) return Value(std::int64_t{0});
-        for (const char* real : {"frontOffset", "rearOffset", "frontAnchor", "rearAnchor", "acceleration", "braking", "turning", "speed"})
+        for (const char* real : {"acceleration", "braking", "turning", "speed"})
             if (name == real) return Value(0.0);
         if (name == "displayName") return Value(std::string());
         // The script it runs, next to its mesh: mods print it while loading.
@@ -804,6 +812,15 @@ std::shared_ptr<GridCar> Grid::car(std::uint32_t id) {
     return c;
 }
 
+std::shared_ptr<GridWorldVehicle> Grid::worldVehicle(std::uint32_t id) {
+    if (!sim_ || !sim_->world().find(id)) return nullptr;
+    if (worldVehicles_.size() > 256) std::erase_if(worldVehicles_, [](const auto& p) { return p.second.expired(); });
+    auto& known = worldVehicles_[id];
+    auto c = known.lock();
+    if (!c) known = c = std::make_shared<GridWorldVehicle>(engine, link_, id);
+    return c;
+}
+
 std::shared_ptr<GridCharacter> Grid::character(std::uint32_t serial) {
     if (!sim_) return nullptr;
     const auto& people = sim_->pedestrians().people();
@@ -1035,7 +1052,7 @@ std::shared_ptr<GridThing> Grid::thing(Simulation::Thing thing) {
     if (const std::uint32_t site = sim_->siteOf(thing); site != Transit::kNone && sim_->transit().stops()[site].built) return stop(site);
     const auto place = sim_->standing(thing);
     if (!place) return nullptr;
-    if (!(thing & (Simulation::kBuiltThing | Simulation::kRailThing | Simulation::kStopThing))) {
+    if (!(thing & (Simulation::kBuiltThing | Simulation::kStopThing))) {
         const auto it = std::lower_bound(city_->placements.begin(), city_->placements.end(), thing, [](const Placement& p, std::uint32_t item) { return p.item < item; });
         return building(static_cast<std::uint32_t>(it - city_->placements.begin()));
     }
@@ -1151,9 +1168,33 @@ std::shared_ptr<GridThing> Grid::pick(float x, float y, bool stopsOnly, int tran
         // The cars and the people of the city, as the original's query tool
         // takes them (secondaryview.script): their objects are made only for
         // the one picked.
-        std::optional<std::uint32_t> car, walker;
+        std::optional<std::uint32_t> car, walker, city;
         std::vector<Agent> parts;
         if (!below) {
+            // The city's own trains, planes and ships (the engine's world
+            // vehicles): the pointer on their length.
+            const WorldVehicles& world = sim_->world();
+            for (const WorldVehicles::Vehicle& v : world.vehicles()) {
+                if (v.phase == WorldVehicles::Phase::Gone) continue;
+                const float half = v.length() / 2;
+                const float lift = v.kind == WorldVehicles::Kind::Boat ? 3.0f : 2.0f;
+                const Vec3 at = world.middle(v);
+                std::optional<float> d;
+                if (v.kind == WorldVehicles::Kind::Airplane) {
+                    // In the air it is far from the ground under the pointer:
+                    // only its size on the screen counts.
+                    const auto a = project(at), b = project(at + projection()->right * half);
+                    if (a && b && std::hypot(a->first - x, a->second - y) <= std::hypot(b->first - a->first, b->second - a->second))
+                        d = std::hypot(a->first - x, a->second - y);
+                } else {
+                    if (here && Transit::distance(at, *here) > half + 30) continue;
+                    d = fits(at, lift, std::max(3.0f, half));
+                }
+                if (d && *d < least) {
+                    least = *d;
+                    city = v.id;
+                }
+            }
             for (const Traffic::Car& c : sim_->traffic().cars()) {
                 if (c.driver == Traffic::kNone || c.at >= c.path.size()) continue;
                 if (here && Transit::distance(sim_->network().position(c.path[c.at], c.s), *here) > 30) continue;
@@ -1177,13 +1218,45 @@ std::shared_ptr<GridThing> Grid::pick(float x, float y, bool stopsOnly, int tran
         }
         if (walker) best = character(*walker);
         else if (car) best = this->car(*car);
+        else if (city) best = worldVehicle(*city);
     }
+    // The stop's model: the pointer on its sign, shelter or platform, on the
+    // ground or at the height of a shelter (the engine asks its renderer
+    // which model is under the pointer).
+    const auto floor = below ? std::optional<Vec3>{} : ground(x, y);
+    const auto onModel = [&](std::uint32_t site) -> std::optional<float> {
+        if (!floor) return std::nullopt;
+        const auto a = sim_->stopAgent(site, sim_->transit().stops()[site].look);
+        if (!a || a->kind >= sim_->kinds().size() || !sim_->kinds()[a->kind].def) return std::nullopt;
+        const ObjectDef& def = *sim_->kinds()[a->kind].def;
+        const float c = std::cos(a->yaw), sn = std::sin(a->yaw), half = city_->map.cellSize / 2, margin = 1.0f;
+        std::optional<float> best;
+        for (const float h : {0.0f, 2.5f}) {
+            const auto p = h == 0 ? floor : atHeight(x, y, a->position.y + h);
+            if (!p) continue;
+            const float dx = p->x - a->position.x, dz = p->z - a->position.z;
+            const float u = dx * c - dz * sn, v = dx * sn + dz * c;
+            if (std::abs(u) <= static_cast<float>(def.width) * half + margin && std::abs(v) <= static_cast<float>(def.length) * half + margin) {
+                const float d = std::hypot(dx, dz);
+                if (!best || d < *best) best = d;
+            }
+        }
+        return best;
+    };
+    std::shared_ptr<GridThing> onStop;
+    float nearest = 1e9f;
     for (const auto& s : stops_) {
         const auto& site = sim_->transit().sites()[s->site];
         if (site.removed || !sim_->transit().stops()[s->site].built || (transport >= 0 && site.way != transport)) continue;
         if (!below && site.position.y < city_->groundHeight(site.position.x, site.position.z) - 3) continue;
         consider(s, stopsOnly ? 2.0f : 1.0f, 4);
+        if (const auto d = onModel(s->site); d && *d < nearest) {
+            nearest = *d;
+            onStop = s;
+        }
     }
+    // A marker or a vehicle right under the pointer wins; otherwise the model the pointer is on.
+    if (!best && onStop) best = onStop;
     if (best || stopsOnly || below) return best;
     // The building whose ground the point is on.
     for (std::uint32_t i = 0; i < city_->placements.size(); ++i) {

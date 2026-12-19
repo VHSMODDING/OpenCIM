@@ -48,7 +48,7 @@ private:
     bool laying_ = false;
     std::optional<Vec3> railStart_, ground_;
     std::optional<Vec3> planned_; ///< where the mouse was for plan_
-    RailLayout::Plan plan_;
+    MetroLayout::Plan plan_;
 
     // Building the metro: tracks from a first click to a second one, or a station.
     enum class MetroTool { None, Track, Station, Port };

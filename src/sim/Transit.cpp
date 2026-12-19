@@ -645,14 +645,25 @@ void Transit::stand(Line& line, Vehicle& v, float seconds, Traffic& traffic) {
     // Next stop that can be reached.
     const auto here = std::find(line.stops.begin(), line.stops.end(), v.stop);
     const std::size_t at = here == line.stops.end() ? line.stops.size() - 1 : static_cast<std::size_t>(here - line.stops.begin());
-    for (std::size_t k = 1; k <= line.stops.size(); ++k) {
-        const std::uint32_t next = line.stops[(at + k) % line.stops.size()];
-        const RoadNetwork::StopSite& site = sites()[next];
-        if (next == v.stop || !traffic.proceed(v.car, site.segment, site.halt, site.alternative, site.alternativeHalt)) continue;
-        v.stop = next;
-        v.standing = false;
-        return;
-    }
+    const auto leave = [&] {
+        for (std::size_t k = 1; k <= line.stops.size(); ++k) {
+            const std::uint32_t next = line.stops[(at + k) % line.stops.size()];
+            const RoadNetwork::StopSite& site = sites()[next];
+            if (next == v.stop || !traffic.proceed(v.car, site.segment, site.halt, site.alternative, site.alternativeHalt)) continue;
+            v.stop = next;
+            v.standing = false;
+            return true;
+        }
+        return false;
+    };
+    if (leave()) return;
+    // A dock has a lane on each side, coming in and going out the other way
+    // (the line's hops start from either): a boat that came in on one turns
+    // round onto the other.
+    const RoadNetwork::StopSite& dock = sites()[v.stop];
+    if (dock.way == RoadNetwork::Water && dock.alternative != RoadNetwork::kNone)
+        if (const Traffic::Car* car = traffic.find(v.car))
+            if (traffic.turnAround(v.car, car->path.back() == dock.segment ? dock.alternative : dock.segment) && leave()) return;
     v.timer = kStopTime; // no way out: try again later
 }
 

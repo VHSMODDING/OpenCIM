@@ -37,7 +37,8 @@ Then one chunk per texture: `0x02013110` diffuse, `...20` normal, `...30` specul
 
 Found by comparing the result with what the objects should look like, so *assumed*:
 
-1. If the object's script sets `colorMap`, alpha is a tint mask and the surface is opaque. Trees are also cut out.
+1. If the object's script sets `colorMap`, continuous alpha is a tint mask and the surface is opaque. Binary DXT1
+   transparency remains cut out even with a palette (for example the bicycle racks). Trees are also cut out.
 2. Mode 1, or mode 8 with the cut-out marker: cut out.
 3. Mode 8 without the marker: translucent.
 4. Otherwise: opaque.
@@ -71,3 +72,12 @@ its horizontal centre). A cached spatial field stores the two nearest lamps at e
 world-space attenuation and surface normals determine illumination on roads, ground and façades.
 Historic lanterns have a warmer colour than the taller electric fixtures. These are visual
 approximations, not photometric measurements of the original lamps.
+
+Nighttime sign animation uses a separate cached mask from the original illumination atlas. Neutral window panes
+and warm interiors stay steady; saturated shop signs, roof advertisements and Tokyo's illuminated panels pulse
+with a stable phase per placement. London and Paris restaurant lettering and the Lyceum marquee use limited
+atlas regions where no authored emission exists. Their masonry, frames and roofs keep ordinary surface lighting.
+A restrained highlight bloom also runs when those signs are visible, without requiring a landmark in view.
+Tokyo's `anim-ads01` and `anim-ads02` materials additionally step through their four authored atlas rows at 2.8
+and 3 frames per second; the red vertex colour keeps their frames stationary, as `alter-anim-ad.vertex` specifies.
+Those screens keep a steady backlight while their pictures change.

@@ -6,6 +6,7 @@
 #include "formats/Material.h"
 #include "formats/ObjectMesh.h"
 #include "formats/Skeleton.h"
+#include "game/WalkCycle.h"
 
 #include <doctest/doctest.h>
 
@@ -82,6 +83,17 @@ TEST_CASE("material alpha modes and flags") {
     CHECK(m.swapUv());
     CHECK(m.decal());
     abuse(synthetic::material(8, true), Material::parse);
+}
+
+TEST_CASE("palette tinting preserves binary cutouts but keeps continuous paint masks opaque") {
+    const Material cutout = Material::parse(synthetic::material(1, false));
+    CHECK(cutout.cutsOut());
+    CHECK_FALSE(cutout.cutsOut(true, false)); // continuous alpha is paint
+    CHECK(cutout.cutsOut(true, true));        // binary holes survive a palette
+    const Material marked = Material::parse(synthetic::material(8, true));
+    CHECK(marked.cutsOut(true, true));
+    CHECK_FALSE(Material::parse(synthetic::material(0, false)).cutsOut(true, true));
+    CHECK_FALSE(Material::parse(synthetic::material(8, false)).cutsOut(false, true));
 }
 
 TEST_CASE("grid") {
@@ -227,6 +239,35 @@ TEST_CASE("skeleton and animation") {
     CHECK(poses[1].position.x == doctest::Approx(2));
     CHECK(poses[0].position.y == doctest::Approx(1)); // no track: rest pose
     abuse(walk, Animation::parse);
+}
+
+TEST_CASE("a cropped walk uses a duration and keeps its complete loop above ground") {
+    synthetic::TempDir dir;
+    Writer vertices;
+    vertices.u32(1).floats({0, -0.03f, 0, 0, 1, 0}).u32(0xFFFFFFFF).floats({0, 0});
+    vertices.chunk(0x02011100, Writer().u32(4).u32(0).f32(1).u32(0).f32(0).u32(0).f32(0).u32(0).f32(0));
+    dir.write("person.object", Writer().chunk(0x02000000, Writer().fixed("person", 32).zeros(28)
+        .chunk(0x02010000, Writer().chunk(0x02011000, vertices))).data);
+    dir.write("person.skeleton", Writer().chunk(0x02200000, Writer().fixed("person", 32).u32(1)
+        .chunk(0x02201000, Writer().fixed("root", 32).u32(0xFFFFFFFF).floats({0, 0, 0, 1, 1, 1, 0, 0, 0, 1}))).data);
+    Writer track;
+    track.fixed("root", 32).u32(5);
+    for (float x : {0.0f, 5.0f, 0.0f, 5.0f, 0.0f})
+        track.chunk(0x02301010, Writer().floats({x, 0, 0, 1, 1, 1, 0, 0, 0, 1}));
+    dir.write("person.animation", Writer().chunk(0x02300000, Writer().fixed("walk", 32).u32(1).f32(4)
+        .chunk(0x02301000, track)).data);
+    dir.write("person.script", "this.loadSkeleton(\"person.skeleton\"); this.loadAnimation(\"walk\", \"person.animation\", 0); this.cropAnimation(\"walk\", 1, 2);");
+    Vfs vfs;
+    vfs.mountDirectory(dir.path);
+    const WalkCycle cycle = WalkCycle::load(vfs, "person.object");
+    REQUIRE(cycle.frames.size() == WalkCycle::kFrames);
+    CHECK(cycle.seconds == doctest::Approx(2));
+    CHECK(cycle.frames.front()[0].position.x == doctest::Approx(5));
+    CHECK(cycle.frames[WalkCycle::kFrames / 2][0].position.x == doctest::Approx(0));
+    for (const auto& frame : cycle.frames) {
+        CHECK(frame[0].position.y >= 0);
+        CHECK(frame[0].position.x <= cycle.mesh.boundsMax.x);
+    }
 }
 
 TEST_CASE("DDS") {

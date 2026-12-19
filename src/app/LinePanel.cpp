@@ -269,7 +269,7 @@ void LinePanel::draw(bool* open, Simulation& simulation, Camera& camera) {
                            "the end of the rails: lay loops.");
         if (railStart_ && planned_) {
             if (plan_.refusal.empty())
-                ImGui::Text("%zu pieces, %s", plan_.changes.size(), formatMoney(simulation.railsPrice(plan_)).c_str());
+                ImGui::Text("%zu pieces, %s", plan_.pieces.size(), formatMoney(simulation.metroPrice(plan_)).c_str());
             else
                 ImGui::TextColored({1, 0.5f, 0.3f, 1}, "%s", plan_.refusal.c_str());
         }

@@ -3,7 +3,9 @@
 
 #include <algorithm>
 #include <cmath>
-#include <queue>
+#include <condition_variable>
+#include <mutex>
+#include <thread>
 #include <unordered_map>
 
 namespace ocim {
@@ -51,7 +53,36 @@ Pavements Pavements::build(const City& city, const RoadNetwork& network) {
                 }
         }
     }
+    p.findAreas();
     return p;
+}
+
+void Pavements::findAreas() {
+    // The areas: a walk goes from cell to cell side by side (it may not cut
+    // a corner), so cells joined that way are those it can link.
+    area.assign(cost.size(), 0);
+    std::vector<std::uint32_t> todo;
+    std::uint32_t areas = 0;
+    for (std::uint32_t start = 0; start < cost.size(); ++start) {
+        if (!cost[start] || area[start]) continue;
+        area[start] = ++areas;
+        todo.push_back(start);
+        while (!todo.empty()) {
+            const std::uint32_t i = todo.back();
+            todo.pop_back();
+            const std::uint32_t x = i % width, z = i / width;
+            const auto join = [&](std::uint32_t k) {
+                if (cost[k] && !area[k]) {
+                    area[k] = areas;
+                    todo.push_back(k);
+                }
+            };
+            if (x > 0) join(i - 1);
+            if (x + 1 < width) join(i + 1);
+            if (z > 0) join(i - width);
+            if (z + 1 < depth) join(i + width);
+        }
+    }
 }
 
 std::int64_t Pavements::closest(Vec3 point, int reach) const {
@@ -72,41 +103,26 @@ std::int64_t Pavements::closest(Vec3 point, int reach) const {
     return best;
 }
 
-std::vector<std::uint32_t> Pavements::path(std::uint32_t from, std::uint32_t to) const {
-    // The cells reached so far, kept from one search to the next: a cell
-    // counts only when it carries the number of this search.
-    Search& s = search_;
-    if (s.seen.size() != cost.size()) {
-        s.seen.assign(cost.size(), 0);
-        s.cost.resize(cost.size());
-        s.before.resize(cost.size());
-        s.done.resize(cost.size());
+std::vector<std::uint32_t> Pavements::path(std::uint32_t from, std::uint32_t to, Search& s) const {
+    if (apart(from, to)) return {}; // nothing joins them
+    // What the search knows of each cell, kept from one search to the next:
+    // a cell counts only when it carries the number of this search (twice
+    // the number, plus one once it is done with).
+    if (s.cells.size() != cost.size()) {
+        s.cells.assign(cost.size(), {});
         s.round = 0;
     }
-    if (++s.round == 0) {
-        std::fill(s.seen.begin(), s.seen.end(), 0);
+    if (++s.round >= 0x7FFFFFFF) {
+        for (Search::Cell& c : s.cells) c.mark = 0;
         s.round = 1;
     }
-    struct Node {
-        float& cost;
-        std::uint32_t& before;
-        std::uint8_t& done;
-    };
-    const auto known = [&](std::uint32_t k) { return s.seen[k] == s.round; };
-    const auto node = [&](std::uint32_t k) { return Node{s.cost[k], s.before[k], s.done[k]}; };
-    const auto reach = [&](std::uint32_t k, float c, std::uint32_t b) {
-        s.seen[k] = s.round;
-        s.cost[k] = c;
-        s.before[k] = b;
-        s.done[k] = 0;
-    };
-    using Entry = std::pair<float, std::uint32_t>;
-    s.open.clear();
-    std::priority_queue<Entry, std::vector<Entry>, std::greater<>> open(std::greater<>(), std::move(s.open));
+    const std::uint32_t open = s.round * 2, done = open + 1;
     const int tx = static_cast<int>(to % width), tz = static_cast<int>(to / width);
+    // The least it can still cost: steps side by side and corner to corner
+    // along pavement, the cheapest cells.
     const auto left = [&](int x, int z) {
-        const auto dx = static_cast<float>(x - tx), dz = static_cast<float>(z - tz);
-        return std::sqrt(dx * dx + dz * dz) * kPavement;
+        const auto dx = static_cast<float>(std::abs(x - tx)), dz = static_cast<float>(std::abs(z - tz));
+        return (std::max(dx, dz) + 0.414f * std::min(dx, dz)) * kPavement;
     };
     const float straight = left(static_cast<int>(from % width), static_cast<int>(from / width));
     // Beyond 250 m (walks that only the realistic city shows), the estimate
@@ -118,25 +134,46 @@ std::vector<std::uint32_t> Pavements::path(std::uint32_t from, std::uint32_t to)
     const float greed = longWalk ? 1.5f : 1.0f;
     const float limit = (longWalk ? 1.6f : 3.0f) * straight + 40 * kPavement;
     std::size_t budget = longWalk ? static_cast<std::size_t>(straight / kPavement) * 40 : static_cast<std::size_t>(-1);
-    reach(from, 0, from);
-    open.push({0, from});
-    while (!open.empty()) {
-        const std::uint32_t i = open.top().second;
-        open.pop();
-        Node n = node(i);
-        if (n.done) continue;
-        n.done = 1;
+    // The cells to look at, by what their way would cost at least, a
+    // quarter of a pavement cell to a bucket: never more than the limit
+    // times the greed. The last one put in a bucket comes out first.
+    const auto bucketOf = [&](float guess) { return static_cast<std::size_t>(guess * (4.0f / kPavement)); };
+    const std::size_t buckets = bucketOf(limit * greed) + 2;
+    if (s.buckets.size() < buckets) s.buckets.resize(buckets);
+    std::size_t first = 0, last = 0; // the buckets that may hold cells
+    const auto push = [&](float guess, std::uint32_t k) {
+        const std::size_t b = std::min(bucketOf(guess), buckets - 1);
+        s.buckets[b].push_back(k);
+        first = std::min(first, b);
+        last = std::max(last, b);
+    };
+    const auto finish = [&](std::vector<std::uint32_t> way) {
+        for (std::size_t b = first; b <= last; ++b) s.buckets[b].clear();
+        return way;
+    };
+    s.cells[from] = {open, from, 0};
+    first = last = bucketOf(straight * greed);
+    s.buckets[first].push_back(from);
+    const auto w = static_cast<int>(width), d = static_cast<int>(depth);
+    const auto effort = [&](int cx, int cz) -> std::uint8_t {
+        return cx < 0 || cz < 0 || cx >= w || cz >= d ? 0 : cost[static_cast<std::size_t>(cz) * width + static_cast<std::size_t>(cx)];
+    };
+    while (true) {
+        while (first <= last && s.buckets[first].empty()) ++first;
+        if (first > last) break;
+        const std::uint32_t i = s.buckets[first].back();
+        s.buckets[first].pop_back();
+        Search::Cell& n = s.cells[i];
+        if (n.mark == done) continue;
+        n.mark = done;
         if (budget-- == 0) break;
-        const float spent = n.cost;
         if (i == to) {
             std::vector<std::uint32_t> way;
-            for (std::uint32_t k = to; k != from; k = s.before[k]) way.push_back(k);
-            return way;
+            for (std::uint32_t k = to; k != from; k = s.cells[k].before) way.push_back(k);
+            return finish(std::move(way));
         }
+        const float spent = n.cost;
         const int x = static_cast<int>(i % width), z = static_cast<int>(i / width);
-        const auto effort = [&](int cx, int cz) -> std::uint8_t {
-            return cx < 0 || cz < 0 || cx >= static_cast<int>(width) || cz >= static_cast<int>(depth) ? 0 : cost[static_cast<std::size_t>(cz) * width + static_cast<std::size_t>(cx)];
-        };
         for (int dz = -1; dz <= 1; ++dz)
             for (int dx = -1; dx <= 1; ++dx) {
                 const std::uint8_t e = effort(x + dx, z + dz);
@@ -145,18 +182,80 @@ std::vector<std::uint32_t> Pavements::path(std::uint32_t from, std::uint32_t to)
                 const float total = spent + static_cast<float>(e) * (dx && dz ? 1.414f : 1.0f);
                 const float rest = left(x + dx, z + dz);
                 if (total + rest > limit) continue;
-                const float guess = total + greed * rest;
                 const std::uint32_t k = static_cast<std::uint32_t>(z + dz) * width + static_cast<std::uint32_t>(x + dx);
-                if (known(k) && (s.done[k] || s.cost[k] <= total)) continue;
-                reach(k, total, i);
-                open.push({guess, k});
+                Search::Cell& c = s.cells[k];
+                if (c.mark == done || (c.mark == open && c.cost <= total)) continue;
+                c = {open, i, total};
+                push(total + greed * rest, k);
             }
     }
-    return {};
+    return finish({});
 }
 
+/// Threads that look for the ways of departSoon(), each with a search of
+/// its own. The simulation's thread takes its share of the work while it
+/// waits for them.
+struct Pedestrians::Workers {
+    explicit Workers(const Pavements& pavements) : pavements(pavements) {
+        const unsigned cores = std::thread::hardware_concurrency();
+        const unsigned count = cores > 1 ? std::min(cores - 1, 6u) : 0u;
+        for (unsigned i = 0; i < count; ++i)
+            threads.emplace_back([this] {
+                Pavements::Search search;
+                while (Soon* job = take(true)) run(*job, search);
+            });
+    }
+    ~Workers() {
+        {
+            const std::lock_guard lock(mutex);
+            stopping = true;
+        }
+        wake.notify_all();
+        for (std::thread& t : threads) t.join();
+    }
+    void add(Soon* job) {
+        {
+            const std::lock_guard lock(mutex);
+            queue.push_back(job);
+            ++unfinished;
+        }
+        wake.notify_one();
+    }
+    /// The next way to look for; when there is none, null at once or, for a
+    /// worker, once there is one or the workers stop.
+    Soon* take(bool wait) {
+        std::unique_lock lock(mutex);
+        if (wait) wake.wait(lock, [&] { return stopping || next < queue.size(); });
+        if (next >= queue.size()) return nullptr;
+        return queue[next++];
+    }
+    void run(Soon& job, Pavements::Search& search) {
+        job.path = pavements.path(job.start, job.end, search);
+        const std::lock_guard lock(mutex);
+        if (--unfinished == 0) finished.notify_all();
+    }
+    /// Until every way asked for is known.
+    void finish(Pavements::Search& search) {
+        while (Soon* job = take(false)) run(*job, search);
+        std::unique_lock lock(mutex);
+        finished.wait(lock, [&] { return unfinished == 0; });
+        queue.clear();
+        next = 0;
+    }
+
+    const Pavements& pavements;
+    std::vector<std::thread> threads;
+    std::mutex mutex;
+    std::condition_variable wake, finished;
+    std::vector<Soon*> queue;
+    std::size_t next = 0, unfinished = 0;
+    bool stopping = false;
+};
+
+Pedestrians::~Pedestrians() = default;
+
 Pedestrians::Pedestrians(Pavements pavements, std::vector<Model> models, std::vector<float> cellWeights, std::uint64_t seed)
-    : pavements_(std::move(pavements)), models_(std::move(models)), random_(seed) {
+    : pavements_(std::move(pavements)), models_(std::move(models)), workers_(std::make_unique<Workers>(pavements_)), random_(seed) {
     float total = 0;
     for (std::uint32_t i = 0; i < pavements_.walkable.size(); ++i) {
         const float weight = i < cellWeights.size() ? cellWeights[i] : 1;
@@ -192,25 +291,58 @@ Agent Pedestrians::standing(std::uint32_t citizen, std::uint8_t kind, Vec3 posit
     return a;
 }
 
-bool Pedestrians::depart(std::uint32_t citizen, std::uint8_t kind, Vec3 from, Vec3 to) {
+bool Pedestrians::prepare(std::uint32_t citizen, std::uint8_t kind, Vec3 from, Vec3 to, Person& p, std::uint32_t& start, std::uint32_t& end) {
     constexpr int kDoor = 14; // cells from the middle of a building to the outside
     const int model = modelOf(citizen, kind);
     const std::int64_t a = pavements_.closest(from, kDoor), b = pavements_.closest(to, kDoor);
-    if (model < 0 || a < 0 || b < 0 || a == b) return false;
-    Person p;
-    p.path = pavements_.path(static_cast<std::uint32_t>(a), static_cast<std::uint32_t>(b));
-    if (p.path.empty()) return false;
+    if (model < 0 || a < 0 || b < 0 || a == b || pavements_.apart(static_cast<std::uint32_t>(a), static_cast<std::uint32_t>(b))) return false;
+    start = static_cast<std::uint32_t>(a);
+    end = static_cast<std::uint32_t>(b);
     p.citizen = citizen;
-    p.serial = ++serial_;
     p.model = static_cast<std::uint16_t>(model);
-    p.x = static_cast<int>(a % pavements_.width);
-    p.z = static_cast<int>(a / pavements_.width);
+    p.x = static_cast<int>(start % pavements_.width);
+    p.z = static_cast<int>(start / pavements_.width);
     p.side = random_.range(-0.6f, 0.9f);
     p.phase = random_.unit();
     p.position = goal(p);
+    return true;
+}
+
+bool Pedestrians::depart(std::uint32_t citizen, std::uint8_t kind, Vec3 from, Vec3 to) {
+    Person p;
+    std::uint32_t start = 0, end = 0;
+    if (!prepare(citizen, kind, from, to, p, start, end)) return false;
+    p.path = pavements_.path(start, end);
+    if (p.path.empty()) return false;
+    p.serial = ++serial_;
     choose(p);
     people_.push_back(std::move(p));
     return true;
+}
+
+bool Pedestrians::departSoon(std::uint32_t citizen, std::uint8_t kind, Vec3 from, Vec3 to) {
+    auto job = std::make_unique<Soon>();
+    if (!prepare(citizen, kind, from, to, job->person, job->start, job->end)) return false;
+    workers_->add(job.get());
+    soon_.push_back(std::move(job));
+    return true;
+}
+
+void Pedestrians::settle() {
+    if (soon_.empty()) return;
+    workers_->finish(pavements_.search_);
+    for (const auto& job : soon_) {
+        Person& p = job->person;
+        if (job->path.empty()) {
+            arrivals_.push_back(p.citizen); // no way: there at once
+            continue;
+        }
+        p.path = std::move(job->path);
+        p.serial = ++serial_;
+        choose(p);
+        people_.push_back(std::move(p));
+    }
+    soon_.clear();
 }
 
 void Pedestrians::setStrollers(std::size_t count) {
@@ -277,6 +409,7 @@ void Pedestrians::choose(Person& p) {
 }
 
 void Pedestrians::step(float seconds, const std::function<bool(Vec3)>& danger) {
+    settle();
     constexpr float kPatience = 20; // seconds at the kerb
     const auto roadway = [&](int x, int z) {
         const std::uint8_t c = pavements_.cost[static_cast<std::size_t>(z) * pavements_.width + static_cast<std::size_t>(x)];

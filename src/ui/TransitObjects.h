@@ -143,9 +143,12 @@ public:
 };
 
 /// Someone on foot, by the number of the walk (Pedestrians::Person::serial).
-/// A passer-by has no citizen. Gone when the walk ends.
+/// A passer-by has no citizen. Gone when the walk ends. With kWaiting and the
+/// citizen as its number, someone standing in the queue of a stop, gone when
+/// they get on or leave.
 class GridCharacter : public GridThing {
 public:
+    static constexpr std::uint32_t kWaiting = 0x80000000u;
     GridCharacter(UiEngine& engine, std::shared_ptr<GridLink> link, std::uint32_t serial, std::uint32_t citizen)
         : GridThing(engine, "character", std::move(link)), serial(serial), citizen(citizen) { visible = true; }
     Value get(script::Interpreter& in, const std::string& name) override;

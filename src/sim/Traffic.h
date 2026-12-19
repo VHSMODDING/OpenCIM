@@ -4,6 +4,7 @@
 #include "sim/RoadNetwork.h"
 
 #include <cstdint>
+#include <functional>
 #include <utility>
 #include <vector>
 
@@ -103,6 +104,9 @@ public:
     const std::vector<Model>& models() const { return models_; }
     void appendAgents(const Car& car, std::vector<Agent>& out) const;
     Stats stats() const;
+    /// A moving vehicle near a pedestrian's next crossing, on the same rule
+    /// as the simulation's former full scan.
+    bool crossingDanger(Vec3 point) const;
     /// Distance between the front of a car and the rear of the next one on its
     /// path, or a large number.
     float gapAhead(const Car& car, float& leaderSpeed) const;
@@ -114,6 +118,9 @@ private:
     bool reverseTrain(Car& car, std::uint32_t destination, float halt);
     void tryPass(Car& car, float gap);
     void index();
+    void configureSpace();
+    void addSpatial(std::uint32_t car, Vec3 point);
+    bool nearby(Vec3 point, float radius, const std::function<bool(std::uint32_t)>& test) const;
     float distanceTo(const Car& car, std::size_t pathIndex) const;
     enum class Reservation { Granted, Busy, NoRoom };
     /// Reserves the lanes from path index `entry` up to the first place where
@@ -128,6 +135,11 @@ private:
     std::vector<Car> cars_;
     std::vector<std::vector<std::uint32_t>> onSegment_; ///< car indices by front segment
     std::vector<std::uint32_t> used_;
+    std::vector<Vec3> positions_; ///< front positions, refreshed with the traffic index
+    std::vector<std::vector<std::uint32_t>> spatial_;
+    std::vector<std::uint32_t> spatialUsed_;
+    float spatialX_ = 0, spatialZ_ = 0;
+    int spatialWidth_ = 1, spatialDepth_ = 1;
     std::vector<std::uint16_t> holders_; ///< per lane
     std::vector<std::uint16_t> queues_;  ///< standing cars per lane
     std::vector<Claim> claims_;          ///< per lane, oldest waiting car

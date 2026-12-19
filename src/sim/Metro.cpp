@@ -141,6 +141,7 @@ MetroLayout::MetroLayout(const City& city) : city_(city) {
         nodes_[k] = n;
         nodeOfId_[i] = k;
     }
+    initRoads();
 }
 
 std::uint64_t MetroLayout::key(int nx, int nz, bool subway, int height) {
@@ -170,6 +171,10 @@ void MetroLayout::addBlocks(std::uint32_t id, const ObjectDef& def, int rotation
     b.optional = def.optional;
     b.track = metroKind(def.type, def.variation).has_value() && !def.stop;
     b.subway = def.tunnel;
+    if (wayType(def.type) && !def.stop) {
+        const auto [nx, nz] = wayNodeOf(def, rotation, x, z);
+        b.way = nodeKey(nx, nz);
+    }
     cellsOfId_[id] = {x, z, w, l};
     // A map item cut along diagonals (this.diagonals) covers only some cells
     // of its square: those the map marks as covered.
@@ -255,6 +260,7 @@ Placement MetroLayout::place(const Piece& piece) const {
     item.z = static_cast<std::uint16_t>(piece.z);
     item.height = static_cast<std::int16_t>(piece.height);
     item.rotation = static_cast<std::uint8_t>(piece.rotation & 3);
+    item.flags = static_cast<std::uint32_t>(piece.texture & 3);
     return placeItem(item, *piece.def, city_.map.cellSize);
 }
 
@@ -292,6 +298,11 @@ std::string MetroLayout::blocked(const Piece& p, const std::unordered_set<std::u
     // What stands there already.
     const int low = p.height - def.negHeight * 256, high = std::max(p.height + def.height * 256, low + 1);
     const bool track = kind.has_value() && !def.stop;
+    std::uint32_t way = kNone;
+    if (wayType(def.type) && !def.stop) {
+        const auto [nx, nz] = wayNodeOf(def, p.rotation, p.x, p.z);
+        way = nodeKey(nx, nz);
+    }
     for (int j = p.z; j < p.z + l; ++j)
         for (int i = p.x; i < p.x + w; ++i) {
             const auto it = blocks_.find(static_cast<std::uint32_t>(j) * city_.map.width + static_cast<std::uint32_t>(i));
@@ -299,6 +310,7 @@ std::string MetroLayout::blocked(const Piece& p, const std::unordered_set<std::u
             for (const Block& b : it->second) {
                 if (b.low >= high || low >= b.high || replaced.contains(b.id)) continue;
                 if (track && b.track && b.subway == def.tunnel) continue; // pieces of neighbouring nodes
+                if (way != kNone && b.way != kNone && b.way != way) continue; // roads of neighbouring nodes
                 // FUN_100ba2e0: an optional item in the way is taken away.
                 if (b.optional) {
                     if (std::find(removed.begin(), removed.end(), b.id) == removed.end()) removed.push_back(b.id);
@@ -694,6 +706,7 @@ MetroLayout::Plan MetroLayout::planRemoval(std::uint32_t id) const {
     }
     std::unordered_set<std::uint32_t> gone;
     std::map<std::uint64_t, std::uint8_t> left; // nodes that lose connections, and those they keep
+    std::map<std::uint32_t, std::uint32_t> roadsLeft; // the same for roads, by id
     std::vector<std::uint32_t> open{rootOf(id)};
     while (!open.empty()) {
         const std::uint32_t item = open.back();
@@ -701,6 +714,8 @@ MetroLayout::Plan MetroLayout::planRemoval(std::uint32_t id) const {
         if (!defOf(item) || !gone.insert(item).second) continue;
         plan.removed.push_back(item);
         if (const auto c = children_.find(item); c != children_.end()) open.insert(open.end(), c->second.begin(), c->second.end());
+        roadsLeft.erase(item);
+        roadRemoval(item, gone, roadsLeft, open);
         const auto at = nodeOfId_.find(item);
         if (at == nodeOfId_.end()) continue;
         left.erase(at->second);
@@ -735,6 +750,9 @@ MetroLayout::Plan MetroLayout::planRemoval(std::uint32_t id) const {
         const int height = n.up >= 0 && (connections >> n.up & 1) ? n.height + kRise : n.height;
         plan.pieces.push_back({m->def, x, z, height, m->rotation, kNone});
     }
+    for (auto it = roadsLeft.begin(); it != roadsLeft.end();)
+        it = gone.contains(it->first) ? roadsLeft.erase(it) : std::next(it);
+    roadLeftovers(plan, roadsLeft);
     // The pillars of the pieces put back.
     const std::vector<std::uint32_t> removed = plan.removed;
     finish(plan, {removed.begin(), removed.end()});
@@ -746,6 +764,8 @@ std::vector<std::uint32_t> MetroLayout::apply(const Plan& plan) {
     for (const std::uint32_t id : plan.removed) {
         defs_.erase(id);
         children_.erase(id);
+        removeRoadNode(id);
+        textures_.erase(id);
         if (const auto p = parents_.find(id); p != parents_.end()) {
             if (const auto c = children_.find(p->second); c != children_.end()) std::erase(c->second, id);
             parents_.erase(p);
@@ -777,6 +797,8 @@ std::vector<std::uint32_t> MetroLayout::apply(const Plan& plan) {
         }
         if (p.def->type == "GRID_ITEM_MARKER") continue; // as the map's markers: nothing in the way
         addBlocks(id, *p.def, p.rotation, p.x, p.z, p.height);
+        if (p.texture) textures_[id] = p.texture;
+        addRoadNode(id, *p.def, p.x, p.z, p.height, p.rotation, p.texture);
         const auto kind = metroKind(p.def->type, p.def->variation);
         if (!kind || p.def->stop || !p.def->connections) continue;
         const auto [nx, nz] = nodeOf(*p.def, p.rotation, p.x, p.z);

@@ -186,6 +186,11 @@ void readMetadata(const Vfs& vfs, const std::string& scriptPath, ObjectDef& def)
     // Values of the engine's constants (GSystem.dll registers them by name).
     for (const auto& [name, bit] : {std::pair{"GRID_ITEM_SLOPE_1p16", 0x10u}, {"GRID_ITEM_SLOPE_1p8", 0x20u}, {"GRID_ITEM_SLOPE_1p4", 0x40u}, {"GRID_ITEM_SLOPE_1p2", 0x80u}})
         if (flags.find(name) != std::string::npos) def.slope |= bit;
+    def.connections2 = static_cast<std::uint32_t>(std::strtoul(scanAssignment(src, "this.connections2").c_str(), nullptr, 0));
+    def.keyFlags = def.slope;
+    for (const auto& [name, bit] : {std::pair{"GRID_ITEM_CROSS_TRACK", 0x1000u}, {"GRID_ITEM_STOP", 0x2000u}, {"GRID_ITEM_BRIDGE", 0x4000u},
+                                    {"GRID_ITEM_TUNNEL", 0x8000u}, {"GRID_ITEM_SPECIAL0", 0x40000u}, {"GRID_ITEM_SPECIAL1", 0x80000u}})
+        if (flags.find(name) != std::string::npos) def.keyFlags |= bit;
     def.hiddenFar = flags.find("GRID_ITEM_HIDE_LOD") != std::string::npos;
     def.optional = flags.find("GRID_ITEM_OPTIONAL") != std::string::npos;
     def.height = number("this.height", 0);

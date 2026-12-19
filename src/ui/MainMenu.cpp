@@ -41,6 +41,34 @@ std::string extendMainMenuScript(std::string script) {
             script.replace(at, logoRect.size(), "int($buttonArea.top*0.5) - 62");
     }
 
+    // OpenCiM's update bar, in the middle of the bottom of the screen.
+    constexpr std::string_view menuArea = "with ($menuArea = new_control(";
+    if (const auto at = script.find(menuArea); at != std::string::npos && script.find("opencim_update_label") == std::string::npos)
+        script.insert(at, R"gs(with ($updateBar = new_control($background)) {
+  .setRect(max(340, int($desktop.width*0.5) - 200) - $background.left, $desktop.height - 58 - $background.top, 400, 48);
+  .background = 0xC0181614;
+  .visible = true;
+  .canActivate = false;
+  with ($updateText = new_control($updateBar)) {
+    .setRect(0, 4, 400, 22);
+    MAIN.$ui.setTextFont(current);
+    .textAlign = ALIGN_MIDDLE | ALIGN_CENTER;
+    .visible = true;
+    .canActivate = false;
+    opencim_update_label(current, MAIN.$language);
+  }
+  with ($updateCredit = new_control($updateBar)) {
+    .setRect(0, 24, 400, 20);
+    MAIN.$ui.setTextFont(current);
+    .textAlign = ALIGN_MIDDLE | ALIGN_CENTER;
+    .text = "Open Cities In Motion by VHSModding";
+    .visible = true;
+    .canActivate = false;
+  }
+}
+
+)gs");
+
     constexpr std::string_view action = "function buttonClick($text, $actionName) {";
     if (const auto at = script.find(action); at != std::string::npos)
         script.insert(at + action.size(), R"gs(

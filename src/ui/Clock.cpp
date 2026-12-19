@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#include "core/Log.h"
 #include "ui/Clock.h"
 
 #include "game/Location.h"
@@ -58,11 +59,23 @@ public:
         return Object::get(in, name);
     }
     void set(Interpreter& in, const std::string& name, const Value& v) override {
-        if (name == "time") {
-            time_ = v.toFloat();
+        if (name == "time" || name == "date") {
+            // FUN_10073c40: setting the time or the date tells of what changed,
+            // as time going by does (timebar.script waits for onDay).
+            const CivilDate before = dateOfDay(date_);
+            const long beforeDay = date_;
+            const auto beforeHour = lastHour_;
+            if (name == "time") time_ = v.toFloat();
+            else date_ = static_cast<long>(v.toInt());
             normalise(false);
-        } else if (name == "date") {
-            date_ = static_cast<long>(v.toInt());
+            const CivilDate after = dateOfDay(date_);
+            const auto self = shared_from_this_or_null();
+            if (!self || (date_ == beforeDay && lastHour_ == beforeHour)) return;
+            in.fire(self, "onHour");
+            if (date_ == beforeDay) return;
+            in.fire(self, "onDay");
+            if (after.month != before.month || after.year != before.year) in.fire(self, "onMonth");
+            if (after.year != before.year) in.fire(self, "onYear");
         } else if (name == "speed") {
             speed_ = v.toFloat();
         } else if (name == "paused") {

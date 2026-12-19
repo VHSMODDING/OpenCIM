@@ -35,6 +35,7 @@ Value object(const std::shared_ptr<script::Object>& o) { return Value(o); }
 Grid::Grid(UiEngine& engine) : Stub(engine, "grid") {
     link_ = std::make_shared<GridLink>(this);
     citizens_ = std::make_shared<GridCitizens>(engine, *this);
+    world_ = std::make_shared<GridWorldVehicles>(engine, *this);
     lines_ = std::make_shared<GridLines>(engine, link_);
 }
 
@@ -44,6 +45,7 @@ Value Grid::get(Interpreter& in, const std::string& name) {
     if (name == "width") return Value(static_cast<std::int64_t>(width_));
     if (name == "length") return Value(static_cast<std::int64_t>(length_));
     if (name == "citizens") return object(citizens_);
+    if (name == "vehicles") return object(world_);
     if (name == "lines") return object(lines_);
     if (name == "timeSpeed") return Value(timeSpeed_);
     if (name == "disableEvents") return Value(disableEvents_);
@@ -56,7 +58,7 @@ Value Grid::get(Interpreter& in, const std::string& name) {
 }
 
 void Grid::set(Interpreter& in, const std::string& name, const Value& value) {
-    if (name == "width" || name == "length" || name == "citizens" || name == "lines") return; // read only
+    if (name == "width" || name == "length" || name == "citizens" || name == "vehicles" || name == "lines") return; // read only
     if (name == "timeSpeed") {
         timeSpeed_ = std::max(0.0, value.toFloat());
         return;
@@ -71,7 +73,30 @@ void Grid::set(Interpreter& in, const std::string& name, const Value& value) {
 
 bool Grid::call(Interpreter& in, const std::string& name, const Args& a, Value& result) {
     if (name == "loadFromFile") {
-        result = Value(load(in, arg(a, 0).toString()));
+        const std::string path = arg(a, 0).toString();
+        std::string file = toLower(path);
+        if (file.starts_with("/")) file.erase(0, 1);
+        if (file.starts_with("memory/")) {
+            // A map the scripts keep in memory: the editor's memory/base.grid
+            // (timebar.script, saveMapData in main.script), with the objects
+            // of the city there now.
+            result = Value(false);
+            const auto bytes = engine.readFile(file);
+            if (!bytes || !city_) {
+                log::warning("grid: cannot open " + path);
+                return true;
+            }
+            try {
+                GridMap map = GridMap::parse(ByteView(reinterpret_cast<const std::uint8_t*>(bytes->data()), bytes->size()));
+                auto city = std::make_unique<City>(City::fromMap(engine.vfs(), std::move(map), city_->catalog, city_->path));
+                city->day = city_->day;
+                result = Value(load(in, path, std::nullopt, std::move(city)));
+            } catch (const std::exception& e) {
+                log::error("grid: " + path + ": " + e.what());
+            }
+            return true;
+        }
+        result = Value(load(in, path));
         return true;
     }
     if (name == "setSize") {
@@ -399,9 +424,22 @@ bool sceneShot(UiEngine& engine, const Viewport& viewport, UiEngine::SceneShot& 
 }
 
 bool Grid::timelineTo(Interpreter& in, std::uint32_t day) {
-    if (!city_ || ran_ || path_.empty() || day <= city_->day) return false;
+    if (!city_ || ran_ || path_.empty() || day <= city_->day || !engine.vfs().exists(path_.starts_with("/") ? path_.substr(1) : path_)) return false;
     const std::string path = path_;
     return load(in, path, day);
+}
+
+bool Grid::applyToMap(Interpreter& in, const Timeline& timeline, std::uint32_t from, std::uint32_t to) {
+    if (!sim_ || !city_ || !timeline.changes(from, to)) return false;
+    sim_->settleGround(*city_);
+    GridMap map = sim_->saveMap();
+    const Timeline::Report report = timeline.apply(map, from, to, timelineShapes(city_->catalog));
+    log::info("timeline: days " + std::to_string(from) + " to " + std::to_string(to) + " on the map, " + std::to_string(report.added) + " added, " +
+              std::to_string(report.removed) + " removed, " + std::to_string(report.strokes) + " strokes, " + std::to_string(report.missing) + " not found");
+    auto city = std::make_unique<City>(City::fromMap(engine.vfs(), std::move(map), city_->catalog, city_->path));
+    city->day = city_->day;
+    const std::string path = path_;
+    return load(in, path, std::nullopt, std::move(city));
 }
 
 Value Grid::applyTimeline(Interpreter& in, const Timeline& timeline, std::uint32_t to, std::uint32_t ahead) {
@@ -486,9 +524,9 @@ bool Grid::load(Interpreter& in, const std::string& path, std::optional<std::uin
             }
         };
         realisticTime_ = remastered.realisticTime && evaluate("return MAIN.$campaign.$campaign.$current : \"\";") == "sandbox";
-        dayLength_ = realisticTime_ ? static_cast<float>(remastered.dayMinutes) * 60 : 8.64f;
+        dayLength_ = realisticTime_ ? static_cast<float>(remastered.effectiveDayMinutes()) * 60 : 8.64f;
         dayOf_ = -1;
-        if (realisticTime_) log::info("grid: realistic time, a day lasts " + std::to_string(remastered.dayMinutes) + " min");
+        if (realisticTime_) log::info("grid: realistic time, a day lasts " + std::to_string(remastered.effectiveDayMinutes()) + " min");
         options.servicesTraffic = remastered.servicesTraffic;
         sim_ = std::make_unique<Simulation>(engine.vfs(), *city_, options);
         sim_->showMarkers(markers);
@@ -502,6 +540,7 @@ bool Grid::load(Interpreter& in, const std::string& path, std::optional<std::uin
     ran_ = false;
     sim_->setScripted(true); // money, prices and wear are the scripts' business
     std::static_pointer_cast<GridCitizens>(citizens_)->apply();
+    std::static_pointer_cast<GridWorldVehicles>(world_)->apply();
     width_ = static_cast<int>(city_->map.width);
     length_ = static_cast<int>(city_->map.depth);
     makeLines();
@@ -662,6 +701,26 @@ void Grid::report(double seconds) {
     };
     ended(cars_);
     ended(characters_);
+    // Moods over people (GSystem.dll FUN_100cc990): impatient from half the
+    // patience at a stop, annoyed from three quarters, angry walking away
+    // after it ran out. ui.script shows them over the person and counts the
+    // angry ones in the customers' happiness. Told while there is someone
+    // to show them over.
+    std::unordered_map<std::uint32_t, int> moods;
+    for (const Transit::Stop& stop : sim_->transit().stops())
+        for (const auto& w : stop.queue)
+            if (const int mood = w.mood()) moods[w.citizen] = mood;
+    for (const Pedestrians::Person& p : sim_->pedestrians().people())
+        if (p.citizen != Pedestrians::kStroller && p.citizen < sim_->citizens().count() && sim_->citizens().info(p.citizen).angry) moods[p.citizen] = 3;
+    std::vector<std::uint32_t> changed;
+    for (const auto& [id, mood] : moods)
+        if (const auto was = moods_.find(id); was == moods_.end() || was->second != mood) changed.push_back(id);
+    for (const auto& [id, mood] : moods_)
+        if (!moods.contains(id)) changed.push_back(id);
+    moods_ = std::move(moods);
+    std::sort(changed.begin(), changed.end());
+    for (const std::uint32_t id : changed)
+        if (walkerOf(id) || waiterOf(id)) in.fire(citizens_, "onCitizenMood", Value(), {object(citizen(id))});
     std::vector<std::shared_ptr<GridCitizen>> held;
     for (auto it = people_.begin(); it != people_.end();) {
         if (const auto c = it->second.lock()) {
@@ -768,6 +827,15 @@ std::shared_ptr<GridCharacter> Grid::walkerOf(std::uint32_t citizen) {
     for (const Pedestrians::Person& p : sim_->pedestrians().people())
         if (p.citizen == citizen) return character(p.serial);
     return nullptr;
+}
+
+std::shared_ptr<GridCharacter> Grid::waiterOf(std::uint32_t citizen) {
+    if (!sim_ || citizen == Pedestrians::kStroller || !sim_->waiting(citizen)) return nullptr;
+    const std::uint32_t key = GridCharacter::kWaiting | citizen;
+    auto& known = characters_[key];
+    auto c = known.lock();
+    if (!c) known = c = std::make_shared<GridCharacter>(engine, link_, key, citizen);
+    return c;
 }
 
 std::vector<std::string> Grid::findNames(Vec3 point, bool station) const {
@@ -1134,6 +1202,59 @@ void Grid::setModelMask(unsigned mask) {
     if (sim_) sim_->setModelMask(mask);
 }
 
+GridWorldVehicles::GridWorldVehicles(UiEngine& engine, Grid& grid) : Stub(engine, "vehicles"), grid_(grid) { visible = true; }
+
+Value GridWorldVehicles::get(Interpreter& in, const std::string& name) {
+    if (name == "enabled") return Value(enabled_);
+    if (name == "count") return count(grid_.simulation() ? grid_.simulation()->world().vehicles().size() : 0);
+    return Stub::get(in, name);
+}
+
+void GridWorldVehicles::set(Interpreter& in, const std::string& name, const Value& value) {
+    if (name == "enabled") {
+        enabled_ = value.truthy();
+        return apply();
+    }
+    Stub::set(in, name, value);
+}
+
+void GridWorldVehicles::apply() {
+    Simulation* s = grid_.simulation();
+    if (!s) return;
+    s->world().setEnabled(enabled_);
+    for (std::size_t k = 0; k < compositions_.size(); ++k) s->setWorldVehicles(static_cast<WorldVehicles::Kind>(k), compositions_[k]);
+}
+
+bool GridWorldVehicles::call(Interpreter& in, const std::string& name, const Args& a, Value& result) {
+    // setPassengerTrains(["engine", "car", ..., "!engine"], ...) adds a
+    // composition per list (setAirplanes takes names: one model each); with
+    // nothing, it clears the kind. As game.script's updateERA uses them.
+    static const std::array<const char*, WorldVehicles::kKinds> setters{"setPassengerTrains", "setCargoTrains", "setAirplanes", "setBoats"};
+    for (std::size_t k = 0; k < setters.size(); ++k) {
+        if (name != setters[k]) continue;
+        result = Value();
+        auto& kept = compositions_[k];
+        if (a.empty()) kept.clear();
+        for (const Value& v : a) {
+            std::vector<std::string> names;
+            if (const auto list = v.list()) {
+                for (const Value& n : list->items) names.push_back(n.toString());
+            } else {
+                names.push_back(v.toString());
+            }
+            if (!names.empty()) kept.push_back(std::move(names));
+        }
+        apply();
+        return true;
+    }
+    if (name == "unspawnVehicles") {
+        result = Value();
+        if (Simulation* s = grid_.simulation()) s->world().clear();
+        return true;
+    }
+    return Stub::call(in, name, a, result);
+}
+
 GridCitizens::GridCitizens(UiEngine& engine, Grid& grid) : Stub(engine, "citizens"), grid_(grid) { visible = true; }
 
 Value GridCitizens::get(Interpreter& in, const std::string& name) {
@@ -1270,77 +1391,235 @@ bool GridCitizens::call(Interpreter& in, const std::string& name, const Args& a,
     return Stub::call(in, name, a, result);
 }
 
+// GridTimeline
+
 namespace {
 
-/// `new_gridTimeline()`: the changes a map goes through over the years
-/// (`<map>.timeline`, see docs/formats/timeline.md). When the scripts apply
-/// them as the map is loaded, the city is built as it is on that day. Changes
-/// that come while the game runs are not applied yet.
-class GridTimeline : public Stub {
-public:
-    GridTimeline(UiEngine& engine) : Stub(engine, "gridTimeline") { visible = true; }
-    Value get(Interpreter& in, const std::string& name) override {
-        if (name == "currentDay") return Value(currentDay_);
-        return Stub::get(in, name);
+/// The title the time bar shows for an action of its own (the engine's
+/// actions, their third function): a pattern of timebar.script's checkActions.
+std::string actionTitle(const Timeline::Action& a) {
+    switch (a.type) {
+    case Timeline::Ground: // FUN_10103df0
+        if (a.brush >= 1 && a.brush <= 8) return "%!13";
+        if (a.brush == 9) return "%!14";
+        if (a.brush >= 10 && a.brush <= 0x11) return "%!15";
+        if (a.brush == 0x12) return "%!16";
+        if (a.brush >= 0x13 && a.brush <= 0x16) return "%!" + std::to_string(a.brush - 0x13 + 17);
+        return "%!21";
+    case Timeline::Water: return a.value ? "%!22" : "%!23"; // FUN_10103f40
+    case Timeline::Label8:
+    case Timeline::Label16: return "%!24"; // FUN_10104180
+    case Timeline::Value: return "%!25";   // FUN_10104350
+    case Timeline::Remove: return "%!12";  // FUN_10103c60
+    default: return "%!11";                // FUN_10103ad0, adding
     }
-    void set(Interpreter& in, const std::string& name, const Value& value) override {
-        if (name == "currentDay") currentDay_ = value.toInt();
-        else Stub::set(in, name, value);
-    }
-    bool call(Interpreter& in, const std::string& name, const Args& a, Value& result) override {
-        const auto day = [&](std::size_t i) { return static_cast<std::uint32_t>(std::max<std::int64_t>(0, arg(a, i).toInt())); };
-        if (name == "loadFromFile") {
-            const std::string path = arg(a, 0).toString();
-            result = Value(false);
-            timeline_.reset();
-            const auto text = engine.readFile(path);
-            if (!text) return true;
-            try {
-                bytes_.assign(text->begin(), text->end());
-                timeline_ = Timeline::parse(bytes_);
-                currentDay_ = timeline_->savedDay;
-                result = Value(true);
-            } catch (const std::exception& e) {
-                log::warning("timeline " + path + ": " + e.what());
-            }
-        } else if (name == "applyChanges") {
-            // FUN_10105560: the days from the first argument to the second. The
-            // engine also marks what comes within the third (182 days) and, with a
-            // fourth, returns where the city's plans meet the player's network.
-            result = Value::undefined();
-            if (!timeline_) return true;
-            const std::uint32_t to = day(1);
-            const auto grid = engine.grid();
-            if (!grid || grid->timelineTo(in, to)) return true;
-            if (grid->running()) result = grid->applyTimeline(in, *timeline_, to, a.size() > 3 && arg(a, 3).truthy() ? day(2) : 0);
-        } else if (name == "checkDay") {
-            // Whether a day, or a day of a range, changes the city (the editor's time bar).
-            const std::uint32_t from = day(0);
-            result = Value(timeline_ && timeline_->changes(from, a.size() > 1 ? day(1) : from));
-        } else if (name == "getActions") {
-            result = Value(std::make_shared<script::List>());
-        } else if (name == "saveToFile") {
-            // As read, with the day the saved map is at: the changes after it come again.
-            Bytes out = bytes_;
-            const auto grid = engine.grid();
-            if (timeline_ && grid && grid->city()) Timeline::setSavedDay(out, grid->simulation() ? grid->simulation()->timelineDay() : grid->city()->day);
-            result = Value(!out.empty() && engine.writeFile(arg(a, 0).toString(), std::string(out.begin(), out.end()), false));
-        } else if (name == "clear" || name == "removeAction" || name == "removeDay" || name == "removeLastAction" ||
-                   name == "removeRedundantActions") {
-            result = Value();
-        } else {
-            return Stub::call(in, name, a, result);
-        }
-        return true;
-    }
-
-private:
-    std::int64_t currentDay_ = 0;
-    std::optional<Timeline> timeline_;
-    Bytes bytes_;               ///< the file as read
-};
+}
 
 } // namespace
+
+Value GridTimeline::get(Interpreter& in, const std::string& name) {
+    if (name == "currentDay") return Value(currentDay_);
+    return Stub::get(in, name);
+}
+
+void GridTimeline::set(Interpreter& in, const std::string& name, const Value& value) {
+    if (name == "currentDay") {
+        currentDay_ = std::max<std::int64_t>(0, value.toInt());
+        stroking_ = false;
+    } else {
+        Stub::set(in, name, value);
+    }
+}
+
+Timeline::Day* GridTimeline::today(bool make) {
+    if (!timeline_) {
+        if (!make) return nullptr;
+        timeline_.emplace();
+    }
+    auto& days = timeline_->days;
+    const auto day = static_cast<std::uint32_t>(currentDay_);
+    auto it = std::find_if(days.begin(), days.end(), [&](const Timeline::Day& d) { return d.day >= day; });
+    if (it != days.end() && it->day == day) return &*it;
+    if (!make) return nullptr;
+    Timeline::Day d;
+    d.day = day;
+    return &*days.insert(it, std::move(d));
+}
+
+void GridTimeline::changed() {
+    edited_ = true;
+    engine.interpreter().fire(shared_from_this(), "onChange");
+}
+
+void GridTimeline::begin(const std::string& name) {
+    stroking_ = false;
+    if (open_) {
+        ++nested_;
+        return;
+    }
+    Timeline::Changes group;
+    group.name = name;
+    today(true)->groups.insert(today(true)->groups.begin(), std::move(group));
+    open_ = true;
+    changed();
+}
+
+void GridTimeline::add(Timeline::Action action) {
+    stroking_ = false;
+    Timeline::Day* day = today(true);
+    if (open_ && !day->groups.empty()) {
+        auto& actions = day->groups.front().actions;
+        actions.insert(actions.begin(), std::move(action));
+        return;
+    }
+    Timeline::Changes lone;
+    lone.lone = true;
+    lone.actions.push_back(std::move(action));
+    day->groups.insert(day->groups.begin(), std::move(lone));
+    changed();
+}
+
+void GridTimeline::end() {
+    stroking_ = false;
+    if (nested_) {
+        --nested_;
+        return;
+    }
+    if (!open_) return;
+    open_ = false;
+    if (Timeline::Day* day = today(false); day && !day->groups.empty() && day->groups.front().actions.empty()) day->groups.erase(day->groups.begin());
+    changed();
+}
+
+void GridTimeline::stroke(int kind, int radius, int x, int strength, int z) {
+    Timeline::Day* day = today(true);
+    Timeline::Action* last = nullptr;
+    if (stroking_ && !day->groups.empty()) {
+        auto& group = day->groups.front();
+        if (!group.actions.empty()) last = &group.actions.front();
+    }
+    if (!last || last->type != Timeline::Ground || last->brush != kind || last->radius != radius || last->strength != strength) {
+        Timeline::Action a;
+        a.type = Timeline::Ground;
+        a.brush = static_cast<std::int8_t>(kind);
+        a.radius = static_cast<std::int8_t>(radius);
+        a.strength = static_cast<std::int16_t>(strength);
+        add(std::move(a));
+        day = today(true);
+        last = &day->groups.front().actions.front();
+    }
+    last->points.emplace_back(static_cast<std::int16_t>(x), static_cast<std::int16_t>(z));
+    stroking_ = true;
+}
+
+bool GridTimeline::call(Interpreter& in, const std::string& name, const Args& a, Value& result) {
+    const auto day = [&](std::size_t i) { return static_cast<std::uint32_t>(std::max<std::int64_t>(0, arg(a, i).toInt())); };
+    result = Value();
+    if (name == "loadFromFile") {
+        const std::string path = arg(a, 0).toString();
+        result = Value(false);
+        timeline_.reset();
+        open_ = stroking_ = edited_ = false;
+        nested_ = 0;
+        const auto text = engine.readFile(path);
+        if (!text) return true;
+        try {
+            timeline_ = Timeline::parse(ByteView(reinterpret_cast<const std::uint8_t*>(text->data()), text->size()));
+            currentDay_ = timeline_->savedDay;
+            result = Value(true);
+        } catch (const std::exception& e) {
+            log::warning("timeline " + path + ": " + e.what());
+        }
+    } else if (name == "applyChanges") {
+        // FUN_10105560: the days from the first argument to the second. The
+        // engine also marks what comes within the third (182 days) and, with a
+        // fourth, returns where the city's plans meet the player's network.
+        result = Value::undefined();
+        if (!timeline_) return true;
+        const std::uint32_t from = day(0), to = day(1);
+        const auto grid = engine.grid();
+        if (!grid) return true;
+        if (grid->running()) {
+            result = grid->applyTimeline(in, *timeline_, to, a.size() > 3 && arg(a, 3).truthy() ? day(2) : 0);
+            return true;
+        }
+        // A map being opened goes to that day from its file; the editor's
+        // timeline, or a map that came from memory, changes the map as it is.
+        if (!edited_ && grid->timelineTo(in, to)) return true;
+        grid->applyToMap(in, *timeline_, from, to);
+    } else if (name == "checkDay") {
+        // FUN_10102230: whether a day, or a day of a range, changes the city.
+        // Day 0 always does (the time bar's root state).
+        const std::uint32_t from = day(0), to = a.size() > 1 ? day(1) : from;
+        result = Value(from == 0 || (timeline_ && timeline_->changes(from, to)));
+    } else if (name == "getActions") {
+        // FUN_10103040: the titles of the day's actions, the newest first.
+        auto list = std::make_shared<script::List>();
+        if (const Timeline::Day* d = today(false))
+            for (const Timeline::Changes& g : d->groups) list->items.emplace_back(g.lone && !g.actions.empty() ? actionTitle(g.actions.front()) : g.name);
+        result = Value(list);
+    } else if (name == "removeDay" || name == "removeLastAction" || name == "removeAction") {
+        // FUN_10101330, FUN_101013a0, FUN_10101400: all of the day, its newest
+        // action, or the one at that index (0 the newest). onChange.
+        stroking_ = false;
+        Timeline::Day* d = today(false);
+        if (!d || d->groups.empty()) return true;
+        if (name == "removeDay") {
+            d->groups.clear();
+        } else {
+            const std::int64_t i = name == "removeAction" ? arg(a, 0).toInt() : 0;
+            if (i < 0 || i >= static_cast<std::int64_t>(d->groups.size())) return true;
+            d->groups.erase(d->groups.begin() + i);
+        }
+        open_ = false;
+        nested_ = 0;
+        changed();
+    } else if (name == "clear") {
+        // Every day (debug.script's flatten_timeline).
+        if (timeline_) timeline_->days.clear();
+        open_ = stroking_ = false;
+        nested_ = 0;
+        changed();
+    } else if (name == "removeRedundantActions") {
+        // FUN_10106320: the removals of the day that find nothing on the map,
+        // which timebar.script has brought to the day before (FUN_10106490).
+        // A group left empty goes too (*assumed*).
+        stroking_ = false;
+        Timeline::Day* d = today(false);
+        const auto grid = engine.grid();
+        if (!d || !grid || !grid->simulation()) return true;
+        const GridMap map = grid->simulation()->saveMap();
+        std::unordered_map<std::string, std::uint16_t> names;
+        for (std::size_t i = 0; i < map.names.size(); ++i) names.emplace(map.names[i], static_cast<std::uint16_t>(i));
+        const auto there = [&](const Timeline::ItemRef& ref) {
+            const auto n = names.find(ref.name);
+            if (n == names.end()) return false;
+            return std::any_of(map.items.begin(), map.items.end(), [&](const GridMap::Item& item) {
+                return item.name == n->second && item.x == static_cast<std::uint16_t>(ref.x) && item.z == static_cast<std::uint16_t>(ref.z) &&
+                       item.rotation == (ref.rotation & 3);
+            });
+        };
+        for (auto g = d->groups.begin(); g != d->groups.end();) {
+            std::erase_if(g->actions, [&](const Timeline::Action& action) { return action.type == Timeline::Remove && !there(action.item); });
+            g = g->actions.empty() ? d->groups.erase(g) : g + 1;
+        }
+        changed();
+    } else if (name == "saveToFile") {
+        // FUN_10103130, with the day the saved map is at (main.script sets
+        // currentDay to 0 for the map of the editor): the days after it come again.
+        Timeline out = timeline_.value_or(Timeline{});
+        const auto grid = engine.grid();
+        out.savedDay = static_cast<std::uint32_t>(currentDay_);
+        if (grid && grid->running() && grid->simulation()) out.savedDay = grid->simulation()->timelineDay();
+        std::erase_if(out.days, [](const Timeline::Day& d) { return d.groups.empty(); });
+        if (!out.days.empty()) out.lastDay = std::max(out.lastDay, out.days.back().day + 1);
+        const Bytes bytes = out.write();
+        result = Value(engine.writeFile(arg(a, 0).toString(), std::string(bytes.begin(), bytes.end()), false));
+    } else {
+        return Stub::call(in, name, a, result);
+    }
+    return true;
+}
 
 void installGrid(UiEngine& engine) {
     engine.interpreter().define("new_gridTimeline", [&engine](Interpreter&, const Args& a) {

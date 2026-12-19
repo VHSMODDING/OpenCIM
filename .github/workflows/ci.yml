@@ -48,7 +48,8 @@ jobs:
       - uses: actions/checkout@v4
       - name: Refuse files of the original game
         run: |
-          if git ls-files | grep -iE '\.(gs|grid|dds|object|material|scenario|timeline|bmp|wav|mp3)$'; then
+          # content/ is OpenCiM's built-in content and src/ui/assets its own artwork.
+          if git ls-files | grep -vE '^(content/|src/ui/assets/)' | grep -iE '\.(gs|grid|dds|object|material|scenario|timeline|bmp|wav|mp3)$'; then
             echo "Files of the original game must not be committed."
             exit 1
           fi

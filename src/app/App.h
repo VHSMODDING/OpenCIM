@@ -30,6 +30,8 @@ struct AppOptions {
     std::string screenshot;  ///< render one frame off-screen to this BMP file, then exit
     std::string camera;      ///< "x,z,yaw,pitch,distance" in metres and degrees
     float hour = -1;         ///< light of that hour instead of the map's own
+    std::string date;        ///< optional civil date for screenshot lighting
+    float renderTime = 0;    ///< animation time for reproducible screenshots
     int simulate = 0;        ///< seconds to simulate before a screenshot
     std::vector<float> rails; ///< x,z pairs: tram rails to lay between them before a screenshot
     /// Metro to build before a screenshot: "ground|subway|elevated,x,z,x,z" for
@@ -88,6 +90,9 @@ private:
     void showChanges(const City& city, const Simulation& simulation);
     void drawOverlay();
     void startOriginalUi();
+    void applyGameWindow();
+    float uiScaleX() const;
+    float uiScaleY() const;
     void stopOriginalUi();
     void uiEvent(const SDL_Event& event);
     bool uiAction(const std::string& action);
@@ -95,6 +100,8 @@ private:
     /// The game's city under its interface: draws it if a grid is loaded
     /// and a viewport shows it. False when there is nothing to draw.
     bool drawUiScene(int pixelsW, int pixelsH, float seconds);
+    /// `frames:N` of --ui-actions: N frames of the game as the window runs them, timed, in the log.
+    void measureFrames(int count, int w, int h);
     /// A small 3D scene of the interface (the trams of the main menu), see UiRenderer::SceneDrawer.
     bool drawMenuScene(const ui::Viewport& viewport, int x, int y, int width, int height);
     /// The picture of a render target of the interface: the city as the
@@ -105,7 +112,7 @@ private:
     float uiSeconds_ = 0;    ///< time of the city's last frame
     /// The Remastered settings: day and night, weather. `elapsed`: real seconds.
     void updateRemastered(double elapsed);
-    void advanceRemastered(const City& city, int dayOfYear, bool running, double elapsed);
+    void advanceRemastered(const City& city, int dayOfYear, double playbackSpeed, double elapsed);
     void applyRemasteredLighting(const Location& location);
     /// The game's date, as a day of its year (0: 1 January).
     int gameDayOfYear();
@@ -115,6 +122,8 @@ private:
     std::uint64_t weatherCity_ = 0; ///< City::serial the weather and the clock belong to
     float dayHour_ = 8.5f;          ///< the clock of the day and night, 0 to 24
     int dayOfYear_ = 180;
+    std::optional<int> screenshotDay_;
+    float landmarkDaySeconds_ = 1440;
     /// Realistic time: the hour of the game's own clock, which the light then follows.
     std::optional<float> clockHour_;
     DayInfo day_;                   ///< realistic time: the kind of day

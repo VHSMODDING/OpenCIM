@@ -4,20 +4,21 @@
 
 An open-source engine for *Cities in Motion* (2011).
 
-OpenCiM reimplements the game engine and loads the cities, vehicles, textures and music from your own copy of the game. Explore the original cities in 3D, watch their traffic and build a public transport network on current systems. No original game files are included, downloaded or modified.
+OpenCiM reimplements the game engine and loads the cities, vehicles, textures and music from your own copy of the game. Play in the game's own interface, explore the original cities in 3D, watch their traffic, build a public transport network and make maps with the game's editor on current systems. No original game files are included, downloaded or modified.
 
 <p align="center">
   <img src="https://img.shields.io/badge/platform-macOS_Apple_Silicon-black?style=plastic&amp;logo=apple&amp;logoColor=white" alt="Platform: macOS Apple Silicon">
-  <img src="https://img.shields.io/badge/architecture-arm64-blue?style=plastic" alt="Architecture: arm64">
+  <img src="https://img.shields.io/badge/platform-Windows_10%2F11-blue?style=plastic" alt="Platform: Windows 10/11">
+  <img src="https://img.shields.io/badge/architecture-arm64_%2F_x64-blue?style=plastic" alt="Architectures: arm64 and x64">
   <img src="https://img.shields.io/badge/status-in_development-orange?style=plastic" alt="Status: in development">
 </p>
 
 <p align="center">
-  <strong>OpenCiM 0.3.0 for macOS Apple Silicon</strong><br>
-  <a href="#building-from-source"><strong>Build and launch</strong></a> · <a href="COMPATIBILITY.md">Compatibility notes</a>
+  <strong>OpenCiM 0.8.0 for macOS Apple Silicon and Windows x64</strong><br>
+  <a href="https://github.com/VHSMODDING/OpenCIM/releases"><strong>Downloads</strong></a> · <a href="#building-from-source">Build and launch</a> · <a href="COMPATIBILITY.md">Compatibility notes</a>
 </p>
 
-> **Status: work in progress (0.3.0).** Cities, traffic and every kind of line (bus, tram, metro, boat, helicopter) work, with known gaps. The game's own menus and in-game panels are being connected. This is not a complete replacement for the original game yet. See [What works](#what-works) for the current limits.
+> **Status: work in progress (0.8.0).** The game runs in its own interface, driven by its scripts: menus, sandbox games, every kind of line (bus, tram, metro, boat, helicopter), the building tools, saving, scenarios and the campaign, and the map editor. Objectives reached by playing and the original saved games are still to come. This is not a complete replacement for the original game yet. See [What works](#what-works) for the current limits.
 
 ## About this project
 
@@ -51,10 +52,10 @@ The [development journal](port-project.md) records the work as it progresses.
 |---|---|---|
 | macOS | Apple Silicon | Tested on an M1 Pro; playable transport prototype, with compatibility gaps |
 | macOS | Intel | Targeted, not tested |
-| Windows 10/11 | Not tested | Targeted, not tested |
+| Windows 10/11 | x64 | Automated build and ZIP packaging configured; not yet tested on a Windows computer |
 | Linux / SteamOS / Steam Deck | Not tested | Targeted, not tested |
 
-Version **0.3.0** is under active development. See [COMPATIBILITY.md](COMPATIBILITY.md) for tested features and known differences from the original.
+Version **0.8.0** is under active development. See [COMPATIBILITY.md](COMPATIBILITY.md) for tested features and known differences from the original.
 
 ## Requirements
 
@@ -68,11 +69,13 @@ Version **0.3.0** is under active development. See [COMPATIBILITY.md](COMPATIBIL
 ## Quick start
 
 1. Have a legitimate copy of **Cities in Motion (2011)** installed, including any add-ons you want to use.
-2. [Build OpenCiM](#building-from-source), then launch `opencim`.
+2. Use a package from [Releases](https://github.com/VHSMODDING/OpenCIM/releases) or [build OpenCiM](#building-from-source), then launch `opencim --original-ui` to start in the game's own main menu.
 3. On first launch, confirm the game folder. OpenCiM looks for a Steam installation automatically and asks for the folder when needed.
-4. Choose a city and explore it, or open the *Lines* window to create your first bus line.
+4. Start a sandbox game, a scenario or the campaign, or open the map editor, from the game's menus.
 
-The *View* window provides pause, simulation speed, sound volume and the number of drivers. In the original interface, *Settings > General* offers, in three sections, the language and the optional free camera (Interface), day and night cycle, seasons and weather (World), and realistic capacities, boarding by every door, services traffic, the realistic city and realistic time, where a sandbox day follows hours, weekdays and holidays (Simulation). These additions are disabled by default and work with the installed Collection cities and vehicle packs.
+**Windows 10/11 (64-bit):** choose the `OpenCiM-<version>-Windows-x64.zip` package, extract the whole folder and keep `content` beside `opencim.exe`. Run `opencim.exe` and choose *City > Original interface*, or open PowerShell in the extracted folder and run `./opencim.exe --original-ui`.
+
+Without `--original-ui`, OpenCiM opens its own viewer: choose a city from the *City* menu to explore it, or open the *Lines* window to create a bus line; *City > Original interface* switches to the game's interface. The *View* window provides pause, simulation speed, sound volume and the number of drivers. In the original interface, *Settings > General* offers, in three sections, the language and the optional free camera (Interface), day and night cycle, seasons and weather (World), and realistic capacities, boarding by every door, services traffic, the realistic city and realistic time, where a sandbox day follows hours, weekdays and holidays (Simulation). These additions are disabled by default and work with the installed Collection cities and vehicle packs.
 
 ## Game files
 
@@ -84,21 +87,36 @@ OpenCiM needs the original game's data. If automatic detection does not find you
 
 Installed add-on archives are read along with the base game. The original installation is kept read-only; no game data is distributed in this repository.
 
+## Updates
+
+At each launch OpenCiM asks GitHub for the project's latest release (with `curl`) and the bar at the bottom of the main menu tells, in the game's language, whether this version is up to date or a newer one is available. Nothing else is sent, and the game starts the same without a network.
+
 ## Controls
+
+In the game's interface, the controls are the original's (*Settings > Controls*), with a few additions:
+
+| Action | Input |
+|---|---|
+| Select a vehicle, a walker, a car or a building | Left click |
+| Let go of the selection | Right click on the city |
+| Follow the selection with the camera | Click the picture of the secondary view |
+| Turn and tilt the free camera (option) | Right drag |
+| Toggle full screen | F11 |
+
+In OpenCiM's own viewer:
 
 | Action | Input |
 |---|---|
 | Move the camera | Left drag, WASD or arrow keys |
 | Rotate the camera | Right drag, Q and E |
 | Zoom | Mouse wheel |
-| Toggle full screen | F11 |
 | Finish placing stops | Escape or *Done* |
 
 The *Windows* menu opens the asset explorer and the log.
 
 ## Building a transport network
 
-Start with buses in the *Lines* window:
+In the game's interface, stops, lines and vehicles are made with the original panels and toolbars. In OpenCiM's own viewer, start with buses in the *Lines* window:
 
 1. Choose *New bus line*, then click on the side of a street to place each stop in order. White dots show possible positions.
 2. Plan stops for the return journey too: vehicles only serve stops on their own side of the street.
@@ -112,20 +130,22 @@ Trams can use the map's rails, and rails can be laid along roads. Metro tracks c
 
 | Area | Current state |
 |---|---|
-| Game data | Steam detection, game folder selection, GS archives and installed add-ons |
-| Rendering | Original cities in 3D, buildings, roads, trees, water, shadows and location lighting; some materials and terrain blending remain approximate |
-| Camera and interface | Mouse and keyboard controls, pause, speed, sound settings, asset explorer and log; keyboard controls need testing |
-| Traffic and citizens | Road traffic, parked cars, pedestrians and journeys between homes, workplaces and other destinations; traffic density differs from the original |
+| Game data | Steam detection, game folder selection, GS archives and installed add-ons, including the Collection cities and vehicle packs |
+| Rendering | Original cities in 3D, buildings, roads, trees, water, shadows and location lighting; optional day and night cycle, seasons and weather; Eiffel Tower and London landmarks lit at night; some materials and terrain blending remain approximate |
+| Original interface | All menus, loading screen, in-game panels, toolbars, small map and secondary view, run by the game's own scripts; building stops, rails, metro tracks and stations, docks and heliports, demolition, underground view, saving and loading |
+| Traffic and citizens | Road traffic, parked cars, pedestrians and journeys between homes, workplaces and other destinations; walkers and cars can be clicked to follow their citizen; the city's own trains, planes and boats; traffic density differs from the original |
 | Buses | Stops, lines, vehicles, passengers and transfers; some passenger waiting times still differ |
 | Trams and trolleys | Existing and new lines on map rails, plus laying rails along roads; trams and cars still ignore each other |
 | Metro | Saved map lines and new lines, track laying and station construction at the three levels, demolition, underground view |
 | Boats and helicopters | Docks, heliports, waterways, flights and lines |
-| Original interface | `--original-ui`: all menus, loading screen, and a sandbox game where one builds stops, makes lines and buys vehicles through the game's own panels; other building tools are work in progress |
 | Company finances | Calendar, ticket income, purchases, operating costs, loans, repairs and vehicle wear; partial implementation, with interface checks still needed |
+| Scenarios and campaign | Started from the game's menus with their briefing; cities grow with their timeline; every task starts and its condition is checked without a script error; reaching the objectives by playing is still to be tried |
+| Map editor | New maps, buildings, props and markers, bulldozer, names, terrain, water, trees, roads, alleys, the railway, bridges, tunnels, the timeline and undo, saving, loading and playing a map |
 | Audio | Music and background ambience; no vehicle or building sounds yet |
-| Not yet implemented | Scenarios and campaigns, loading original saved games, traffic lights, map editor and full mod support |
+| OpenCiM options | Off by default: free camera, day and night, seasons and weather, realistic capacities, boarding by every door, services traffic, realistic city and realistic time |
+| Not yet implemented | Loading original saved games, traffic lights, vehicle and building sounds, and full mod support |
 
-Scenario maps can be viewed and their stored transport lines restarted, but their saved simulation state is not restored. The script interpreter runs the game's interface scripts; scenarios are not checked yet.
+OpenCiM's own saves keep the lines and the company, but not the traffic and the citizens under way.
 
 See [COMPATIBILITY.md](COMPATIBILITY.md) for detailed feature and platform status, known differences and tested add-ons, and [ROADMAP.md](ROADMAP.md) for the plan.
 
@@ -162,12 +182,14 @@ Then build and launch:
 
 ### Windows
 
-In a PowerShell terminal configured for Visual Studio 2022:
+Install Git, CMake 3.24+ and Visual Studio 2022 (or its Build Tools) with the **Desktop development with C++** workload, including MSVC and the Windows SDK. Open **Developer PowerShell for VS 2022** in the repository root, then build for x64 and launch:
 
 ```powershell
-.\scripts\build.ps1
-.\build\Release\opencim.exe
+.\scripts\build.ps1 -A x64 -DOPENCIM_BUNDLED_ZLIB=ON
+.\build\Release\opencim.exe --original-ui
 ```
+
+The script downloads the dependencies, including zlib, and runs the tests. A graphics driver with OpenGL 4.1 support is required. The Windows release workflow packages the executables and `content` together; gameplay has not yet been tested on a Windows computer.
 
 The build scripts also run the test suite. To configure and build manually:
 
@@ -199,6 +221,7 @@ The graphical application accepts `--game DIR`, `--map FILE` and `--screenshot F
 | `src/formats`, `src/vfs` | Game format readers, GS archives and virtual filesystem |
 | `src/steam`, `src/core` | Installation detection and shared utilities |
 | `src/audio` | Music and ambience mixer |
+| `src/script`, `src/ui` | Interpreter for the game's scripts and the controls of its interface |
 | `src/cli` | Command-line tools |
 | `tests` | Synthetic tests and checks against a local game installation |
 | `docs/formats` | Notes on the original game's file formats |
@@ -207,11 +230,10 @@ Read [ARCHITECTURE.md](ARCHITECTURE.md) for the engine structure and [docs/forma
 
 ## Roadmap
 
-1. Refine the city rendering and validate Windows, Linux and Steam Deck support.
-2. Finish the original interface: in-game panels and tools driven by the game's own scripts.
-3. Add road building, the small map's routes and further economy validation.
-4. Add scenarios, campaigns, original saved games and the map editor.
-5. Work towards full game compatibility and a stable modding interface.
+1. Validate Windows, Linux and Steam Deck support.
+2. Reach the scenarios' objectives by playing and load the original saved games (0.8).
+3. Finish the living city: citizens as the player sees and follows them (0.9).
+4. Work towards full game compatibility and a stable modding interface (1.0).
 
 See [ROADMAP.md](ROADMAP.md) for completed milestones and the detailed plan.
 

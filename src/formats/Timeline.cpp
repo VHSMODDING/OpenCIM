@@ -69,7 +69,7 @@ Timeline::Action readAction(std::uint32_t type, ByteReader r) {
         a.radius = static_cast<std::int8_t>(r.u8());
         const std::uint16_t count = r.u16();
         a.strength = r.i16();
-        r.skip(2);
+        a.spare = r.u16();
         for (std::uint16_t i = 0; i < count; ++i) {
             const std::int16_t x = r.i16();
             a.points.emplace_back(x, r.i16());
@@ -78,7 +78,7 @@ Timeline::Action readAction(std::uint32_t type, ByteReader r) {
     }
     case Timeline::Water:
         a.item.x = r.i16();
-        r.skip(2);
+        a.spare = r.u16();
         a.item.z = r.i16();
         a.value = r.u16();
         break;
@@ -334,6 +334,7 @@ Timeline Timeline::parse(ByteView data) {
                 }
             } else {
                 // An action of its own, such as a stroke of the ground brush.
+                g.lone = true;
                 g.actions.push_back(readAction(groupType, group));
             }
             d.groups.push_back(std::move(g));
@@ -341,6 +342,117 @@ Timeline Timeline::parse(ByteView data) {
         t.days.push_back(std::move(d));
     }
     return t;
+}
+
+namespace {
+
+class Writer {
+public:
+    Bytes out;
+    void u8(std::uint8_t v) { out.push_back(v); }
+    void u16(std::uint16_t v) { u8(static_cast<std::uint8_t>(v)), u8(static_cast<std::uint8_t>(v >> 8)); }
+    void u32(std::uint32_t v) { u16(static_cast<std::uint16_t>(v)), u16(static_cast<std::uint16_t>(v >> 16)); }
+    void i16(std::int16_t v) { u16(static_cast<std::uint16_t>(v)); }
+    void fixed(const std::string& s, std::size_t size) {
+        for (std::size_t i = 0; i < size; ++i) u8(i < s.size() && i + 1 < size ? static_cast<std::uint8_t>(s[i]) : 0);
+    }
+    std::size_t open(std::uint32_t type) {
+        u32(type);
+        u32(0);
+        return out.size();
+    }
+    void close(std::size_t body) {
+        const auto size = static_cast<std::uint32_t>(out.size() - body);
+        for (int i = 0; i < 4; ++i) out[body - 4 + static_cast<std::size_t>(i)] = static_cast<std::uint8_t>(size >> (8 * i));
+    }
+    void ref(const Timeline::ItemRef& r) {
+        fixed(r.name, 32);
+        i16(r.x);
+        i16(r.height);
+        i16(r.z);
+        i16(r.rotation);
+        u32(r.flags);
+    }
+    void action(const Timeline::Action& a) {
+        const std::size_t body = open(a.type);
+        switch (a.type) {
+        case Timeline::Add:
+        case Timeline::AddChild:
+        case Timeline::Remove:
+            ref(a.item);
+            if (a.type == Timeline::AddChild) ref(a.parent.value_or(Timeline::ItemRef{}));
+            break;
+        case Timeline::Value:
+            ref(a.item);
+            u32(a.value);
+            break;
+        case Timeline::Label8:
+        case Timeline::Label16:
+            ref(a.item);
+            if (a.type == Timeline::Label16) {
+                for (const char c : a.label) u8(static_cast<std::uint8_t>(c));
+            } else {
+                // Back to one byte a character.
+                for (std::size_t i = 0; i < a.label.size(); ++i) {
+                    const auto c = static_cast<std::uint8_t>(a.label[i]);
+                    if (c < 0x80 || i + 1 >= a.label.size()) u8(c < 0x80 ? c : '?');
+                    else if ((c & 0xE0) == 0xC0) u8(static_cast<std::uint8_t>(((c & 0x1F) << 6) | (static_cast<std::uint8_t>(a.label[++i]) & 0x3F)));
+                    else {
+                        u8('?');
+                        while (i + 1 < a.label.size() && (static_cast<std::uint8_t>(a.label[i + 1]) & 0xC0) == 0x80) ++i;
+                    }
+                }
+            }
+            // Ended by NUL, then zeros up to 4 bytes, as in every timeline of the game.
+            do u8(0);
+            while ((out.size() - body) % 4);
+            break;
+        case Timeline::Ground:
+            u8(static_cast<std::uint8_t>(a.brush));
+            u8(static_cast<std::uint8_t>(a.radius));
+            u16(static_cast<std::uint16_t>(a.points.size()));
+            i16(a.strength);
+            u16(a.spare);
+            for (const auto& [x, z] : a.points) i16(x), i16(z);
+            break;
+        case Timeline::Water:
+            i16(a.item.x);
+            u16(a.spare);
+            i16(a.item.z);
+            u16(static_cast<std::uint16_t>(a.value));
+            break;
+        default:
+            break;
+        }
+        close(body);
+    }
+};
+
+} // namespace
+
+Bytes Timeline::write() const {
+    Writer w;
+    const std::size_t root = w.open(kTimeline);
+    w.u32(lastDay);
+    w.u32(savedDay);
+    for (const Day& d : days) {
+        const std::size_t day = w.open(kDay);
+        w.u32(d.day);
+        w.u32(0);
+        for (const Changes& g : d.groups) {
+            if (g.lone && g.actions.size() == 1) {
+                w.action(g.actions.front());
+                continue;
+            }
+            const std::size_t group = w.open(Group);
+            w.fixed(g.name, 32);
+            for (const Action& a : g.actions) w.action(a);
+            w.close(group);
+        }
+        w.close(day);
+    }
+    w.close(root);
+    return w.out;
 }
 
 void Timeline::setSavedDay(Bytes& file, std::uint32_t day) {
@@ -426,8 +538,19 @@ Timeline::Report Timeline::apply(GridMap& map, std::uint32_t from, std::uint32_t
             brush.stroke(*a);
             ++report.strokes;
             break;
+        case Water: {
+            // FUN_10101020: the cell gets water, or loses it, when a corner is
+            // deep enough (as the editor's tool, FUN_100c0440).
+            const int x = a->item.x, z = a->item.z;
+            if (x < 0 || z < 0 || x + 1 >= static_cast<int>(map.width) || z + 1 >= static_cast<int>(map.depth)) break;
+            const auto h = [&](int cx, int cz) { return map.cells[static_cast<std::size_t>(cz) * map.width + static_cast<std::size_t>(cx)].height; };
+            if (h(x, z) >= -0x140 && h(x + 1, z) >= -0x140 && h(x, z + 1) >= -0x140 && h(x + 1, z + 1) >= -0x140) break;
+            std::uint16_t& attributes = map.cells[static_cast<std::size_t>(z) * map.width + static_cast<std::size_t>(x)].attributes;
+            attributes = static_cast<std::uint16_t>(a->value ? attributes | 0x2000u : attributes & ~0x2000u);
+            break;
+        }
         default:
-            break; // Water: flooding a cell, once in all the game's timelines
+            break;
         }
     }
     items.compact();

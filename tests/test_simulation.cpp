@@ -6,8 +6,12 @@
 #include "sim/RoadNetwork.h"
 #include "sim/Citizens.h"
 #include "sim/Traffic.h"
+#include "sim/WorldVehicles.h"
 
 #include <doctest/doctest.h>
+
+#include <algorithm>
+#include <limits>
 
 using namespace ocim;
 
@@ -49,6 +53,61 @@ std::uint32_t segmentAt(const RoadNetwork& n, float x, float z) {
 } // namespace
 
 TEST_SUITE("simulation") {
+
+TEST_CASE("cached route bounds preserve cheapest paths with congestion and added roads") {
+    RoadNetwork n;
+    const auto lane = [&](std::vector<PathNode> points, float speed) {
+        n.addTile(RoadNetwork::tileLanes(points, ""), {}, 0, speed);
+    };
+    lane({node("t-s0", -10, 0, kEast), node("t-s1", 0, 0, kEast)}, 8);
+    lane({node("t-a0", 0, 0, kEast), node("t-a1", 40, 0, kEast)}, 4);
+    lane({node("t-b0", 0, 0, kEast), node("t-b1", 20, 20, kEast), node("t-b2", 40, 0, kEast)}, 12);
+    lane({node("t-e0", 40, 0, kEast), node("t-e1", 50, 0, kEast)}, 8);
+    n.connect();
+    const auto from = segmentAt(n, -10, 0), to = segmentAt(n, 40, 0);
+    const auto check = [&](std::uint32_t variety, bool congested) {
+        std::vector<std::uint16_t> queues(n.lanes().size(), 0);
+        if (congested) queues[n.segments()[segmentAt(n, 20, 20)].lane] = 20;
+        const auto cost = [&](std::uint32_t i) {
+            const auto& s = n.segments()[i];
+            std::uint32_t h = (s.lane ^ variety) * 2654435761u;
+            h ^= h >> 15;
+            return s.length / s.speedLimit * (0.8f + 0.4f * static_cast<float>(h & 255) / 255.0f) +
+                   (n.lanes()[s.lane].laneChange ? 1.5f : 0) + 4 * queues[s.lane];
+        };
+        // Independent Dijkstra scan, without the production search cache or heuristic.
+        std::vector<float> distance(n.segments().size(), std::numeric_limits<float>::infinity());
+        std::vector<bool> done(n.segments().size(), false);
+        distance[from] = 0;
+        for (std::size_t count = 0; count < distance.size(); ++count) {
+            std::uint32_t best = RoadNetwork::kNone;
+            for (std::uint32_t i = 0; i < distance.size(); ++i)
+                if (!done[i] && (best == RoadNetwork::kNone || distance[i] < distance[best])) best = i;
+            if (best == RoadNetwork::kNone || !std::isfinite(distance[best])) break;
+            done[best] = true;
+            const auto& s = n.segments()[best];
+            for (std::uint32_t j = 0; j < s.nextCount; ++j) {
+                const auto next = n.next(s, j);
+                distance[next] = std::min(distance[next], distance[best] + cost(next));
+            }
+        }
+        const auto path = n.route(from, to, variety, &queues);
+        REQUIRE(!path.empty());
+        CHECK(path.front() == from);
+        CHECK(path.back() == to);
+        float actual = 0;
+        for (std::size_t i = 1; i < path.size(); ++i) actual += cost(path[i]);
+        CHECK(actual == doctest::Approx(distance[to]).epsilon(0.0001));
+    };
+    for (const auto variety : {0u, 42u, 12345u}) {
+        check(variety, false);
+        check(variety, true);
+    }
+    lane({node("t-f0", 0, 0, kEast), node("t-f1", 40, 0, kEast)}, 60);
+    n.connect();
+    check(0, false);
+    check(42, true);
+}
 
 TEST_CASE("snow showers vary and settled snow remains below freezing") {
     RemasteredSettings settings;
@@ -150,6 +209,40 @@ TEST_CASE("routes follow the lanes") {
     CHECK(way.back() == east);
     CHECK(n.route(west, south).empty()); // this crossing has no turns
     CHECK(n.route(east, west).empty());
+}
+
+TEST_CASE("vehicle proximity queries agree with a full scan as traffic moves and is removed") {
+    RoadNetwork n = crossing(120);
+    Traffic::Model model;
+    model.units = {{0, 2, 2}};
+    Traffic traffic(n, {model}, 1);
+    const auto west = segmentAt(n, -126, 0), east = segmentAt(n, 66, 0);
+    const auto north = segmentAt(n, 0, -126), south = segmentAt(n, 0, 66);
+    REQUIRE(traffic.depart(0, 0, west, east, {1, 1, 1}));
+    CHECK_FALSE(traffic.depart(1, 0, west, east, {1, 1, 1})); // a departure is indexed immediately
+    REQUIRE(traffic.depart(2, 0, north, south, {1, 1, 1}));
+    for (int tick = 0; tick < 300; ++tick) {
+        traffic.step(0.05f);
+        if (tick % 15) continue;
+        for (int x = -130; x <= 130; x += 17) for (const float z : {-10.0f, 0.0f, 10.0f}) {
+            const Vec3 point{static_cast<float>(x), 0, z};
+            bool expected = false;
+            for (const auto& car : traffic.cars()) {
+                if (car.speed < 1) continue;
+                const auto segment = car.path[car.at];
+                const Vec3 d = point - n.position(segment, car.s);
+                if (d.x * d.x + d.z * d.z > 100) continue;
+                const Vec3 way = n.direction(segment, car.s);
+                expected |= d.x * way.x + d.z * way.z > -1;
+            }
+            CHECK(traffic.crossingDanger(point) == expected);
+        }
+    }
+    while (!traffic.cars().empty()) traffic.remove(traffic.cars().front().id);
+    CHECK_FALSE(traffic.crossingDanger({0, 0, 0}));
+    REQUIRE(traffic.depart(3, 0, west, east, {1, 1, 1}));
+    traffic.grow();
+    CHECK_FALSE(traffic.depart(4, 0, west, east, {1, 1, 1}));
 }
 
 TEST_CASE("cars cross without touching and all arrive") {
@@ -284,6 +377,30 @@ TEST_CASE("people find a way around buildings and wait for cars") {
     CHECK(people.takeArrivals() == std::vector<std::uint32_t>{7});
 }
 
+TEST_CASE("walks whose way is looked for beside the simulation") {
+    Pavements p = pavement();
+    for (std::size_t z = 0; z < 20; ++z) p.cost[z * 40 + 30] = 0; // a wall: the right side is cut off
+    p.findAreas();
+    CHECK(p.apart(5 * 40 + 5, 5 * 40 + 35));
+    CHECK_FALSE(p.apart(5 * 40 + 5, 5 * 40 + 25));
+    CHECK(p.path(5 * 40 + 5, 5 * 40 + 35).empty());
+
+    Pedestrians::Model m;
+    Pedestrians people(p, {m}, {}, 1);
+    CHECK_FALSE(people.departSoon(3, 0, {16, 0, 16}, {106, 0, 16})); // plain at once: nothing joins them
+    REQUIRE(people.departSoon(7, 0, {16, 0, 16}, {76, 0, 16}));
+    REQUIRE(people.departSoon(8, 0, {16, 0, 30}, {76, 0, 30}));
+    CHECK(people.people().empty()); // not yet
+    people.step(0.05f);
+    REQUIRE(people.people().size() == 2);
+    CHECK(people.people()[0].citizen == 7); // in the order asked for
+    CHECK(people.people()[1].citizen == 8);
+    for (int i = 0; i < 4000; ++i) people.step(0.05f);
+    auto arrived = people.takeArrivals();
+    std::sort(arrived.begin(), arrived.end());
+    CHECK(arrived == std::vector<std::uint32_t>{7, 8});
+}
+
 TEST_CASE("dates, eras and light") {
     CHECK(yearOfDay(719528) == 1970);
     CHECK(yearOfDay(719527) == 1969);
@@ -359,4 +476,157 @@ TEST_CASE("waterways cover open water and lead everywhere") {
         for (std::size_t j = 1; j < lanes.size(); j += 5)
             missing += i != j && open.route(lanes[i], lanes[j]).empty();
     CHECK(missing == 0);
+}
+
+TEST_CASE("path flags are read whole from setPathFlags") {
+    using RN = RoadNetwork;
+    CHECK(RN::pathFlags("setPathFlags(\"t-i7\", GRID_PATH_TRAIN_TRACK | GRID_PATH_ALTERNATIVE_STOP)") == (RN::kPathTrain | RN::kPathAlternative));
+    CHECK(RN::pathFlags("setPathFlags(\"t-j7\", GRID_PATH_TRAIN_TRACK | GRID_PATH_END | GRID_PATH_STOP)") == (RN::kPathTrain | RN::kPathEnd | RN::kPathStop));
+    CHECK(RN::pathFlags("setPathFlags(\"t-a0\", GRID_PATH_IGNORE_TRAFFIC | GRID_PATH_RUNWAY | GRID_PATH_START)") == (RN::kPathFast | RN::kPathRunway | RN::kPathStart));
+    CHECK(RN::pathFlags("setPathFlags(\"t-a0\", GRID_PATH_START | GRID_PATH_PARK)") == (RN::kPathStart | RN::kPathPark));
+    // The flags of the last node of a lane are kept too: a portal ends there.
+    const std::vector<PathNode> nodes{node("t-a0", 0, 0, kEast), node("t-a1", 10, 0, kEast), node("t-a2", 20, 0, kEast)};
+    const auto lanes = RN::tileLanes(nodes, "this.setPathFlags(\"t-a0\", GRID_PATH_START); this.setPathFlags(\"t-a2\", GRID_PATH_END | GRID_PATH_EXTERNAL);");
+    REQUIRE(lanes.size() == 1);
+    REQUIRE(lanes[0].flags.size() == 3);
+    CHECK(lanes[0].flags[0] == RN::kPathStart);
+    CHECK(lanes[0].flags[2] == (RN::kPathEnd | RN::kPathExternal));
+}
+
+namespace {
+
+RoadNetwork::TileLane flaggedLane(std::vector<std::pair<Vec3, std::uint16_t>> points) {
+    RoadNetwork::TileLane lane;
+    for (std::size_t i = 0; i < points.size(); ++i) {
+        const Vec3 p = points[i].first;
+        const Vec3 forward = i + 1 < points.size() ? normalize(points[i + 1].first - p) : normalize(p - points[i - 1].first);
+        lane.points.push_back(node("t", p.x, p.z, forward));
+        lane.flags.push_back(points[i].second);
+    }
+    return lane;
+}
+
+} // namespace
+
+TEST_CASE("the city's trains come in by the engine's counts and leave over the edge") {
+    using RN = RoadNetwork;
+    RoadNetwork network;
+    // Two lines across the map, from one edge portal to the other: four start
+    // nodes (each counts for passengers and cargo), so one train at a time.
+    for (const float z : {0.0f, 10.0f})
+        network.addTile({flaggedLane({{{0, 0, z}, RN::kPathStart | RN::kPathExternal}, {{500, 0, z}, 0}, {{1000, 0, z}, RN::kPathEnd | RN::kPathExternal}})}, {}, 0, 30, RN::Rail);
+    network.connect();
+    WorldVehicles world(network, 3, 1);
+    CHECK(world.lists().passengerStarts.size() == 2);
+    CHECK(world.lists().cargoEnds.size() == 2);
+    WorldVehicles::Unit engine;
+    engine.front = engine.rear = 8;
+    world.setCompositions(WorldVehicles::Kind::PassengerTrain, {{engine, engine, engine}});
+    world.setCompositions(WorldVehicles::Kind::CargoTrain, {{engine, engine}});
+    world.step(0.1f);
+    CHECK(world.vehicles().empty()); // not enabled yet
+    world.setEnabled(true);
+    // A start and an end are drawn at random: from one line to the other there is no way.
+    for (int i = 0; i < 50 && world.vehicles().empty(); ++i) world.step(0.1f);
+    REQUIRE(world.vehicles().size() == 1);
+    const float length = world.vehicles()[0].length();
+    std::vector<Agent> agents;
+    world.appendAgents(agents);
+    CHECK(agents.size() == world.vehicles()[0].units.size());
+    bool left = false;
+    for (int i = 0; i < 2000 && !left; ++i) {
+        world.step(0.1f);
+        CHECK(world.vehicles().size() <= 1);
+        left = world.vehicles().empty() || world.vehicles()[0].s < 100;
+    }
+    CHECK(left);
+    CHECK(length > 0);
+}
+
+TEST_CASE("a passenger train stands at its terminus; a plane lands and stands at its gate") {
+    using RN = RoadNetwork;
+    RoadNetwork network;
+    // A terminus track, start at the buffers, to the edge, and back in.
+    network.addTile({flaggedLane({{{0, 0, 0}, RN::kPathStart | RN::kPathStop}, {{400, 0, 0}, RN::kPathEnd | RN::kPathExternal}})}, {}, 0, 30, RN::Rail);
+    // A runway and a taxiway to a gate.
+    network.addTile({flaggedLane({{{0, 0, 100}, RN::kPathStart | RN::kPathFast}, {{300, 0, 100}, RN::kPathFast}})}, {}, 0, 18, RN::Runway);
+    network.addTile({flaggedLane({{{300, 0, 100}, 0}, {{330, 0, 130}, 0}, {{330, 0, 160}, RN::kPathEnd | RN::kPathStop}})}, {}, 0, 9, RN::Runway);
+    network.connect();
+    WorldVehicles world(network, 3, 2);
+    CHECK(world.lists().passengerStarts.size() == 1);
+    CHECK(world.lists().cargoStarts.empty()); // a platform is not for cargo
+    CHECK(world.lists().runwayStarts.size() == 1);
+    CHECK(world.lists().gateEnds.size() == 1);
+    WorldVehicles::Unit car;
+    world.setCompositions(WorldVehicles::Kind::PassengerTrain, {{car, car}});
+    world.setCompositions(WorldVehicles::Kind::Airplane, {{car}});
+    // Passenger trains first: the coin may pick cargo, which has no start here.
+    bool train = false;
+    for (int i = 0; i < 20 && !train; ++i) train = world.spawnTrain();
+    REQUIRE(train);
+    CHECK(world.vehicles()[0].phase == WorldVehicles::Phase::Waiting);
+    CHECK(world.vehicles()[0].s == doctest::Approx(world.vehicles()[0].length()));
+    REQUIRE(world.spawnPlane(true));
+    const WorldVehicles::Vehicle& plane = world.vehicles()[1];
+    CHECK(plane.s == doctest::Approx(-WorldVehicles::kFlight));
+    CHECK(plane.climbBefore >= 150);
+    CHECK(plane.climbBefore <= 200);
+    std::vector<Agent> agents;
+    world.appendAgents(agents);
+    REQUIRE(agents.size() == 3);
+    CHECK(agents[2].position.y > 140); // in the air
+    CHECK(agents[2].pitch < 0);        // coming down
+    // The train has gone over the edge and the plane stood at its gate, then went.
+    bool stood = false;
+    for (int i = 0; i < 3000; ++i) {
+        world.step(0.1f);
+        for (const auto& v : world.vehicles())
+            if (v.kind == WorldVehicles::Kind::Airplane && v.phase == WorldVehicles::Phase::Waiting) stood = v.s == doctest::Approx(v.total);
+    }
+    CHECK(stood);
+    CHECK(world.vehicles().empty());
+}
+
+TEST_CASE("the city's boats come in at the map's edges and sail out over another") {
+    using RN = RoadNetwork;
+    // 64 x 64 cells of open water: 16 x 16 blocks.
+    GridMap map;
+    map.width = map.depth = 64;
+    map.cellSize = 3;
+    map.cells.resize(64 * 64);
+    for (auto& c : map.cells) c.attributes = 0x2000;
+    RoadNetwork network;
+    network.addWater(map);
+    network.connect();
+    // FUN_100c1840: on the blocks of the edges, the lane across the edge starts
+    // there when it leads away from it, ends there when it leads to it.
+    std::size_t starts = 0, ends = 0;
+    for (const RN::Segment& s : network.segments()) {
+        if (s.flags & RN::kPathStart) {
+            ++starts;
+            const bool atEdge = s.from.x < 7 || s.from.z < 7 || s.from.x > 185 || s.from.z > 185;
+            CHECK(atEdge);
+        }
+        if (s.endFlags & RN::kPathEnd) ++ends;
+    }
+    // Four edges of 16 blocks, the ways alternating by pairs: half start, half end.
+    CHECK(starts == 32);
+    CHECK(ends == 32);
+    WorldVehicles world(network, 3, 4);
+    CHECK(world.lists().boatStarts.size() == 32);
+    WorldVehicles::Unit ship;
+    ship.front = ship.rear = 20;
+    world.setCompositions(WorldVehicles::Kind::Boat, {{ship}});
+    world.setEnabled(true);
+    // At most the square root of the starts: 5.
+    std::size_t most = 0;
+    for (int i = 0; i < 6000; ++i) {
+        world.step(0.1f);
+        most = std::max(most, world.count(WorldVehicles::Kind::Boat));
+        for (const auto& v : world.vehicles()) {
+            const Vec3 a = network.segments()[v.route.front()].from, b = network.segments()[v.route.back()].to;
+            CHECK(std::hypot(a.x - b.x, a.z - b.z) >= WorldVehicles::kBoatReach);
+        }
+    }
+    CHECK(most == 5);
 }

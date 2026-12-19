@@ -335,7 +335,7 @@ void Citizens::endRide(std::uint32_t id) {
 Citizens::Info Citizens::info(std::uint32_t citizen) const {
     const Citizen& c = citizens_.at(citizen);
     const auto place = [&](std::uint32_t b) { return b == kNone ? kNowhere : buildings_[b].placement; };
-    return {c.kind, c.state, c.car, place(c.home), place(c.work), place(c.place), place(c.state == State::Idle ? c.place : c.target)};
+    return {c.kind, c.state, c.car, place(c.home), place(c.work), place(c.place), place(c.state == State::Idle || c.angry ? c.place : c.target), c.angry};
 }
 
 bool Citizens::ride(std::uint32_t id, const Transit::Journey& chosen, Pedestrians& pedestrians, Transit& transit) {
@@ -491,7 +491,9 @@ void Citizens::leave(std::uint32_t id, Traffic& traffic, Pedestrians& pedestrian
             // the citizen is there at once.
             ++trips_.walk[c.kind];
             keptAway(walk);
-            if (close) left = pedestrians.depart(id, c.kind, from.position, to.position);
+            // Without a way the citizen is there at once all the same: the
+            // way may be looked for beside the simulation.
+            if (close) left = pedestrians.departSoon(id, c.kind, from.position, to.position);
             if (left) {
                 c.state = State::Walking;
             } else {
@@ -530,6 +532,11 @@ void Citizens::step(float seconds, Traffic& traffic, Pedestrians& pedestrians, T
     }
     for (const std::uint32_t i : pedestrians.takeArrivals()) {
         Citizen& c = citizens_[i];
+        if (c.angry) { // back where they came from, the timer as it was set
+            c.angry = false;
+            c.state = State::Idle;
+            continue;
+        }
         if (c.state == State::ToStop) {
             const auto journey = journeys_.find(i);
             transit.wait(i, c.kind, journey->second);
@@ -548,7 +555,8 @@ void Citizens::step(float seconds, Traffic& traffic, Pedestrians& pedestrians, T
         Citizen& c = citizens_[a.citizen];
         if (!a.next.empty()) {
             // Changing lines: on foot to the other stop.
-            if (pedestrians.depart(a.citizen, c.kind, transit.sites()[a.stop].position, transit.sites()[a.next.from()].position)) {
+            // Without a way, the citizen waits at the other stop at once: as an arrival.
+            if (pedestrians.departSoon(a.citizen, c.kind, transit.sites()[a.stop].position, transit.sites()[a.next.from()].position)) {
                 c.state = State::ToStop;
                 journeys_[a.citizen] = a.next;
             } else {
@@ -557,15 +565,23 @@ void Citizens::step(float seconds, Traffic& traffic, Pedestrians& pedestrians, T
             continue;
         }
         used_[a.citizen] = a.used;
-        if (pedestrians.depart(a.citizen, c.kind, transit.sites()[a.stop].position, buildings_[c.target].position)) c.state = State::FromStop;
+        if (pedestrians.departSoon(a.citizen, c.kind, transit.sites()[a.stop].position, buildings_[c.target].position)) c.state = State::FromStop;
         else endRide(a.citizen);
     }
+    std::unordered_map<std::uint32_t, std::uint32_t> angry; // citizen, stop
+    for (const Transit::Angry& a : transit.takeAngry()) angry[a.citizen] = a.stop;
     for (const std::uint32_t i : transit.takeDeserters()) {
         // Back to where they came from, until the next cycle.
         Citizen& c = citizens_[i];
         c.state = State::Idle;
         c.timer = realistic_ ? hoursFrom(0.25f + random_.unit() * 0.5f) : std::max(c.timer, rules_.minCycle / 2);
         ++deserted_;
+        // FUN_100cc990: out of patience, they walk away from the stop, angry.
+        if (const auto at = angry.find(i); at != angry.end() && c.place != kNone &&
+                                           pedestrians.departSoon(i, c.kind, transit.sites()[at->second].position, buildings_[c.place].position)) {
+            c.state = State::Walking;
+            c.angry = true;
+        }
     }
     for (std::uint32_t i = 0; i < citizens_.size(); ++i) {
         Citizen& c = citizens_[i];

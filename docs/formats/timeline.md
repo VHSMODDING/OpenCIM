@@ -40,8 +40,8 @@ Most actions name an object of the map with 44 bytes:
 | `0x07081030` | Add an item hanging on another: the 44 bytes, then 44 bytes naming the parent | `FUN_10105a50` |
 | `0x07081040` | Remove an item: the one with that name, cell and rotation | `FUN_10103b30` |
 | `0x07081050` | A stroke of the ground brush: u8 kind, u8 radius in cells, u16 count, i16 strength, 2 bytes, then count times (i16 x, i16 z) | `FUN_10101800` |
-| `0x07081060` | Water on a cell: i16 x, 2 bytes, i16 z, u16 value. Once in all the timelines | `FUN_10101020` |
-| `0x07081070` | A label: the 44 bytes, then text in Latin-1, ended by NUL | `FUN_10103fc0` |
+| `0x07081060` | Water on a cell: i16 x, 2 bytes, i16 z, u16 value (1 water, 0 none). Once in all the timelines | `FUN_10101020` |
+| `0x07081070` | A label: the 44 bytes, then text in Latin-1, ended by NUL and zeros up to a multiple of 4 bytes | `FUN_10103fc0` |
 | `0x07081071` | The same with UTF-8 text, as the labels of the maps | `FUN_10103fc0` |
 | `0x07081080` | The low flags of an item (texture variation...): the 44 bytes, then u32 | `FUN_101041e0` |
 
@@ -58,6 +58,7 @@ reach are cut off.
   themselves, while the trees of the maps were drawn again since and are not always the ones the timelines name, so
   OpenCiM only takes away the trees under it (within 256 height units).
 - **Removing** takes the item away with the items that hang on it (*assumed*: the rails on a road go with it).
+- **Water**: the cell gets the value when one of its corners is below -0x140.
 - **Ground brush**: weight `(sin((t + 0.5) pi) + 1) / 2`, `t` the squared distance over the squared radius, the cells on
   both sides of the middle counting as at distance 0. Kind `0x14` raises the ground by `strength * weight` (never below
   -0x600), `0x13` brings it towards `strength`, `0x15` makes each height the mean of itself and its four neighbours,
@@ -73,6 +74,31 @@ When the scripts call it:
 - `level.script`, when a map is opened: from the saved day to the day before the start.
 - `game.script`, `onDay`: the new day, with the conflicts of the next 182 days.
 - `main.script` saves `memory/map.timeline` with the day reached, next to the saved game.
+
+## In the map editor
+
+`level.script` brings the editor's time bar (`timebar.script`) to the day of the map as it opens: the map becomes
+`memory/base.grid` and the player gets the timeline (`$player.timeline`), so that every tool records what it does on the
+day the time bar is at (the bar itself only shows with `$debug` in the settings). From `FUN_100fd820`, `FUN_100fb460` and
+the actions' own functions:
+
+- A tool opens a group (`FUN_10102c60`) named by a pattern of the time bar: `%0 <object>` the bulldozer, `%1` trees,
+  `%2` renaming several objects, `%3` tracks, `%4` bridges, `%5` tunnels, `%6` tram tracks, `%7` alleys, `%8` roads,
+  `%9 <object>` placing, `%!10` stops, `%!26` texture variations. `%!NN` is a value of two digits in `expandPattern`.
+  In it go the removals, then each new item with its texture as a value action. A group left empty goes away
+  (`FUN_101015d0`).
+- The ground tools record strokes of their own (`FUN_10102480`): one stroke goes on while kind, radius and strength stay
+  the same. Kinds: paving toolMode + 1 (9 with the right button), fields toolMode + 10 (0x12), level 0x13 with the level
+  as strength, raise and lower 0x14, soften 0x15, ruin 0x16. Water is an action of its own, as is renaming one object.
+- The newest action comes first in the day, as in the files. `getActions` gives the titles of the day's actions, the
+  newest first: a group's name, or for an action of its own `%!11` adding, `%!12` removing, `%!13` to `%!21` the strokes
+  by kind, `%!22` and `%!23` water on and off, `%!24` a label, `%!25` a value. `removeLastAction`, `removeAction(i)` and
+  `removeDay` take them away and fire `onChange`. `checkDay(0)` is always true.
+- Undo (`editor.script`) takes the newest action away, loads `memory/base.grid` again and applies the day once more.
+  Going to another day saves the base again; saving the map on the first day takes that day's actions into the base.
+- `removeRedundantActions` (`FUN_10106320`, `FUN_10106490`) takes away the removals of the day whose item is not on the
+  map as the day starts. *Assumed*: a group left empty goes too.
+- OpenCiM writes the timeline back byte for byte as it read it (every timeline of the game, checked by a test).
 
 ## In OpenCiM
 

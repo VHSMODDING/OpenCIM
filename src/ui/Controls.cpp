@@ -669,6 +669,10 @@ Value Window::get(script::Interpreter& in, const std::string& name) {
     if (name == "video") return Value(std::static_pointer_cast<script::Object>(video));
     if (name == "fps" || name == "avgFps") return Value(60.0);
     if (name == "frameTime") return Value(1.0 / 60.0);
+    // Once made (init), the window is the size it really got: the one the
+    // settings asked for, or smaller when the screen cannot show it whole
+    // (window.script lays out the viewport and the desktop with it).
+    if (made && (name == "width" || name == "height")) return Value(static_cast<std::int64_t>(name == "width" ? engine.width() : engine.height()));
     if (name == "inputTarget") {
         for (auto it = inputTargets.rbegin(); it != inputTargets.rend(); ++it)
             if (const auto d = it->lock(); d && !d->destroyed) return Value(std::static_pointer_cast<script::Object>(d));
@@ -693,7 +697,9 @@ bool Window::call(script::Interpreter&, const std::string& name, const Args& a, 
                 inputTargets.erase(std::next(it).base());
                 break;
             }
-    } else if (name == "init" || name == "update" || name == "captureScreen") {
+    } else if (name == "init") {
+        made = true;
+    } else if (name == "update" || name == "captureScreen") {
     } else {
         return false;
     }

@@ -247,6 +247,7 @@ public:
     UiEngine& engine;
     std::shared_ptr<Video> video;
     std::vector<std::weak_ptr<Desktop>> inputTargets;
+    bool made = false; ///< init() was called
 };
 
 } // namespace ocim::ui

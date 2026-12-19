@@ -33,6 +33,7 @@ $languageNoteText = "The new language is fully applied the next time the game st
 $freeCameraText = "Free camera (right button turns and tilts the view)";
 $dayNightText = "Day and night";
 $dayMinutesText = "Length of a day: ";
+$fixedDayText = "24 min (realistic time)";
 $seasonsText = "Seasons (trees, grass and snow follow the date)";
 $weatherText = "Weather";
 $weatherNames = ["Off (as the original)", "Changing", "Clear", "Cloudy", "Rain", "Storm", "Snow", "Fog"];
@@ -53,6 +54,7 @@ if (MAIN.$language == "fr") {
   $freeCameraText = "Caméra libre (le clic droit tourne et incline la vue)";
   $dayNightText = "Cycle jour et nuit";
   $dayMinutesText = "Durée d'une journée : ";
+  $fixedDayText = "24 min (temps réaliste)";
   $seasonsText = "Saisons (arbres, herbe et neige suivent la date)";
   $weatherText = "Météo";
   $weatherNames = ["Désactivée (comme l'original)", "Changeante", "Beau temps", "Nuageux", "Pluie", "Orage", "Neige", "Brouillard"];
@@ -74,6 +76,7 @@ if (MAIN.$language == "de") {
   $freeCameraText = "Freie Kamera (rechte Taste dreht und neigt die Ansicht)";
   $dayNightText = "Tag und Nacht";
   $dayMinutesText = "Dauer eines Tages: ";
+  $fixedDayText = "24 min (realistische Zeit)";
   $seasonsText = "Jahreszeiten (Bäume, Gras und Schnee folgen dem Datum)";
   $weatherText = "Wetter";
   $weatherNames = ["Aus (wie das Original)", "Wechselnd", "Klar", "Bewölkt", "Regen", "Gewitter", "Schnee", "Nebel"];
@@ -95,6 +98,7 @@ if (MAIN.$language == "es") {
   $freeCameraText = "Cámara libre (el botón derecho gira e inclina la vista)";
   $dayNightText = "Ciclo de día y noche";
   $dayMinutesText = "Duración de un día: ";
+  $fixedDayText = "24 min (tiempo realista)";
   $seasonsText = "Estaciones (árboles, hierba y nieve siguen la fecha)";
   $weatherText = "Tiempo";
   $weatherNames = ["Desactivado (como el original)", "Cambiante", "Despejado", "Nublado", "Lluvia", "Tormenta", "Nieve", "Niebla"];
@@ -159,6 +163,7 @@ $dayMinutesItem = textItem($half + 20, 100, $half - 60, $dayMinutesText + $dayMi
 $dayMinutesSlider = MAIN.$ui.createSlider($box.$content, $dayMinutes * 1.0, 6.0, 60.0, $half + 20, 120, 215, 27);
 $dayMinutesSlider.$action = setDayMinutes;
 function setDayMinutes() {
+  if ($realisticTime) return;
   $dayMinutes = int($dayMinutesSlider.$value / 2.0 + 0.5) * 2;
   $dayMinutesItem.text = $dayMinutesText + $dayMinutes + " min";
 }
@@ -251,6 +256,11 @@ $realisticTimeButton = MAIN.$ui.createChoiceButton($box.$content, "self", 40, 42
 function setRealisticTime($value) {
   $realisticTime = $value;
   MAIN.$ui.selectChoiceButton($realisticTime ? $realisticTimeButton : null, $realisticTimeButton);
+  $dayMinutesSlider.enabled = !$realisticTime;
+  $dayMinutesSlider.$handle.enabled = !$realisticTime;
+  $dayMinutesSlider.visibility = $realisticTime ? 0.45 : 1.0;
+  MAIN.$ui.setSliderPos($dayMinutesSlider, $realisticTime ? 24 : $dayMinutes);
+  $dayMinutesItem.text = $dayMinutesText + ($realisticTime ? $fixedDayText : $dayMinutes + " min");
 }
 $realisticTimeItem = textItem(60, 420, $half - 80, $realisticTimeText);
 

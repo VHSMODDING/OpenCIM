@@ -24,9 +24,13 @@ struct RemasteredSettings {
     bool servicesTraffic = false;   ///< emergency vehicles respond to occasional calls
     bool realisticCity = false;     ///< real numbers of inhabitants, jobs, cars and walkers (RealisticCity.h)
     /// Sandbox games: the calendar turns with the day and night cycle, a day
-    /// lasting dayMinutes, and the citizens follow hours, weekdays and
+    /// lasting 24 real minutes, and the citizens follow hours, weekdays and
     /// holidays (Calendar.h). Scenarios keep the original's time.
     bool realisticTime = false;
+
+    /// One real second per simulated minute in realistic time. Keep the
+    /// custom visual cycle duration for when the option is switched off.
+    int effectiveDayMinutes() const { return realisticTime ? 24 : dayMinutes; }
 
     /// Reads `$freeCamera`, `$dayNight`, `$dayMinutes`, `$seasons`,
     /// `$weather`, `$realisticCapacity` and `$allDoors` where they are found,

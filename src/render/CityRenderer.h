@@ -31,8 +31,9 @@ struct Atmosphere {
     bool windows = false;      ///< at night, lights in the windows of buildings that have no light map
     bool headlights = false;   ///< at night, lights of the vehicles on their way
     float windowShare = 0.62f; ///< share of those windows lit
-    int landmarkLight = 0;     ///< the Eiffel Tower at night: 0 dark, 1 floodlit, 2 golden lighting
+    int landmarkLight = 0;     ///< landmarks at night: 0 dark, 1 subdued, 2 full architectural lighting
     bool landmarkBeacon = false; ///< its turning beacon at the top
+    bool newYear = false;      ///< pink/violet lighting and fireworks, 1 January 00:00-01:00
     float sparkle = 0;         ///< its sparkling, 0 to 1
 };
 
@@ -151,6 +152,7 @@ private:
         GLuint normal = 0, specular = 0, illumination = 0; ///< 0: none
         std::string windowSpecular; ///< source for Remastered window masks
         GLuint windows = 0;
+        int windowThreshold = 155;
         enum class Pass { Opaque, Decal, Blend, Additive } pass = Pass::Opaque;
         bool alphaTest = false, tinted = false, swapUv = false;
         bool seasonalLeaves = false;
@@ -184,14 +186,19 @@ private:
         bool emergencyVehicle = false;
         bool rotatingBeacon = false;
         std::array<BeaconSource, 2> beacons;
+        int cabinKind = 0; ///< 0 land, 1 aircraft, 2 boat
         bool publicVehicle = false; ///< passenger cabin can be lit in Remastered
         bool streetLamp = false;
         std::vector<const GpuMesh*> animation;
         float animationSeconds = 1;
         bool amusement = false;
         bool station = false;
+        bool cathedral = false;
+        bool notreDame = false;
         bool monument = false;
-        bool eiffel = false; ///< the Eiffel Tower: lit as the real one at night
+        LandmarkModel landmark = LandmarkModel::None;
+        std::size_t projectorRig = 0; // 1-based index, shared with the detailed mesh at distance
+        std::vector<Vec3> lampAnchors; ///< separate bulbs on double-arm streetlights
         Vec3 lampAnchor; ///< bulb position in the model's own coordinates
         float lampRadius = 0; ///< negative for more neutral electric light
         bool hiddenFar = false;      ///< see RenderOptions::lightModels
@@ -236,18 +243,37 @@ private:
     void deleteTarget();
     void drawObjects(bool translucent, const RenderOptions& options, RenderStats& stats);
     void updateStreetLights();
+    void configureLandmarkProjectors(Batch& batch);
+    void setLandmarkProjectors(const Batch& batch, bool enabled);
     void configureStreetLamp(Batch& batch, const ObjectDef* def);
     static std::vector<BeaconLens> beaconAtlas(const std::string& meshPath, const std::string& diffuse);
     void configureEmergencyVehicle(Batch& batch, const std::string& meshPath);
     void updateEmergencyLights(const Camera& camera, float seconds, const RenderOptions& options);
     void setCommon(const Shader& shader, const Mat4& viewProjection, const Camera& camera, const RenderOptions& options, bool shadows) const;
     void drawSky(const Camera& camera, float aspect, float seconds, const RenderOptions& options);
+    void applyLandmarkGlow(const RenderOptions& options, RenderStats& stats);
+    void drawLandmarkEffects(const Camera& camera, const Mat4& viewProjection, float seconds, const RenderOptions& options, RenderStats& stats);
+    void drawLampHalos(const Camera& camera, const Mat4& viewProjection, const RenderOptions& options, RenderStats& stats);
     void drawPrecipitation(const Camera& camera, const Mat4& viewProjection, float seconds, const RenderOptions& options, RenderStats& stats);
     static Batch::Kind kindOf(const ObjectDef* def);
 
     const Vfs& vfs_;
     TextureCache& textures_;
-    Shader objectShader_, terrainShader_, waterShader_, shadowShader_, earthShader_, skyShader_, fallShader_;
+    Shader objectShader_, terrainShader_, waterShader_, shadowShader_, earthShader_, skyShader_, fallShader_, lampHaloShader_, sparkleShader_, beaconShader_, fireworksShader_, landmarkGlowShader_, projectorShadowShader_;
+    struct Projector {
+        Vec3 position, colour, festive;
+        float range = 0;
+        Mat4 matrix;
+    };
+    struct ProjectorRig {
+        const GpuMesh* mesh = nullptr;
+        std::vector<Projector> lamps;
+        GLuint shadows = 0;
+    };
+    std::vector<ProjectorRig> projectorRigs_;
+    GLuint projectorFallback_ = 0;
+    GLuint glowTarget_ = 0, glowTexture_ = 0;
+    int glowWidth_ = 0, glowHeight_ = 0;
     GLuint emptyVao_ = 0;
     GLuint fallVao_ = 0, fallBuffer_ = 0;   ///< what falls: a quad, and a random place for each drop
     float shadowBare_ = 0; ///< bare trees of the shadows kept
@@ -274,19 +300,19 @@ private:
     GLuint instanceBuffer_ = 0;
 
     struct TerrainLod { GLsizei offset = 0, count = 0; };
-    struct Chunk { Vec3 center; float radius = 0; std::uint32_t x = 0, z = 0; };
+    struct Chunk { Vec3 center; float radius = 0; std::uint32_t x = 0, z = 0; bool relief = false; };
     GLuint terrainVao_ = 0, terrainVertices_ = 0, terrainIndices_ = 0;
     std::array<TerrainLod, 3> terrainLods_;
     std::vector<Chunk> chunks_;
     GLuint heightTexture_ = 0, attributeTexture_ = 0; ///< owned
-    GLuint streetLightTexture_ = 0; ///< two nearest lamp positions per terrain cell
+    GLuint streetLightTexture_ = 0; ///< four nearby lamp positions per terrain cell
     bool streetLightsDirty_ = true;
     float streetLightCell_ = 6;
     std::vector<std::array<float, 5>> streetAgentPositions_;
     struct EmergencyLight { Vec3 position, color; float radius; };
     std::vector<EmergencyLight> emergencyLights_;
-    std::array<GLuint, kGroundTextureCount> groundTextures_{};   ///< owned by the texture cache
-    GLuint waterTexture_ = 0, earthTexture_ = 0;                 ///< idem
+    GLuint groundTextureArray_ = 0; ///< owned by the texture cache
+    GLuint waterTexture_ = 0, earthTexture_ = 0, baseTexture_ = 0; ///< idem
     std::vector<std::int16_t> heights_;
     std::vector<std::uint16_t> attributes_; ///< as in attributeTexture_; 0x100 in the second one: dug out
     // The engine digs by blocks of 16 x 16 cells (GSystem.dll, FUN_100d6ab0).

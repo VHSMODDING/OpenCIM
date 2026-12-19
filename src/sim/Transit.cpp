@@ -699,6 +699,7 @@ void Transit::step(float seconds, Traffic& traffic) {
             if (w.since <= static_cast<float>(patience(w.citizen))) return false;
             stop.gone.push_back({w.line, kGone});
             deserters_.push_back(w.citizen);
+            angry_.push_back({w.citizen, static_cast<std::uint32_t>(&stop - stops_.data())});
             return true;
         });
     }

@@ -7,6 +7,7 @@
 #include <array>
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <utility>
 #include <vector>
 
@@ -22,25 +23,38 @@ struct Pavements {
     /// pavement, and the roadway more again except at intersections.
     std::vector<std::uint8_t> cost;
     static constexpr std::uint8_t kPavement = 4, kOpen = 6, kJunction = 10, kRoadway = 20;
+    /// For each cell that can be crossed, the number of the area it belongs
+    /// to (cells joined side by side); 0 where nobody walks. Two cells of
+    /// different areas have no way between them.
+    std::vector<std::uint32_t> area;
+    /// No way joins these cells (unknown without `area`).
+    bool apart(std::uint32_t a, std::uint32_t b) const { return !area.empty() && area[a] != area[b]; }
 
     static Pavements build(const City& city, const RoadNetwork& network);
+    /// Works out `area` from `cost` (build() does it).
+    void findAreas();
     bool at(int x, int z) const {
         return x >= 0 && z >= 0 && x < static_cast<int>(width) && z < static_cast<int>(depth) && walkable[static_cast<std::size_t>(z) * width + static_cast<std::size_t>(x)];
     }
     /// Cheapest way between two cells, start excluded; empty if there is none
     /// within a reasonable detour.
-    std::vector<std::uint32_t> path(std::uint32_t from, std::uint32_t to) const;
+    std::vector<std::uint32_t> path(std::uint32_t from, std::uint32_t to) const { return path(from, to, search_); }
     /// Closest cell off the roadway, at most `reach` cells away.
     std::int64_t closest(Vec3 point, int reach) const;
 
     /// What a search keeps between calls, so that long walks cost no allocations.
     struct Search {
-        std::vector<std::uint32_t> seen, before;
-        std::vector<float> cost;
-        std::vector<std::uint8_t> done;
+        struct Cell {
+            std::uint32_t mark = 0;   ///< twice the search's number, plus one when done with
+            std::uint32_t before = 0; ///< the cell it is reached from
+            float cost = 0;           ///< spent to reach it
+        };
+        std::vector<Cell> cells;
         std::uint32_t round = 0;
-        std::vector<std::pair<float, std::uint32_t>> open;
+        std::vector<std::vector<std::uint32_t>> buckets;
     };
+    /// The same with a search of one's own, so that several can be made at once.
+    std::vector<std::uint32_t> path(std::uint32_t from, std::uint32_t to, Search& search) const;
     mutable Search search_;
 };
 
@@ -77,12 +91,19 @@ public:
     };
 
     Pedestrians(Pavements pavements, std::vector<Model> models, std::vector<float> cellWeights, std::uint64_t seed);
+    ~Pedestrians();
     /// The eras of the people who set out from now on.
     void setModelMask(unsigned mask) { modelMask_ = mask; }
     /// Number of passers-by without a destination.
     void setStrollers(std::size_t count);
     /// Sends a citizen from one building to another. False without a way.
     bool depart(std::uint32_t citizen, std::uint8_t kind, Vec3 from, Vec3 to);
+    /// The same for a walk whose citizen may as well be there at once when
+    /// there is no way: the way is looked for beside the simulation, on the
+    /// other cores, and the walk starts at the next step(); without a way the
+    /// citizen is among the arrivals then. False when it is plain already
+    /// that there is none.
+    bool departSoon(std::uint32_t citizen, std::uint8_t kind, Vec3 from, Vec3 to);
     /// `danger` tells if a car is about to pass a point.
     void step(float seconds, const std::function<bool(Vec3)>& danger = {});
     std::vector<std::uint32_t> takeArrivals() { return std::exchange(arrivals_, {}); }
@@ -111,9 +132,22 @@ private:
     int modelOf(std::uint32_t citizen, std::uint8_t kind) const;
     void choose(Person& p);
     Vec3 goal(const Person& p) const;
+    /// A walk ready to go but for its way: model, start and the like.
+    bool prepare(std::uint32_t citizen, std::uint8_t kind, Vec3 from, Vec3 to, Person& p, std::uint32_t& start, std::uint32_t& end);
+    /// The walks of departSoon() set out, in the order they were asked for.
+    void settle();
 
+    struct Workers; ///< threads that look for ways
+    struct Soon {
+        Person person;
+        std::uint32_t start = 0, end = 0;
+        std::vector<std::uint32_t> path;
+    };
     Pavements pavements_;
     std::vector<Model> models_;
+    std::vector<std::unique_ptr<Soon>> soon_;
+    // Join workers before their pending jobs and pavement graph are freed.
+    std::unique_ptr<Workers> workers_;
     std::vector<std::uint32_t> cells_;
     std::vector<float> cumulative_;
     std::vector<Person> people_;

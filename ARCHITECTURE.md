@@ -5,7 +5,9 @@ opencim (window)        opencim-cli (terminal)
    app  ->  render            |
      \        |               |
       +-------+---- opencim_engine ----+
-                    sim       opencim_audio
+                    ui        opencim_audio
+                    script
+                    sim
                     game
                     formats
                     vfs      steam
@@ -22,10 +24,12 @@ as the application. Each layer only uses the ones below it.
 | `src/vfs` | GS archives and the merged file tree |
 | `src/formats` | Parsers: images, meshes, materials, maps. Bytes in, plain structures out |
 | `src/game` | Meaning of the data: object catalogue, city assembly, citizen rules, light, map names, integrity check |
-| `src/sim` | What moves: road network, traffic, citizens, pedestrians, bus lines, clock |
+| `src/sim` | What moves: road network, traffic, citizens, pedestrians, lines of every kind, metro and rails, the city's own trains, planes and boats, the company |
+| `src/script` | Interpreter for the game's own script language: parser, compiler, values, state machines, built-in functions |
+| `src/ui` | The objects the game's scripts drive: controls, fonts, sounds, the grid and the player's tools, and OpenCiM's additions to the scripts |
 | `src/audio` | Mixer with fades and loops; produces samples, knows no sound card |
-| `src/render` | OpenGL 4.1: city renderer, shadows, texture cache, camera |
-| `src/app` | Window, input, interface, asset explorer |
+| `src/render` | OpenGL 4.1: city renderer, shadows, texture cache, camera, the game's interface |
+| `src/app` | Window, input, OpenCiM's own viewer, asset explorer |
 | `src/cli` | Command-line tool |
 | `tests` | Synthetic unit tests, and checks on a real installation |
 
@@ -40,7 +44,7 @@ as the application. Each layer only uses the ones below it.
    monorail and Tokyo's buildings in every city, a monorail tab beside the trams, trams in Tokyo.
 3. `GridMap` reads the map: ground, and a list of named objects.
 4. `ObjectCatalog` reads the environment scripts that turn those names into mesh files. It only scans for calls with
-   literal arguments. There is no script interpreter yet.
+   literal arguments, so that maps can be viewed without running the game's scripts.
 5. `City` computes the position of each object.
 6. `CityRenderer` loads meshes and textures, and draws each mesh once per frame for all its copies (instancing).
    The shadows of the map are kept between frames: they are drawn again when the camera leaves the area they cover, when the
@@ -60,6 +64,16 @@ as the application. Each layer only uses the ones below it.
 
 Steps last at most 0.05 s. The same seed always gives the same traffic. On loading, 125 s are simulated, as the game does.
 
+## The game's interface
+
+1. `UiEngine` runs the game's own scripts (`metro/scripts`, `metro/ui`) in the `script` interpreter, from `metro.gs`
+   onwards: the main menu, the loading screen, the in-game panels and the map editor are those of the original.
+2. The scripts create controls (`Controls`, `Text`, `Font`) and reach the city through `Grid` and its player
+   (`GridPlayer`), which hand their calls to `Simulation`: building, demolishing, lines, vehicles, the timeline.
+3. `UiRenderer` draws the controls over the city, and the scenes the scripts ask for (the secondary view, the small map).
+4. OpenCiM's additions (free camera, General settings, camera following, update bar) are written in the game's own
+   language and added to its scripts as they are read, so the menus stay moddable.
+
 ## Decisions
 
 - **The installation is read-only.** OpenCiM writes only in its own user folder: the log, the game folder it was given, and what the
@@ -71,6 +85,6 @@ Steps last at most 0.05 s. The same seed always gives the same traffic. On loadi
 
 ## Planned, not present
 
-Reading the original saved games, the map editor and a modding interface do not exist yet. OpenCiM's own saves are
+Reading the original saved games and a stable modding interface do not exist yet. OpenCiM's own saves are
 written by `Simulation::saveMap` (`GridMap::write`) and `writeGsArchive`, and read back through the `Vfs` like any map. See
 [ROADMAP.md](ROADMAP.md).

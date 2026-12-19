@@ -9,8 +9,10 @@
 #include "script/StateMachine.h"
 #include "ui/Clock.h"
 #include "ui/Constants.h"
+#include "ui/CameraFollow.h"
 #include "ui/FreeCamera.h"
 #include "ui/MainMenu.h"
+#include "ui/UpdateCheck.h"
 #include "ui/Remastered.h"
 #include "ui/GraphicsMenu.h"
 #include "ui/Grid.h"
@@ -186,7 +188,8 @@ std::optional<std::string> UiEngine::readFile(const std::string& pathIn) const {
     if (toLower(path).ends_with("metro/ui/menus/mainmenu.script")) return extendMainMenuScript(vfs_.readText(path));
     if (toLower(path).ends_with("ui/menus/graphics.script")) return extendGraphicsMenu(vfs_.readText(path));
     if (toLower(path).ends_with("metro/scripts/main.script")) return extendMainMenuActions(extendMainScript(vfs_.readText(path)));
-    if (toLower(path).ends_with("metro/scripts/ui.script")) return extendGameUi(vfs_.readText(path));
+    if (toLower(path).ends_with("metro/scripts/ui.script")) return addCameraFollow(extendGameUi(vfs_.readText(path)));
+    if (toLower(path).ends_with("metro/ui/secondaryview/secondaryview.script")) return extendSecondaryView(vfs_.readText(path));
     if (const std::string lower = toLower(path); lower.ends_with("metro/scripts/player.script") || lower.ends_with("metro/ui/annualreport/annualreport.script") ||
                                                  lower.ends_with("metro/ui/minimap/minimap.script"))
         return extendTimeScripts(lower, vfs_.readText(path));
@@ -592,6 +595,18 @@ void UiEngine::install() {
     });
     in.define("openURL", [this](Interpreter&, const Args& a) {
         url_ = arg(a, 0).toString();
+        return Value();
+    });
+    // The main menu's update bar: its text follows the check started at launch.
+    in.define("opencim_update_label", [this](Interpreter&, const Args& a) {
+        const auto control = std::dynamic_pointer_cast<Control>(arg(a, 0).object());
+        if (!control) return Value();
+        const std::string language = arg(a, 1).toString();
+        control->text = update::text(language);
+        std::weak_ptr<Control> weak = control;
+        every(control, [weak, language](double) {
+            if (const auto c = weak.lock()) c->text = update::text(language);
+        });
         return Value();
     });
     in.define("new_kofi_icon", [](Interpreter&, const Args&) {

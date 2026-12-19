@@ -51,6 +51,13 @@ std::string expandPattern(const std::string& p, const std::vector<script::Value>
         if (c == '%') {
             out += '%';
             ++i;
+        } else if (c == '!') {
+            // %!NN: the value of two digits (FUN_100a9cb0), as the time bar's actions use.
+            if (i + 3 < p.size() && std::isdigit(static_cast<unsigned char>(p[i + 2])) && std::isdigit(static_cast<unsigned char>(p[i + 3]))) {
+                const auto n = static_cast<std::size_t>((p[i + 2] - '0') * 10 + (p[i + 3] - '0'));
+                if (n < values.size()) out += values[n].toString();
+            }
+            i += 3;
         } else if (c >= '0' && c <= '9') {
             if (const auto* v = value(c)) out += v->toString();
             ++i;

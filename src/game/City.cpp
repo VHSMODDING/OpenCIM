@@ -139,6 +139,10 @@ City City::empty(const Vfs& vfs, std::uint32_t width, std::uint32_t depth, const
     return build(std::move(map), ObjectCatalog::forLocation(vfs, location), vfs, "");
 }
 
+City City::fromMap(const Vfs& vfs, GridMap map, ObjectCatalog catalog, std::string_view mapPath) {
+    return build(std::move(map), std::move(catalog), vfs, mapPath);
+}
+
 City City::build(GridMap gridMap, ObjectCatalog objects, const Vfs& vfs, std::string_view mapPath) {
     City city(std::move(gridMap), std::move(objects));
     city.path = mapPath;

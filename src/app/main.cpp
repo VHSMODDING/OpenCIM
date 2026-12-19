@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#include "ui/UpdateCheck.h"
 #include "app/App.h"
+#include "app/MacIcon.h"
 #include "core/Log.h"
 #include "core/Paths.h"
 
+#include <SDL3/SDL_hints.h>
 #include <SDL3/SDL_main.h>
 
 #include <cstdio>
@@ -20,6 +23,8 @@ Usage: opencim [options]
   --size WxH          window size
   --screenshot FILE   render one frame to a BMP file and exit
   --hour H            light of that hour instead of the map's own (screenshots)
+  --date YYYY-MM-DD   calendar date for screenshot lighting and celebrations
+  --render-time SEC   animation time of the screenshot (beacons, flashes, weather)
   --simulate SEC      let the city live that long before the screenshot
   --benchmark         time the drawing of --map at several heights, then exit
   --graphics LIST     settings for screenshots and benchmarks instead of the default ones, such as
@@ -28,7 +33,7 @@ Usage: opencim [options]
   --original-ui       start in the game's own interface (menus run by its scripts)
   --ui-actions LIST   with --original-ui and --screenshot: ';' between actions,
                       click:TEXT, key:NAME, wait:SEC, move:X,Y, down:X,Y,BUTTON, up:X,Y,BUTTON,
-                      run:STATEMENTS, shot:FILE.bmp
+                      run:STATEMENTS, shot:FILE.bmp, frames:N (N frames timed, in the log)
   --ui-seconds SEC    with --original-ui and --screenshot: how long to run it (15)
   --metro LIST        build metro first (screenshots), ';' between: "subway,x,z,x,z" (or ground,
                       elevated) for tracks, "station NAME,x,z,turns" for a station
@@ -45,6 +50,8 @@ int main(int argc, char** argv) {
         else if (a == "--map") options.map = value();
         else if (a == "--camera") options.camera = value();
         else if (a == "--screenshot") options.screenshot = value();
+        else if (a == "--date") options.date = value();
+        else if (a == "--render-time") options.renderTime = std::stof(value());
         else if (a == "--hour") options.hour = static_cast<float>(std::atof(value().c_str()));
         else if (a == "--benchmark") options.benchmark = true;
         else if (a == "--graphics") options.graphics = value();
@@ -84,8 +91,14 @@ int main(int argc, char** argv) {
     const bool quiet = options.benchmark || !options.screenshot.empty();
     ocim::log::openFile(ocim::userDataDir() / "opencim.log");
     ocim::log::info("OpenCiM " OPENCIM_VERSION);
+    // Ask GitHub for a newer release, every launch, while the game loads.
+    if (!quiet) ocim::ui::update::start();
+    // Full screen of its own rather than a macOS Space: the menu bar does not
+    // come down when the pointer reaches the top edge to scroll the map.
+    SDL_SetHint(SDL_HINT_VIDEO_MAC_FULLSCREEN_SPACES, "0");
     try {
         ocim::App app(std::move(options));
+        ocim::useMacIcon();
         return app.run();
     } catch (const std::exception& e) {
         ocim::log::error(e.what());

@@ -7,6 +7,9 @@ A version is done when its features have been tested with the real game files.
 - [ ] **0.1 First City**: faithful look
   - [x] Terrain, water, roads, buildings, vegetation
   - [x] Shadows, normal and specular maps, night lighting
+    - [x] Lit station and railway-terminal interiors, train/aircraft/boat cabins, cathedral stained glass, soft streetlamp halos and pools (including double-arm avenue lights)
+    - [x] Eiffel Tower projectors, optical glow, animated white flashes and rotating beacon shafts; pink/violet New Year lighting and fireworks from midnight to 01:00
+    - [x] London landmarks: warm white Westminster and Big Ben (pink/violet only at New Year), lit Buckingham Palace windows, aimed Tower Bridge spots; per-projector mesh shadows and New Year fireworks
   - [x] Music and background sound
   - [ ] Confirmed on Windows, Linux and Steam Deck
 - [x] **0.2 Living City**: road network from lane nodes, traffic, pedestrians, clock
@@ -34,8 +37,18 @@ A version is done when its features have been tested with the real game files.
   - [x] The city grows with its timeline (`.timeline`) at the start and during the game
   - [ ] Every objective of the scenarios checked by playing: each task starts and its condition is checked without a script error; reaching each one is still to be tried
   - [ ] Original saved games with their passengers, citizens and vehicles under way
-  - [ ] Map editor, with the road tools (`editor.script`: roads, alleys, bridges, tunnels)
+  - [x] Map editor (`editor.script`)
+    - [x] Stage 1: new map, buildings, props and markers (with their turns and "b" models), bulldozer, renaming, saving (`.grid`, `.dds`, `.scenario`), loading, save and play
+    - [x] Stage 2: terrain, water, pavements, fields, ruins, trees
+    - [x] Stage 3: roads, alleys, bridges, tunnels, railways and the network
+    - [x] Stage 4: timeline (actions dated by the time bar) and undo
 - [ ] **0.9 Living city**: the citizens as the player sees and follows them
   - [x] Clicking a walker or a car opens the secondary view on its citizen (portrait, name, home, work, destination, way of travel, pins, camera following), as in the original
   - [x] Realistic time without endless jams: trips seen at most an hour and a half of the day, drivers leave a car after standing a minute, departures for work count the trip, evening outings spread out
+  - [x] The main camera follows what the secondary view shows (a click on its picture), until the right button or a move of the view by hand
+  - [x] Moods over people waiting at stops (impatient, annoyed) and those who give up walk away angry, counted in the customers' happiness, as in the original
+  - [x] Fast speeds stay smooth: ways on foot searched about three times faster and on the other cores
+  - [x] The city's own trains come into the railway stations and terminals and planes land and take off at the airports, with the models of each era (game.script's updateERA)
+  - [x] The city's own boats come in at the map's edges and sail out over another
+  - [x] A right click on the city lets go of what is selected
 - [ ] **1.0**: complete game, stable modding interface

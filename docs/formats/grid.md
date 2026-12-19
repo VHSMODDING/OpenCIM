@@ -455,6 +455,43 @@ From the Tokyo add-on's scripts (`addons/tokyo/tracks`, `scripts/game.script`):
   and 65 km/h for `mono-02` (1.0).
 - *Assumed*: a train stands with its front 14 m past the platform's flag (half a four-car train).
 
+## Building roads
+
+The map editor's traffic menu lays roads, alleys, the railway, bridges and tunnels with the same grid player as the metro
+(`GSystem.dll`, `gsGridPlayer`). Checked with `opencim-cli roads`, which places every road, alley, track, bridge and tunnel
+piece of the maps again from its connections: 507,610 of 507,706 pieces on all the maps of the game and its add-ons. The
+pieces left are San Francisco's express bridges, which mix `rexpress` and `rexpress2`.
+
+- **Tools** (`editor.script`, `toolbar.script`): `GRIDMODE_LAY_ROAD` with toolMode `GRIDROAD_SMALL`, `GRIDRAMP_GROUND`,
+  `GRIDRAMP_ELEVATED`, `GRIDROAD_LARGE`, `_AVENUE` or `_EXPRESS`; `GRIDMODE_LAY_TRACK` with `GRIDTRACK_DOUBLE` for the
+  railway; `GRIDMODE_LAY_ALLEY`; `GRIDMODE_LAY_BRIDGE` and `GRIDMODE_LAY_TUNNEL` with the road they carry. toolType is the
+  variation (1: the zebra crossing tool, for bridges which bridge), toolSize the look of the road (texture variation 0 to 2,
+  kept in the item's flags & 3). The tool's pointer is `FUN_100fb460`: case 5 roads (`FUN_100f7a70`), 6 tracks
+  (`FUN_100f93d0`), 0x12 alleys (`FUN_100f9d80`), 0xb and 0xc bridges and tunnels.
+- **Pieces**: one a node, chosen by type, variation, the connections, `connections2` and the flags `0xcf0f0` (slope, level
+  crossing, stop, bridge, tunnel, the two special flags) through the model lookup `FUN_100ba260`; a quarter turn turns each
+  byte of the connections by two bits (`FUN_100e7be0`). One byte a class: small roads and alleys, large roads, avenues,
+  express roads and double tracks; bit 0 towards -z, then clockwise. When no piece fits, `FUN_100f1270` falls back on a
+  simpler one, and marks the error flag 0x200 when it finds none.
+- **Nodes**: alleys every cell, roads and tracks every 4 cells. Large roads, avenues and express roads keep to the nodes
+  where x / 4 + z / 4 is even; they go 8 cells along an axis, 4 on the diagonal; avenues only go straight and may reach
+  the next node beyond the pointer, as in the game.
+- **Joins** (`FUN_100f2e60` roads, `FUN_100f3dc0` alleys, `FUN_100f4790` tracks): a new piece takes the connections of the
+  piece already at its node, and the pieces next to it take the way back; a narrower road meeting a wider one makes a
+  side junction of the wide one. A road over a track becomes a level crossing (key flag 0x1000), and so does a track over a
+  small road. A road at the edge of the map gets its port piece (`road_small_port`).
+- **Height**: the rounded average of the ground under the piece, by 128 units. Slopes (`FUN_100f2550`) go where the height
+  changes and a sloped piece exists: a rise of 0x100 for roads, 0x80 for alleys and tracks.
+- **Bridges and tunnels**: straight, from one end to the other, 4 or 8 cells a piece; when the gap is longer than a
+  piece, the bridge puts gaps of its own between. The whole way has one height: for a bridge the highest of its ground
+  and 0x100 over what stands under its gaps, for a tunnel the lowest, under what stands over it. A tunnel needs the
+  ground over its middle pieces ("Too close to the surface" otherwise), a bridge must not go below the ground nor more
+  than 0xa00 above it (`FUN_100ba2e0`).
+- **Demolishing**: as for the metro (`FUN_100fa330`). The neighbours lose the way to the piece taken: another piece takes
+  their place, or they go too when none fits. The editor's bulldozer (toolMode 0, `editor.script`) takes the roads and
+  railways of the city; the game's (toolMode 1, `game.script`) leaves them.
+- *Assumed*: the elevated ramp's heights follow a simpler pass than the engine's.
+
 ## Boats
 
 No saved game has a boat line. The rules come from the engine (`GSystem.dll`) and the scripts. OpenCiM does the same

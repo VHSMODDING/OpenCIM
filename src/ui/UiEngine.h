@@ -67,6 +67,9 @@ public:
     std::shared_ptr<Window> window() const { return window_; }
     /// The script asked to quit (quit()).
     bool quitting() const { return quit_; }
+    /// The size the interface was laid out for, in window points.
+    int width() const { return width_; }
+    int height() const { return height_; }
     float mouseX() const { return mouseX_; }
     float mouseY() const { return mouseY_; }
     bool systemCursor() const;

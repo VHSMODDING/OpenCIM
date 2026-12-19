@@ -156,7 +156,7 @@ Bytes GridMap::write() const {
     std::size_t c = w.open(0x07010000);
     for (const Cell& cell : cells) {
         w.u16(static_cast<std::uint16_t>(cell.height));
-        w.u16(cell.attributes);
+        w.u16(static_cast<std::uint16_t>(cell.attributes & ~0x4000u)); // the editor's brush is only shown
     }
     w.close(c);
 

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "app/App.h"
 #include "ui/Grid.h"
+#include "ui/Clock.h"
 #include "ui/Scene.h"
 
 #include "core/Log.h"
@@ -14,9 +15,12 @@
 #include <imgui.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cstdio>
+#include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <optional>
 #include <stdexcept>
 
 namespace ocim {
@@ -31,13 +35,13 @@ int dayIndex(CivilDate d) {
 }
 
 // Remastered night lighting is available throughout the sandbox timeline.
-void illuminateLandmarks(Atmosphere& atmosphere, float hour, float darkness) {
+void illuminateLandmarks(Atmosphere& atmosphere, float hour, float darkness, int dayOfYear, float realSecondsPerDay) {
     if (darkness <= 0.25f) return;
     atmosphere.landmarkLight = 2;
     atmosphere.landmarkBeacon = true;
-    const float minutes = (hour - std::floor(hour)) * 60;
-    // Keep a visible twinkle between the stronger hourly light shows.
-    atmosphere.sparkle = minutes < 5 ? 1.0f : 0.28f;
+    const LandmarkShow show = landmarkShowAt(hour, dayOfYear, realSecondsPerDay);
+    atmosphere.sparkle = show.sparkle;
+    atmosphere.newYear = show.newYear;
 }
 
 [[noreturn]] void fail(const char* what) { throw std::runtime_error(std::string(what) + ": " + SDL_GetError()); }
@@ -108,6 +112,17 @@ std::string displayPath(const std::filesystem::path& p) {
 } // namespace
 
 App::App(AppOptions options) : options_(std::move(options)) {
+    if (!options_.date.empty()) {
+        CivilDate date;
+        char extra = 0;
+        if (std::sscanf(options_.date.c_str(), "%d-%d-%d%c", &date.year, &date.month, &date.day, &extra) != 3 ||
+            date.month < 1 || date.month > 12 || date.day < 1 || date.day > 31)
+            throw std::runtime_error("--date requires YYYY-MM-DD");
+        const CivilDate roundTrip = dateOfDay(ui::dayOfDate(date.year, date.month, date.day));
+        if (roundTrip.year != date.year || roundTrip.month != date.month || roundTrip.day != date.day)
+            throw std::runtime_error("invalid calendar date for --date");
+        screenshotDay_ = dayIndex(date);
+    }
     if (!SDL_Init(SDL_INIT_VIDEO)) fail("cannot initialise SDL");
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 4);
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 1);
@@ -402,17 +417,19 @@ void App::updateLight(double elapsed) {
         // explicitly requested (for inspecting DLC vehicle materials).
         if (remastered_.dayNight && options_.hour >= 0) {
             render_.light = lightingAt(Location{}, options_.hour);
-            render_.atmosphere.headlights = true;
+            render_.atmosphere.windows = render_.atmosphere.headlights = true;
+            illuminateLandmarks(render_.atmosphere, options_.hour, render_.light.darkness, screenshotDay_.value_or(dayOfYear_), landmarkDaySeconds_);
         } else render_.light = {};
     }
     else if (simulation_ && remastered_.changesSky()) {
-        advanceRemastered(*city_, dayIndex(simulation_->company().date()), speed_ > 0, elapsed);
+        advanceRemastered(*city_, dayIndex(simulation_->company().date()), speed_, elapsed);
         applyRemasteredLighting(city_->location);
         render_.overview = mode_ == Mode::Enhanced;
     } else if (dayAndNight_ && mode_ == Mode::Enhanced) {
         render_.light = lightingAt(city_->location, simulation_->hour());
         render_.atmosphere.windows = render_.atmosphere.headlights = true;
-        illuminateLandmarks(render_.atmosphere, simulation_->hour(), render_.light.darkness);
+        illuminateLandmarks(render_.atmosphere, simulation_->hour(), render_.light.darkness, screenshotDay_.value_or(dayIndex(simulation_->company().date())),
+                            1440.0f / std::max(1, speed_));
     } else render_.light = classicLighting(city_->location);
 }
 
@@ -456,6 +473,63 @@ void App::handleEvent(const SDL_Event& event) {
     }
 }
 
+namespace {
+
+/// The window the game asks for in its settings (metro/ui/menus/graphics.script
+/// writes them; the original applies them when it starts): full screen, or a
+/// window of that size. Without settings, the game's defaults.
+struct GameWindow { bool fullscreen = true; int width = 1024, height = 768; };
+
+GameWindow gameWindow(const std::filesystem::path& settings) {
+    GameWindow w;
+    std::ifstream in(settings);
+    std::string line;
+    while (std::getline(in, line)) {
+        const auto value = [&](const char* name) -> std::optional<std::string> {
+            const std::string key = std::string("$") + name;
+            const auto at = line.find(key);
+            if (at == std::string::npos || line.find_first_not_of(" \t") != at) return std::nullopt;
+            const auto eq = line.find('=', at + key.size());
+            if (eq == std::string::npos || line.find_first_not_of(" \t", at + key.size()) != eq) return std::nullopt;
+            std::string v = line.substr(eq + 1);
+            v.erase(0, v.find_first_not_of(" \t"));
+            v.erase(v.find_last_not_of(" \t;\r") + 1);
+            return v;
+        };
+        if (const auto v = value("fullscreen")) w.fullscreen = *v != "false" && *v != "0";
+        if (const auto v = value("screenwidth")) w.width = std::max(320, std::atoi(v->c_str()));
+        if (const auto v = value("screenheight")) w.height = std::max(240, std::atoi(v->c_str()));
+    }
+    return w;
+}
+
+} // namespace
+
+void App::applyGameWindow() {
+    const GameWindow want = gameWindow(userDataDir() / "userdata" / "settings.script");
+    // The game's interface is laid out once for the window it starts in, as
+    // in the original: the window keeps that size.
+    SDL_SetWindowResizable(window_, false);
+    if (want.fullscreen) {
+        SDL_SetWindowFullscreenMode(window_, nullptr); // the desktop's own size
+        SDL_SetWindowFullscreen(window_, true);
+    } else {
+        SDL_SetWindowFullscreen(window_, false);
+        int w = want.width, h = want.height;
+        SDL_Rect usable{};
+        if (const SDL_DisplayID display = SDL_GetDisplayForWindow(window_); display && SDL_GetDisplayUsableBounds(display, &usable)) {
+            int top = 0, left = 0, bottom = 0, right = 0;
+            SDL_GetWindowBordersSize(window_, &top, &left, &bottom, &right);
+            // Larger than the screen: the window the screen can show whole.
+            w = std::min(w, usable.w - left - right);
+            h = std::min(h, usable.h - top - bottom);
+        }
+        SDL_SetWindowSize(window_, w, h);
+        SDL_SetWindowPosition(window_, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED);
+    }
+    SDL_SyncWindow(window_);
+}
+
 void App::startOriginalUi() {
     if (!vfs_ || ui_) return;
     ui_ = std::make_unique<ui::UiEngine>(*vfs_, userDataDir() / "userdata");
@@ -482,7 +556,12 @@ void App::startOriginalUi() {
         if (const SDL_DisplayMode* d = SDL_GetDesktopDisplayMode(display)) ui_->desktopMode = {d->w, d->h, static_cast<int>(std::lround(d->refresh_rate))};
     }
     int w = options_.width, h = options_.height;
-    if (options_.screenshot.empty()) SDL_GetWindowSize(window_, &w, &h);
+    if (options_.screenshot.empty()) {
+        applyGameWindow();
+        SDL_GetWindowSize(window_, &w, &h);
+        log::info("interface laid out for " + std::to_string(w) + "x" + std::to_string(h) +
+                  ((SDL_GetWindowFlags(window_) & SDL_WINDOW_FULLSCREEN) ? ", full screen" : ", in a window"));
+    }
     try {
         ui_->start(w, h);
     } catch (const std::exception& e) {
@@ -491,6 +570,32 @@ void App::startOriginalUi() {
         return;
     }
     if (options_.screenshot.empty()) SDL_StartTextInput(window_);
+}
+
+void App::measureFrames(int count, int w, int h) {
+    // As the window does, at 60 frames a second: the interface and the
+    // simulation, then the city and the interface drawn, waiting for the GPU.
+    using Clock = std::chrono::steady_clock;
+    double update = 0, draw = 0, worst = 0;
+    for (int f = 0; f < count && ui_; ++f) {
+        const auto a = Clock::now();
+        ui_->update(1.0 / 60);
+        updateRemastered(1.0 / 60);
+        const auto b = Clock::now();
+        const bool scene = drawUiScene(w, h, static_cast<float>(f) / 60);
+        drawSceneShots();
+        uiRenderer_->draw(*ui_, w, h, w, h, !scene);
+        glFinish();
+        const auto c = Clock::now();
+        const double u = std::chrono::duration<double, std::milli>(b - a).count(), d = std::chrono::duration<double, std::milli>(c - b).count();
+        update += u;
+        draw += d;
+        worst = std::max(worst, u + d);
+    }
+    char line[200];
+    std::snprintf(line, sizeof line, "frames: %d, update %.2f ms, drawing %.2f ms a frame, worst %.1f ms; %zu agents, %zu draw calls", count, update / std::max(1, count),
+                  draw / std::max(1, count), worst, ui_ && ui_->grid() && ui_->grid()->simulation() ? ui_->grid()->simulation()->agents().size() : std::size_t{0}, stats_.drawCalls);
+    log::info(line);
 }
 
 bool App::drawUiScene(int pixelsW, int pixelsH, float seconds) {
@@ -595,7 +700,7 @@ void App::applyRemasteredLighting(const Location& location) {
         // A free camera or seasonal foliage alone must keep vanilla lighting.
         a.windows = a.headlights = dayNightOn() || remastered_.weather != RemasteredSettings::WeatherOff;
         if (clockHour_) a.windowShare = windowShare(dayHour_, day_);
-        illuminateLandmarks(a, dayHour_, render_.light.darkness);
+        illuminateLandmarks(a, dayHour_, render_.light.darkness, dayOfYear_, landmarkDaySeconds_);
         // Deep blue overhead by day, dark at night, grey under clouds and in the mist.
         const float day = 1 - render_.light.darkness;
         const float summer = 0.5f + 0.5f * std::cos((static_cast<float>(dayOfYear_) - 172.0f) * 2.0f * kPi / 365.0f);
@@ -626,12 +731,15 @@ void App::updateRemastered(double elapsed) {
         clockHour_ = grid->clockHour();
         day_ = grid->day();
     }
-    advanceRemastered(*grid->city(), gameDayOfYear(), grid->timeSpeed() > 0, elapsed);
+    advanceRemastered(*grid->city(), gameDayOfYear(), grid->timeSpeed(), elapsed);
 }
 
-void App::advanceRemastered(const City& city, int dayOfYear, bool running, double elapsed) {
+void App::advanceRemastered(const City& city, int dayOfYear, double playbackSpeed, double elapsed) {
+    const bool running = playbackSpeed > 0;
     const Location& location = city.location;
-    dayOfYear_ = dayOfYear;
+    dayOfYear_ = screenshotDay_.value_or(dayOfYear);
+    if (running) landmarkDaySeconds_ = static_cast<float>(remastered_.effectiveDayMinutes()) * 60.0f /
+        (clockHour_ ? static_cast<float>(playbackSpeed) : 1.0f);
     if (weatherCity_ != city.serial) {
         weatherCity_ = city.serial;
         dayHour_ = options_.hour >= 0 ? options_.hour : location.sunHour; // --hour for screenshots
@@ -642,7 +750,7 @@ void App::advanceRemastered(const City& city, int dayOfYear, bool running, doubl
     if (clockHour_) dayHour_ = *clockHour_; // realistic time: the game's clock
     else if (!remastered_.dayNight) dayHour_ = location.sunHour;
     else if (options_.hour >= 0 && !options_.screenshot.empty()) dayHour_ = options_.hour;
-    else if (running) dayHour_ = std::fmod(dayHour_ + static_cast<float>(elapsed) * 24 / (static_cast<float>(remastered_.dayMinutes) * 60), 24.0f);
+    else if (running) dayHour_ = std::fmod(dayHour_ + static_cast<float>(elapsed) * 24 / (static_cast<float>(remastered_.effectiveDayMinutes()) * 60), 24.0f);
     weather_.update(running ? static_cast<float>(elapsed) : 0, remastered_, climate_, dayOfYear_, dayHour_);
 }
 
@@ -773,16 +881,31 @@ void App::stopOriginalUi() {
     }
 }
 
+float App::uiScaleX() const {
+    int w = 0, h = 0;
+    SDL_GetWindowSize(window_, &w, &h);
+    return ui_ && w > 0 ? static_cast<float>(ui_->width()) / static_cast<float>(w) : 1.0f;
+}
+
+float App::uiScaleY() const {
+    int w = 0, h = 0;
+    SDL_GetWindowSize(window_, &w, &h);
+    return ui_ && h > 0 ? static_cast<float>(ui_->height()) / static_cast<float>(h) : 1.0f;
+}
+
 void App::uiEvent(const SDL_Event& event) {
     const auto button = [](Uint8 b) { return b == SDL_BUTTON_LEFT ? 0 : b == SDL_BUTTON_MIDDLE ? 1 : b == SDL_BUTTON_RIGHT ? 2 : -1; };
     switch (event.type) {
     case SDL_EVENT_QUIT: running_ = false; break;
-    case SDL_EVENT_WINDOW_RESIZED: ui_->resize(event.window.data1, event.window.data2); break;
-    case SDL_EVENT_MOUSE_MOTION: ui_->mouseMove(event.motion.x, event.motion.y); break;
+    // The interface keeps the size it was laid out for: when the window is
+    // another size (F11), it is drawn stretched to the window, and the pointer
+    // is brought back to its points.
+    case SDL_EVENT_WINDOW_RESIZED: break;
+    case SDL_EVENT_MOUSE_MOTION: ui_->mouseMove(event.motion.x * uiScaleX(), event.motion.y * uiScaleY()); break;
     case SDL_EVENT_MOUSE_BUTTON_DOWN:
     case SDL_EVENT_MOUSE_BUTTON_UP:
         if (const int b = button(event.button.button); b >= 0) {
-            ui_->mouseMove(event.button.x, event.button.y);
+            ui_->mouseMove(event.button.x * uiScaleX(), event.button.y * uiScaleY());
             ui_->mouseButton(b, event.type == SDL_EVENT_MOUSE_BUTTON_DOWN);
         }
         break;
@@ -1097,6 +1220,7 @@ int App::takeScreenshot() {
             due = t + 1;
             if (a.starts_with("wait:")) due = t + std::atof(a.c_str() + 5);
             else if (a.starts_with("shot:")) shoot(a.substr(5));
+            else if (a.starts_with("frames:")) measureFrames(std::atoi(a.c_str() + 7), w, h);
             else if (!ui_->act(a)) log::warning("interface: cannot do " + a);
         }
         if (!ui_) return 1;
@@ -1119,7 +1243,7 @@ int App::takeScreenshot() {
         }
     }
     updateLight();
-    stats_ = renderer_->draw(camera_, w, h, 0, render_);
+    stats_ = renderer_->draw(camera_, w, h, options_.renderTime, render_);
     const bool ok = saveScreenshot(w, h, options_.screenshot);
     log::info(std::to_string(stats_.instances) + " objects, " + std::to_string(stats_.drawCalls) + " draw calls, " + std::to_string(stats_.triangles) + " triangles");
     return ok ? 0 : 1;
@@ -1201,7 +1325,7 @@ int App::run() {
             adjustRenderScale(elapsed, uiCityDrawn_);
             const bool scene = drawUiScene(pw, ph, static_cast<float>(now % 1'000'000'000'000ull) * 1e-9f);
             drawSceneShots();
-            uiRenderer_->draw(*ui_, w, h, pw, ph, !scene);
+            uiRenderer_->draw(*ui_, ui_->width(), ui_->height(), pw, ph, !scene);
             SDL_GL_SwapWindow(window_);
             continue;
         }

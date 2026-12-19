@@ -23,6 +23,7 @@
 #include "sim/Metro.h"
 #include "sim/Rails.h"
 #include "sim/Simulation.h"
+#include "sim/WorldVehicles.h"
 #include "steam/SteamLocator.h"
 #include "vfs/Vfs.h"
 
@@ -65,14 +66,18 @@ Usage: opencim-cli [--game DIR] [--verbose] COMMAND
   simulate MAP SEC [realistic]
                      run the traffic of a map and report how it flows (with the
                      realistic city option)
-  frames MAP SEC [realistic]
+  frames MAP SEC [realistic] [xSPEED]
                      the work of each frame at 60 frames a second: mean, worst
-                     and frames over 16 ms, every 10 s
+                     and frames over 16 ms, every 10 s (at the game speed
+                     SPEED: x4 and x10 are the original's fast speeds)
   line MAP SEC X,Z X,Z ...
                      build a bus line through the stops closest to these points,
                      and report how people use it
   economy [MAP]       compare the running costs of a saved company with its accounts
   rails MAP...       compare the rails of saved games with the pieces OpenCiM would lay
+  world MAP...       the city's own trains, planes and boats of each map: the engine's
+                     lists of starts and ends, then ten minutes of them
+  roads MAP...       check that the model lookup gives back every road, alley and railway piece of the maps
   metro MAP...       compare the metro tracks and stations of saved games with what OpenCiM would build
   ui-run SEC [--user=DIR] [click:TEXT|click:#IMAGE|click:@X,Y|key:NAME|wait:SEC|eval:EXPR]...
                      run the game's interface for SEC seconds without a window,
@@ -452,6 +457,74 @@ int metroStudy(const Vfs& vfs, const std::vector<std::string>& maps) {
     return same == total && kidsSame == kidsTotal ? 0 : 1;
 }
 
+int roadStudy(const Vfs& vfs, const std::vector<std::string>& maps) {
+    // Every road, alley and railway piece of the maps: does the model lookup
+    // (FUN_100ba260) give it back from its connections, in the same place?
+    int same = 0, total = 0;
+    std::map<std::string, int> wrong;
+    for (const std::string& path : maps) {
+        const City city = City::load(vfs, path);
+        const MetroLayout layout(city);
+        const auto& items = city.map.items;
+        for (std::size_t i = 0; i < items.size(); ++i) {
+            const ObjectDef* def = city.catalog.find(city.map.names[items[i].name]);
+            if (!def || def->generatedDiagonal || def->stop) continue;
+            const int type = MetroLayout::wayType(def->type);
+            if (!type || !def->connections) continue;
+            const int r = items[i].rotation & 3;
+            const auto m = layout.roadModel(type, def->variation, MetroLayout::turn32(def->connections, r), MetroLayout::turn32(def->connections2, r), def->keyFlags);
+            ++total;
+            bool ok = m && m->def == def;
+            if (ok && m->rotation != r) {
+                // Another turn with the same key: it stands elsewhere unless the corner is the same.
+                const auto [nx, nz] = MetroLayout::wayNodeOf(*def, r, items[i].x, items[i].z);
+                ok = MetroLayout::wayCornerOf(*def, m->rotation, nx, nz) == std::pair<int, int>{items[i].x, items[i].z};
+            }
+            if (ok) ++same;
+            else if (++wrong[def->name] <= 2)
+                std::printf("  %s: %s turn %d at %d,%d: picked %s turn %d\n", path.c_str(), def->name.c_str(), r, items[i].x, items[i].z, m ? m->def->name.c_str() : "nothing", m ? m->rotation : -1);
+        }
+    }
+    for (const auto& [name, n] : wrong) std::printf("  %-32s %d not picked\n", name.c_str(), n);
+    std::printf("way pieces: %d of %d picked as saved\n", same, total);
+    return same == total ? 0 : 1;
+}
+
+int roadPlan(const Vfs& vfs, const std::vector<std::string>& args) {
+    // roadplan ROAD WAY VARIATION x0 z0 x1 z1 [ROAD WAY VARIATION x0 z0 x1 z1]...: lays ways on an empty map of 256 cells.
+    City city = City::empty(vfs, 256, 256, "metro/locations/germany");
+    MetroLayout layout(city);
+    const float cs = city.map.cellSize;
+    for (std::size_t i = 0; i < args.size();) {
+        if (args[i] == "rm" && i + 2 < args.size()) {
+            // rm NX NZ: the bulldozer on the piece of that node.
+            const auto plan = layout.planRemoval(layout.roadAt(std::atoi(args[i + 1].c_str()), std::atoi(args[i + 2].c_str())));
+            std::printf("rm %s,%s: %zu removed, %zu put back%s%s\n", args[i + 1].c_str(), args[i + 2].c_str(), plan.removed.size(), plan.pieces.size(),
+                        plan.refusal.empty() ? "" : ", refused: ", plan.refusal.c_str());
+            for (const auto& p : plan.pieces) std::printf("  %-28s corner %3d,%3d h %5d turn %d\n", p.def->name.c_str(), p.x, p.z, p.height, p.rotation);
+            if (plan.refusal.empty()) layout.apply(plan);
+            i += 3;
+            continue;
+        }
+        if (i + 6 >= args.size()) break;
+        MetroLayout::RoadTool tool;
+        tool.road = static_cast<MetroLayout::Road>(std::atoi(args[i].c_str()));
+        tool.way = static_cast<MetroLayout::Way>(std::atoi(args[i + 1].c_str()));
+        tool.variation = std::atoi(args[i + 2].c_str());
+        const auto at = [&](std::size_t k) { return Vec3{(std::stof(args[k]) + 0.5f) * cs, 0, (std::stof(args[k + 1]) + 0.5f) * cs}; };
+        const auto plan = layout.planRoad(at(i + 3), at(i + 5), tool);
+        std::printf("%s %s -> %s: %zu pieces, %zu removed%s%s\n", args[i].c_str(), args[i + 1].c_str(), args[i + 5].c_str(), plan.pieces.size(), plan.removed.size(),
+                    plan.refusal.empty() ? "" : ", refused: ", plan.refusal.c_str());
+        for (const auto& p : plan.pieces) {
+            const auto [nx, nz] = MetroLayout::wayNodeOf(*p.def, p.rotation, p.x, p.z);
+            std::printf("  %-28s node %3d,%3d corner %3d,%3d h %5d turn %d%s\n", p.def->name.c_str(), nx, nz, p.x, p.z, p.height, p.rotation, p.parent != MetroLayout::kNone ? " (part)" : "");
+        }
+        if (plan.refusal.empty()) layout.apply(plan);
+        i += 7;
+    }
+    return 0;
+}
+
 int railStudy(const Vfs& vfs, const std::vector<std::string>& maps) {
     std::map<std::string, int> counts;
     for (const std::string& path : maps) {
@@ -615,6 +688,52 @@ int rhythm(const Vfs& vfs, const std::string& path, const std::string& date, int
 
 void reportLines(const Simulation& sim);
 
+/// The city's own trains and planes on each map: the engine's node lists,
+/// then ten minutes of play with the models game.script gives in 1990.
+int worldStudy(const Vfs& vfs, const std::vector<std::string>& maps) {
+    for (const std::string& path : maps) {
+        const City city = City::load(vfs, path);
+        WorldVehicles world(vfs, city, 1);
+        const auto unit = [&](const std::string& written) {
+            WorldVehicles::Unit u;
+            const bool reversed = written.starts_with("!");
+            if (const ObjectDef* def = city.catalog.find(reversed ? written.substr(1) : written)) {
+                if (def->frontOffset > 0) u.front = def->frontOffset;
+                if (def->rearOffset > 0) u.rear = def->rearOffset;
+                u.speed = def->speed;
+                u.acceleration = def->acceleration;
+            }
+            u.reversed = reversed;
+            return u;
+        };
+        const auto make = [&](std::initializer_list<const char*> names) {
+            WorldVehicles::Composition c;
+            for (const char* n : names) c.push_back(unit(n));
+            return c;
+        };
+        world.setCompositions(WorldVehicles::Kind::PassengerTrain, {make({"eltrain-engine", "eltrain-carriage", "eltrain-carriage", "eltrain-carriage", "eltrain-carriage", "!eltrain-engine"})});
+        world.setCompositions(WorldVehicles::Kind::CargoTrain, {make({"diesel-locomotive", "box-carriage", "box-carriage", "box-carriage", "box-carriage", "box-carriage"})});
+        world.setCompositions(WorldVehicles::Kind::Airplane, {make({"aircraft-04"})});
+        world.setCompositions(WorldVehicles::Kind::Boat, {make({"cargo-ship-01"}), make({"tug-01-a", "tug-01-b"})});
+        world.setEnabled(true);
+        const auto& l = world.lists();
+        std::printf("%s\n  rail segments %zu: passenger %zu -> %zu, cargo %zu -> %zu\n  runways: landing %zu -> gates %zu, take-off gates %zu -> %zu\n  waterways: %zu -> %zu\n", path.c_str(),
+                    world.network().segments().size(), l.passengerStarts.size(), l.passengerEnds.size(), l.cargoStarts.size(), l.cargoEnds.size(), l.runwayStarts.size(),
+                    l.gateEnds.size(), l.gateStarts.size(), l.runwayEnds.size(), l.boatStarts.size(), l.boatEnds.size());
+        std::size_t most = 0, planes = 0;
+        for (int t = 0; t < 6000; ++t) {
+            world.step(0.1f);
+            most = std::max(most, world.vehicles().size());
+            planes = std::max(planes, world.count(WorldVehicles::Kind::Airplane));
+        }
+        std::printf("  after 10 min: %zu on their way (most %zu, planes at most %zu)\n", world.vehicles().size(), most, planes);
+        for (const auto& v : world.vehicles())
+            std::printf("    %s, %zu units, route %.0f m, at %.0f m, %.1f m/s%s\n", v.kind == WorldVehicles::Kind::Boat ? "boat" : v.kind == WorldVehicles::Kind::Airplane ? "plane" : v.kind == WorldVehicles::Kind::CargoTrain ? "cargo" : "passenger",
+                        v.units.size(), v.total, v.s, v.speed, v.phase == WorldVehicles::Phase::Waiting ? " (standing)" : "");
+    }
+    return 0;
+}
+
 int simulate(const Vfs& vfs, const std::string& path, int seconds, bool realistic) {
     City city = City::load(vfs, path);
     Simulation::Options options;
@@ -652,7 +771,7 @@ int simulate(const Vfs& vfs, const std::string& path, int seconds, bool realisti
 
 /// The simulation's share of each frame at 60 frames a second: what makes
 /// the city stutter on screen.
-int frames(const Vfs& vfs, const std::string& path, int seconds, bool realistic) {
+int frames(const Vfs& vfs, const std::string& path, int seconds, bool realistic, double speed) {
     City city = City::load(vfs, path);
     Simulation::Options options;
     if (realistic) {
@@ -667,7 +786,7 @@ int frames(const Vfs& vfs, const std::string& path, int seconds, bool realistic)
         std::vector<Vec3> was;
         for (const auto& p : sim.pedestrians().people()) was.push_back(p.position);
         const auto before = std::chrono::steady_clock::now();
-        sim.update(1.0f / 60);
+        sim.update(static_cast<float>(speed / 60));
         // Walkers who did not move this frame (the same people, by index, when none left).
         const auto& people = sim.pedestrians().people();
         if (people.size() == was.size())
@@ -884,7 +1003,15 @@ int run(std::vector<std::string> args) {
     if (command == "simulate" && args.size() > 1)
         return simulate(vfs, args[1], args.size() > 2 ? std::atoi(args[2].c_str()) : 60, args.size() > 3 && args[3] == "realistic");
     if (command == "frames" && args.size() > 1)
-        return frames(vfs, args[1], args.size() > 2 ? std::atoi(args[2].c_str()) : 60, args.size() > 3 && args[3] == "realistic");
+    {
+        bool realistic = false;
+        double speed = 1;
+        for (std::size_t i = 3; i < args.size(); ++i) {
+            if (args[i] == "realistic") realistic = true;
+            else if (args[i].starts_with("x")) speed = std::max(0.1, std::atof(args[i].c_str() + 1));
+        }
+        return frames(vfs, args[1], args.size() > 2 ? std::atoi(args[2].c_str()) : 60, realistic, speed);
+    }
     if (command == "line" && args.size() > 4) return buildLine(vfs, args);
     if (command == "timeline") return timeline(vfs, args.size() > 1 ? args[1] : std::string(), args.size() > 2 ? std::atoi(args[2].c_str()) : 2020);
     if (command == "minimap" && args.size() > 2)
@@ -908,9 +1035,12 @@ int run(std::vector<std::string> args) {
     if (command == "rhythm")
         return rhythm(vfs, args[1], args.size() > 2 ? args[2] : "1980-01-15", args.size() > 3 ? std::atoi(args[3].c_str()) : 24,
                       args.size() > 4 && args[4] == "realistic");
+    if (command == "roadplan" && args.size() > 7) return roadPlan(vfs, {args.begin() + 1, args.end()});
+    if (command == "roads" && args.size() > 1) return roadStudy(vfs, {args.begin() + 1, args.end()});
     if (command == "rails" && args.size() > 1) return railStudy(vfs, {args.begin() + 1, args.end()});
     if (command == "jobs" && args.size() > 1) return jobStudy(vfs, {args.begin() + 1, args.end()});
     if (command == "walks" && args.size() > 1) return walkStudy(vfs, {args.begin() + 1, args.end()});
+    if (command == "world" && args.size() > 1) return worldStudy(vfs, {args.begin() + 1, args.end()});
     if (command == "metro" && args.size() > 1) return metroStudy(vfs, {args.begin() + 1, args.end()});
     if (command == "near" && args.size() == 5)
         return near(vfs, args[1], std::stof(args[2]), std::stof(args[3]), std::stof(args[4]));

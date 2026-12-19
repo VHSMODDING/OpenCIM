@@ -1017,6 +1017,139 @@ Missing (`editor.script`, `main.script`):
 
 Proposed order: 1. objects, bulldozer, renaming, saving, loading and playing a map; 2. terrain, water, pavements, fields, ruins, trees; 3. roads, bridges, tunnels, railways and the network; 4. timeline and undo. Each tool follows the engine's rules, read in GSystem.dll first.
 
+### 2026-12-18 - Map editor, stage 1: objects, bulldozer, names, saving and playing a map
+
+Asked: stage 1 of the map editor (objects, bulldozer, renaming, saving, loading and playing a map).
+
+- **New map**: `grid.setSize` (level.script) makes an empty, flat map of the cells chosen in "Map attributes" (16 to 2048), with the objects of the location chosen (`City::empty`, `ObjectCatalog::forLocation`).
+- **Objects**: the building, prop and marker menus place any object of the catalog through the same planner as the stations (ground height, what stands in the way). Right click turns it; when the object has a second model ("cornerhouse05b"), odd turns take that model and the turn is `toolMode >> 1`, otherwise `toolMode & 3` (GSystem.dll FUN_100f7060). What the tools place is drawn, buildings and props of the editor included.
+- **Markers**: the editor sets `grid.showMarkers` before the map loads; the markers of the map then become objects that can be seen, named and taken away, and those placed are drawn. The game still leaves them out.
+- **Renaming** (GRIDMODE_RENAME 20): the pointer picks a building, a prop, a road or a rail and tells `onHoverRename`; hoverinfo.script asks the name and applies the tool; the grid then tells `objectRenamed` and editor.script shows the name over the object. A map loaded tells it for each named object, so their names show at once (assumed: the engine does so as it loads them).
+- **Bulldozer**: takes what the map had as well as what was placed.
+- **Saving** (`saveMapData`): the map with its names (`userdata/maps/NAME.grid`), the small map's picture (`texture.saveToFile`, written as an uncompressed 32-bit DDS) and the `.scenario`. Loading lists the maps saved; Save & play asks the name, confirms overwriting and starts a sandbox on the map.
+- **Panning the view** with the middle button now works, in the editor and in games: ui.script asks `.getWorldPosition(x, y)` (a method of the grid player, GSystem.dll registers it with 2 arguments) and reads and sets the camera's `currentPosition`. A script without the method lets the object whose event is being handled answer (assumed rule: the two calls are made while handling MAIN.$player's keys and mouse moves). The view is worked out again when the camera moved within a frame.
+- **Dialogs**: reading `destroyed` of an object deleted since gives true instead of an error (ui.script checks it a quarter of a second after a click in a list, when OK may have closed the dialog).
+
+Checks:
+
+- In the editor through the game's scripts: a villa placed at the middle of the screen, named "Villa Test", saved as "essai" (grid 2.36 MB with "villa01" and its name, picture 262 KB, scenario with location germany and cell size 768); loaded again: one object, its name shown over it; bulldozed and saved: 0 objects; Save & play: a sandbox on `userdata/maps/essai.grid`.
+- "cornerhouse05": turn 7 gives "cornerhouse05b", turn 6 "cornerhouse05"; a marker of area 2 saved and loaded again.
+- Panning: a drag of 100 pixels moves the camera 12 m at the starting zoom, the ground staying under the pointer.
+- New test, in English: new map, corner house turned, named, a marker, saved; exit to the main menu, map loaded (2 objects, the name read back); house bulldozed, Save & play with overwriting: the game starts with the marker alone in the map (and hidden); no script error (39 checks).
+
+Missing or still assumed:
+
+- Variations (GRIDMODE_SET_VARIATION 21), the price shown for markers (the engine's table gives them 20,000,000 so that the game cannot buy them; the editor pays nothing).
+- Names of roads in a loaded map are not shown yet (stage 3 builds the roads).
+- Terrain, water, pavements, fields, ruins and trees (stage 2), roads (stage 3), timeline and undo (stage 4).
+
+### 2026-12-18 - Smooth fast speeds, camera following, moods over people
+
+Reported: at fast speed the game is very slow; finish clicking people, cars and vehicles; in the original a click on the camera made the view follow what was clicked, and the right button let it go.
+
+**Fast speeds.** Measured first in the real game (`--ui-actions` gets `frames:N`: N frames timed as the window runs them; `opencim-cli frames` gets `xSPEED`). Helsinki sandbox with the realistic city and time options, 1440 x 900: at x10 the update took 22 to 25 ms a frame (0.7 ms at x1), drawing 12 ms. A profile showed 77 % of the simulation in the search for ways on foot (`Pavements::path`) and most of the rest in car routes: at x10 ten times as many trips set out each frame, and the realistic city shows walks up to 800 m.
+
+- The search keeps what it knows of a cell in one place and takes cells from buckets instead of a heap; cells that nothing joins (areas worked out once from the pavements) fail at once. Same rules, same ways: a day of Helsinki spends 4.0 s in it instead of 12.
+- Walks whose citizen is there at once when no way is found (on foot to a building, from a stop, between two stops) have their way searched on the other cores (up to 6) and set out at the next step of the simulation, 0.05 s later; in the order asked for, so the simulation stays the same from one run to the next. The walk to the first stop still waits for its answer: without a way the citizen takes another way of travel.
+- Tried and left: landmarks to guide the search (fewer cells, but each dearer, and wrong failures with the greedy search); a tighter route search for cars (no gain).
+- Result at x10: update 5.8 to 6.6 ms a frame instead of 22 to 25, drawing 8.2 to 8.8 ms; x4 2.5 ms instead of 6.8.
+
+**Camera following.** In the original a click on the secondary view's picture centres the main view on what it shows, once (`secondaryview.script`). Now, as asked, the view then goes along with it: vehicle, car, walker, stop or building, and the next carrier of a followed citizen (walk, car, line). The right button stops it, so does moving the view by hand (keys, screen edges, middle button, small map, a panel's button) or picking something else. Zoom and turning keep following. Added to the game's scripts (`ui/CameraFollow.cpp`).
+
+**Moods over people** (GSystem.dll `FUN_100cc990`, citizen method `getMood`): someone waiting at a stop is impatient from half their patience (mood 1), annoyed from three quarters (2); when it runs out they walk away angry (3) back where they came from. ui.script shows the mood over the person (`metro/ui/moods.dds`) and lowers the customers' happiness for each angry one; OpenCiM never told it before, so that rule of the game did not apply.
+
+- New for the scripts: `citizens.onCitizenMood`, `citizen.getMood()`, someone standing in a queue is a character (the secondary view and the moods show over them), `tracerControl.enableFade` (seen between 10 and 300 m from the camera, as ui.script asks).
+
+Checks:
+
+- New tests: walks searched on the other cores (order, failure as an arrival); in a sandbox, a click on the secondary view follows a car at 0 m while it drives 12 m, the right button stops it and the view stays; scenario 1 at x10: 39 impatient waits seen, 21 waits pushed past the patience walk away angry, customers' happiness 0.5 to 0.40, no script error.
+- The simulation gives the same day twice (`rhythm`, identical output).
+- Full suite: 143 of 145 passed (89,915 checks); the two failures were there before (saved company accounts, dock placement).
+
+Missing or still assumed:
+
+- Car routes still cost about 1 ms a frame at x10; drawing grows with the people on screen (4,000 at x10 against 900 at x1).
+- In the original the citizen's flags hold the mood until the next trip; here it goes with the wait or the walk. Someone without a way home after giving up is back at once and their mood is not shown.
+
+### 2026-12-19 - Map editor stage 2: the ground tools
+
+The editor's terrain menu now works by the engine's rules (GSystem.dll: the gridPlayer's pointer `FUN_100fb460`, the timeline actions `FUN_10101800`, softening `FUN_100f18d0`), in `game/Terrain.cpp`. The brush of size r (toolbar.script: 1 to 51 corners) is centred on the middle of the cell under the pointer.
+
+- **Weight of the brush**: (sin((d2 / r2 + 0.5) pi) + 1) / 2, read from the engine's constants (0.5, pi, 1.0); full in the middle, nothing at the edge. Corners with attribute `0x1000` (ground locked under objects) stay.
+- **Raise and lower**: the strength comes from dragging up or down from where the button went down: 16.384 height units a pixel plus 64, cut to steps of 128 (1.5 m). The stroke is done again from the ground as it was at each move. Never below -0x600.
+- **Level**: the level is the height under the pointer before the button goes down, to the nearest step of 128; each new cell brings the brush towards it by its weight.
+- **Soften**: each corner of the brush becomes the mean of itself and its four neighbours as they were.
+- **Pavements** (8 kinds) and **fields** (4): a square brush; the right button takes them away. **Ruin**: the wear of the grass grows by (68 + random 0-31) x strength x weight / 10,000, up to 7, as the strength of raising.
+- **Water**: a click toggles the water of a cell with a corner deeper than -0x140; after the ground moves, corners with water whose own and +x, +z neighbours' heights are no longer deep lose it (from the timeline's replay).
+- **Trees**: dragging up plants the chosen tree around where the button went down, down fells them: a chance out of 16,384 (1,024 to fell) by (sin((d2 / r2 + 0.4) pi) + 1) / 2 x strength, never on fields, yards or water, never next to another tree (3 by 3 cells one time in eight, otherwise 5 by 5), with a random turn.
+- **The brush shows** under the pointer: the engine marks its corners with attribute `0x4000`, cleared when it moves away; no original map has it saved, and OpenCiM does not write it either. Drawn as a light yellow tint (the engine's look of it is assumed).
+- The view now draws the heights again where the ground changed (height texture and the bounds of the terrain blocks), not only the surfaces.
+- After a stroke the scripts apply the tool (hoverinfo.script's onTryApplyTool), which costs nothing in the editor.
+
+Checks:
+
+- New test of the rules: weight, strengths, raise, the lowest height, level, soften, pavements, fields, ruin, water and draining (27 checks).
+- New test in the editor through the game's scripts: a new map, raised by 39 pixels (640 units in the middle of the size-5 brush), softened, levelled, paved, sown and cleared with the right button, worn, a pit flooded, trees planted (6), saved: heights, water and trees read back, no brush in the file, no script error (33 checks).
+- Full suite: 145 of 147 passed; the two failures were there before (saved company accounts, dock placement).
+
+Missing or still assumed:
+
+- The editor's own objects do not lock the ground under them yet (`0x1000`, set by the engine around buildings and roads): the tools can move the ground under a placed object.
+- Strokes are not written to the timeline yet (stage 4), so undo does not take them back.
+
+### 2026-12-19 - The city's own trains and planes
+
+The trains that come into the railway stations and the aircraft of the airports now run, in `sim/WorldVehicles.cpp`, by the engine's rules (GSystem.dll: the per-frame update `FUN_1010f1e0`, a train `FUN_1010ae20`, a landing `FUN_1010b430`, a take-off `FUN_1010c190`, the node lists `FUN_100e4dd0`, the speeds `FUN_100ebb20`).
+
+**Do they bring and take people?** No. The engine's spawning touches no citizen: these are the city's own vehicles, nobody rides them. The railway stations, terminals and airports are places where citizens work and visit, and that part was already there.
+
+- **The network**: main line tracks (every lane of a `GRID_ITEM_DOUBLE_TRACK` piece, and the lanes flagged `GRID_PATH_TRAIN_TRACK` in the stations, terminals and level crossings) at 10 cells/s times the model's speed; runways at 6 cells/s where `GRID_PATH_IGNORE_TRAFFIC` is set and 3 elsewhere (the taxiways). The flags of each node are now kept, also those of the last node of a lane (where an edge portal ends), and read whole: `GRID_PATH_STOP` no longer matches the tail of `GRID_PATH_ALTERNATIVE_STOP`.
+- **The lists**: passenger trains start and end anywhere but in a siding (`GRID_PATH_PARK`): the map's edge portals and the terminus platforms. Cargo trains anywhere but at a platform (`GRID_PATH_STOP`): the portals and the dead ends. Planes land from a runway's start to a gate (`END | STOP`) and take off from a gate (`START | STOP`, the platforms and the large terminal) to a runway's end.
+- **How many**: trains while there are fewer than a quarter of the start nodes (passenger and cargo together); a coin chooses passenger or cargo, then a start and an end at random. Planes while there are fewer than the runways' starts, two at most; landing or take-off on a coin.
+- **The way is held**: a new vehicle does not come while any segment of its route is held by one on its way (the engine's path reservation `FUN_100e14b0`).
+- **Models**: `$grid.vehicles.setPassengerTrains`, `setCargoTrains`, `setAirplanes` and `setBoats` add compositions, called with nothing they clear the kind, as game.script's `updateERA` uses them for each era; `"!name"` is a unit turned round (the electric train's rear engine). `$grid.vehicles.enabled` lets them come, `unspawnVehicles` takes them all away. Each unit is drawn with its script's bumpers.
+- **In the air**: the flight starts or ends 150 to 200 m up (the engine's random height), on the line of the runway.
+- A train from beyond the map's edge comes in from there and leaves over the edge until its last car is out (the engine hands it over at `GRID_PATH_EXTERNAL`).
+
+Measured on the maps (`opencim-cli world MAP`): London 100 passenger starts, 16 cargo, 4 runway starts and 2 arrival gates, up to 23 trains and 2 planes; Amsterdam 16 and 3, Vienna 17 and 8, Berlin 46 and 11, Helsinki 16 and 8. Berlin and Helsinki have small airports whose platforms only have departure gates: their planes only take off, as the engine's lists give.
+
+Checks:
+
+- New unit tests: path flags read whole and kept on a lane's last node; one train at a time with four start nodes, coming in and leaving over the edge; a passenger train standing at its terminus; a plane landing from the air down to its gate, standing there and going.
+- New installation test on London through `$grid.vehicles` with the 1990 models of game.script: the compositions, the turned-round engine, the bumpers from the scripts, the lists, up to 23 trains and 2 planes in ten minutes, never more than two planes, drawn as their models, nothing left after `unspawnVehicles`, no script error.
+- The Helsinki sandbox game started from the main menu: game.script's `updateERA` enables them and they are on their way.
+- Full suite: 149 of 151 passed (unit 111 of 111, installation 38 of 40); the two failures were there before (saved company accounts, dock placement).
+
+Missing or still assumed:
+
+- How long a train stands at a station and a plane at its gate was not found in the engine: 20 seconds (*assumed*). Passenger trains stand at the stations on their way with their middle at the flagged node, and at a terminus before leaving and after arriving (*assumed*); a train ending at a terminus or a dead end goes away there after standing (*assumed*).
+- The length of the climb and of the descent, 1,500 m (*assumed*), and the speed in the air, that of a runway (*assumed*). The engine also reads two fields before its landing or take-off coin whose meaning is not known.
+- The random colour each unit gets (`rand & 0xffff`) is not used yet.
+- Boats: their models are kept, but they do not sail yet (the engine marks the waterways at the map's edges as starts and ends).
+
+### 2026-12-19 - The city's own boats
+
+Ships and tugs now cross the water from one edge of the map to another, as the engine brings them (GSystem.dll: the per-frame update `FUN_1010f1e0`, a boat `FUN_1010ce70`, the waterways `FUN_100c1840`), in `sim/WorldVehicles.cpp`. Like the trains and planes, they carry nobody.
+
+- **Where they come and go**: on the blocks of water at the map's edges, the waterway across the edge is marked as a start (`GRID_PATH_START`) when it leads away from the edge and as an end (`GRID_PATH_END`) when it leads to it. OpenCiM's waterways now keep these marks.
+- **How many**: boats while there are fewer than the square root of the starts, cut to a whole number (the engine's `sqrt`, then its float to integer conversion).
+- **Which way**: a start at random that no boat holds (the engine's reservation, on that start only), an end at random at least 200 m away (the engine compares the square of the distance with 40,000), and a way over the water between them. 6 cells/s times the model's speed, the speed of the waterways.
+- **Models**: `setBoats` from game.script's `updateERA`: the two cargo ships, the tug alone, and the tug with its second hull.
+
+Measured (`opencim-cli world MAP`): Amsterdam 59 starts and 61 ends, Helsinki 220 and 220, London 12 and 14, St. Petersburg 94 and 94.
+
+Checks:
+
+- New unit test on 64 x 64 cells of open water: 32 starts and 32 ends, all at the edges; never more than 5 boats; every route goes at least 200 m away.
+- The London installation test now also brings boats with the four compositions of game.script: up to 3 on the Thames, never more than the square root of its starts.
+- Full suite: 150 of 152 passed (unit 112 of 112, installation 38 of 40); the two failures were there before (saved company accounts, dock placement).
+
+Missing or still assumed:
+
+- A boat of more than one hull is refused in the engine when its way passes under something at -8.5 to 10.5 m (a low bridge, it seems); OpenCiM does not check it yet.
+- A boat sails out over the edge until its stern is gone (*assumed*: how the engine ends a route there was not read).
+- Boats on the same way do not keep their distance; they all sail at the same speed, so they rarely meet.
+
 ### Current project status
 
 | Version | Status |
@@ -1027,10 +1160,141 @@ Proposed order: 1. objects, bulldozer, renaming, saving, loading and playing a m
 | 0.3 | Completed on macOS |
 | 0.5 | Completed: finances, loans, breakdowns, depot, transfers, transport mode choice, trams, rails, metro, boats, helicopters, Tokyo's monorail, realistic city and realistic time options |
 | 0.6 | Completed: interpreter, menus, gameplay, graphics, vehicles and lines, construction and demolition tools, docks and heliports, underground view, saving, secondary view, minimap and its data modes, panels (roads move to the editor in 0.8) |
-| 0.8 | In progress: scenarios and campaign launch, completing a scenario leads to the next, cities grow with their timelines, every scenario task starts and checks without errors; remaining work includes objectives achieved through gameplay, complete original saves (passengers, citizens, vehicles in transit) and the map editor |
-| 0.9 | In progress: walkers and cars can be clicked with their citizen's details, realistic time without endless jams |
+| 0.8 | In progress: scenarios and campaign launch, completing a scenario leads to the next, cities grow with their timelines, every scenario task starts and checks without errors, the map editor (objects, bulldozer, names, terrain, water, trees, roads, alleys, the railway, bridges, tunnels, the timeline and undo, saving, loading, save and play); remaining work includes objectives achieved through gameplay and complete original saves (passengers, citizens, vehicles in transit) |
+| 0.9 | In progress: walkers and cars can be clicked with their citizen's details, the camera follows what is clicked, moods over waiting and angry people, smooth fast speeds, realistic time without endless jams, the city's own trains, planes and boats |
 | 1.0 | Not started |
 
 ### Next step
 
-Version 0.8: play scenario 1 until its objectives are achieved; assign residents and jobs to buildings added by the timeline during gameplay; read passengers, citizens and vehicles in transit from original saves; then the map editor and its road tools.
+Version 0.8: reaching the scenarios' objectives by playing, then complete original saved games.
+
+
+### 2026-12-19 - Eiffel Tower lighting and New Year show
+
+- Replaced the procedural gold surface overlay with upward-facing local projectors. Their cone, distance, surface normal and the material occlusion determine the light on the painted iron. Bright hotspots are compressed to preserve the lattice detail.
+- White flash points follow the actual mesh; the summit has four turning, feathered light shafts and an optical glow from visible highlights. The depth buffer keeps the tower and neighbouring buildings in front of the lights.
+- The hourly show follows the rendered game clock. At a 24-minute day it remains visible for 10 real seconds; accelerated clocks cap the show at 40% of an hour to retain a clear interval. With uncompressed time it lasts the original five minutes.
+- User-requested New Year display: 1 January, 00:00 inclusive to 01:00 exclusive, pink/violet projectors and ballistic fireworks with fading spark trails around the tower. The calendar and game hour select the event; the particle animation runs at real-time speed.
+- Screenshot controls: `--date YYYY-MM-DD` and `--render-time SEC` make the date and animation repeatable for visual checks.
+- The source for the normal golden lighting, hourly sparkle and four-projector beacon is the official page: https://www.toureiffel.paris/fr/le-monument/illuminations . The New Year display is an OpenCiM feature requested for this implementation.
+
+### 2026-12-19 - Map editor stage 3: roads, alleys, the railway, bridges and tunnels
+
+The editor's traffic menu now lays every way of the original by the engine's rules (GSystem.dll, the grid player: the tool's pointer `FUN_100fb460`, the walks `FUN_100f7a70` for roads, `FUN_100f9d80` for alleys, `FUN_100f93d0` for tracks, its own cases for bridges and tunnels; the pieces `FUN_100f2e60`, `FUN_100f3dc0` and `FUN_100f4790`; the model lookup `FUN_100ba260`; slopes `FUN_100f2550`), in `sim/Roads.cpp`. The rules are in docs/formats/grid.md, "Building roads".
+
+- **Pieces**: each node gets the piece of its type, variation, connections (one byte a class: small roads and alleys, large roads, avenues, express roads and double tracks), second connections and key flags (slope, level crossing, stop, bridge, tunnel, special). The catalog now reads `connections2` and these flags from the objects' scripts.
+- **Ways**: small roads every 4 cells, alleys every cell; large roads, avenues and express roads keep to the nodes where x / 4 + z / 4 is even and go 8 cells along an axis, 4 on the diagonal; avenues only straight (and, as in the game, may reach the node beyond the pointer).
+- **Joins**: a new piece takes the connections of what is at its node and its neighbours take the way back; a narrower road meeting a wider one makes its side junction; road over track and track over small road make level crossings; a road reaching the map's edge gets its port piece; the zebra crossing tool turns a straight piece into its crossing.
+- **Looks**: the texture of a road (toolSize, road0 to road2) is kept in the item's flags, saved and read back.
+- **Bridges and tunnels**: straight, with gaps of their own over long spans, at one height for the whole way; a tunnel needs ground over its middle ("Too close to the surface" otherwise).
+- **Demolishing**: the neighbours of the piece taken lose their way to it and become dead ends, or go when no piece fits. The editor's bulldozer (toolMode 0 in editor.script) takes the city's roads and railways; the game's (toolMode 1 in game.script) still leaves them.
+- `opencim-cli roads MAP...` places every way piece of a map again from its connections; `opencim-cli roadplan` lays ways on an empty map for checks.
+
+Checks:
+
+- `opencim-cli roads` on every map of the game and its add-ons: 507,610 of 507,706 pieces found again (the 96 left are San Francisco express bridges mixing two kinds).
+- New installation test through the game's scripts: a new map, a small road (dead ends, straight pieces), a junction, a zebra crossing, the railway across the road (level crossing), a large road with its second look, an avenue, an express road, an alley, a bridge, a tunnel refused on flat ground then laid through a hill, the bulldozer on the junction (three dead ends), saved and read back with every piece and the look of the large road (58 checks).
+
+Missing or still assumed:
+
+- The heights of the elevated ramp follow a simpler pass than the engine's (*assumed*).
+- San Francisco's express bridges that mix `rexpress` and `rexpress2` are not found again by the piece lookup.
+
+### 2026-12-19 - Map editor stage 4: the timeline and undo
+
+The editor now records what its tools do in the map's timeline, as the engine's player does (GSystem.dll: `FUN_10102c60` opens a group, `FUN_10102350` adds an action, `FUN_101015d0` closes the group, `FUN_10102480` a stroke of the ground brush, the tools `FUN_100fd820` and `FUN_100fb460`; the timeline's functions `FUN_10103040`, `FUN_10101330`, `FUN_101013a0`, `FUN_10101400`, `FUN_10102230`, `FUN_10106320`). The rules are in docs/formats/timeline.md, "In the map editor".
+
+- **When it records**: `level.script` brings the time bar to the day the map opens: the map is kept as `memory/base.grid` and the player gets the timeline. In the original the time bar itself only shows with `$debug`, but recording and undo always work.
+- **What**: each tool opens a group named for it (`%8` roads, `%7` alleys, `%3` tracks, `%4` bridges, `%5` tunnels, `%9 <object>` placing, `%0 <object>` the bulldozer, `%1` trees, `%2` several names), with the removals, then each new item and its texture. The ground tools record strokes (paving, fields, level, raise and lower, soften, ruin), water a cell of its own, and renaming one object a label. OpenCiM finds what a tool took and brought by comparing what stands before and after.
+- **Undo** (editor.script): the newest action of the day goes, `memory/base.grid` is loaded again and the day's other actions are done again on it. Saving on the first day puts the day's actions in the base, as the game does.
+- **The time bar** (with `$debug`): lists the day's actions with the game's titles (the patterns `%!NN`, two digits, are now understood), removes one, all, or the removals that find nothing; days with actions are marked; going to another day keeps the base and applies the days between. Setting the clock's date or time now tells of the hour, day, month and year that changed, as the engine's clock does (`FUN_10073c40`).
+- **Saving**: the map's `.timeline` is written with the recorded days, from day 0. OpenCiM now writes timelines itself: every timeline of the game comes out byte for byte as it was read (labels are padded with zeros to 4 bytes, as in all the game's files).
+- Water actions of a timeline are now applied (`FUN_10101020`: the cell gets the value when a corner is deeper than -0x140).
+
+Checks:
+
+- New test: the 48 timelines of the game and its add-ons are written back unchanged.
+- New installation test through the game's scripts: recording on from the start, two roads then undo (the second goes, the first stays), a hill raised and a pit flooded that come again when undo takes a later road away, saving on the first day empties the day, then on another day two roads, undo, the bulldozer recorded, the time bar's cross removing the oldest action, the saved `.timeline` (day 1, a bulldozer group and a road group of 3 pieces), back to the first day without them; no script error (76 checks).
+- The four editor tests together: 206 of 206 checks.
+- Full suite: 157 of 159 passed; the two failures were there before (saved company accounts, dock placement).
+
+Missing or still assumed:
+
+- The texture variation tool of the debug menu (`GRIDMODE_SET_VARIATION`) is not there yet, nor the label a placed object gets when the scripts name it as it is placed.
+- `removeRedundantActions` also takes away a group left empty (*assumed*); the engine's pass over the later actions of the day (their fifth function) was not read.
+- The time bar is only seen with `$debug` in the settings, as in the original.
+
+
+### 2026-12-19 - Update bar in the main menu
+
+The main menu now has a bar in the middle of the bottom of the screen. Its first line tells whether this build is the latest OpenCiM, its second reads "Open Cities In Motion by VHSModding". This is an OpenCiM addition: the original game has no such bar.
+
+- **The check**: at every launch, while the game loads, a thread of its own asks GitHub for the latest release of the project (`api.github.com/repos/VHSMODDING/OpenCIM/releases/latest`) through `curl`, which comes with macOS, Windows 10 and later and the Linux desktops. The game never waits for it; the bar shows the answer as soon as it is there. Code in `src/ui/UpdateCheck.cpp`.
+- **What it says**, in the language the player chose (`MAIN.$language`): "V0.8 à jour", "V0.8 up to date", "V0.8 aktuell", "V0.8 actualizado", "V0.8 最新版です"; or, when the release's tag is a higher version, "V1.0 disponible", "V1.0 available", "V1.0 verfügbar", "V1.0 disponible", "V1.0 が利用可能です". While it asks, "recherche de mise à jour..." and the like follow the version. Without a network only the version shows. While the project has no release yet, GitHub answers "not found" and the bar says up to date.
+- **Versions**: the tag can be written `v1.0`, `V1.0`, `v.1.0` or `1.0`; numbers are compared one by one. The build's own version now comes from CMake as 0.8.0 (it still said 0.3.0).
+- The bar is added to `mainmenu.script` as it is read, with the game's own fonts; on a narrow screen it stays to the right of the menu.
+
+Checks:
+
+- New test: versions compared, tags cleaned, the text when no check ran, and the bar and its credit line added to the menu script before the menu panel.
+- The menu seen in the game at 1512x945: the bar centred at the bottom, its two lines readable. GitHub answers "not found" for the latest release today, so the bar says up to date.
+- Full suite: 160 of 162 passed; the two failures were there before (saved company accounts, dock placement).
+
+### 2026-12-19 - The game's icon on macOS
+
+The `opencim` executable now carries the game's own macOS icon, in the Finder and in the Dock. The game's `Cities In Motion.app` in the Steam folder holds no icon; the icon is the one Steam keeps in the game's shortcut, `~/Applications/Cities in Motion.app/Contents/Resources/shortcut.icns`. It is read from the player's computer and never copied into this repository.
+
+- **Finder**: after each build, `cmake/set-mac-icon.sh` gives the executable that icon (the CMake setting `OPENCIM_MAC_ICON` names another `.icns`). Without the shortcut, the build goes on unchanged.
+- **Dock**: at launch, `src/app/MacIcon.cpp` shows the same icon as the application's icon (through the Objective-C runtime, plain C++). Elsewhere than macOS, nothing changes.
+
+Checks: the built executable has its custom icon, and the game launched shows it in the Dock.
+
+### 2026-12-19 - The game's window: full screen and window sizes
+
+Two problems on macOS: in full screen, the menu bar came down when the pointer reached the top edge to scroll the map; in a window, parts of the interface were missing. The game's interface is laid out once, for the window it starts in, and the window used to be OpenCiM's own (1440x900, resizable) rather than the one the game's settings ask for.
+
+- **As the original**: when the game's interface starts, the window follows the settings the graphics menu writes (`metro/ui/menus/graphics.script`: `$fullscreen`, `$screenwidth`, `$screenheight`; the original applies them when it starts and asks for a restart when they change). Full screen takes the desktop's own size. A window larger than the screen can show (menu bar, Dock and title bar taken away) is made as large as fits. The window then keeps its size.
+- **Menu bar**: full screen is now a screen of the game's own rather than a macOS Space (`SDL_HINT_VIDEO_MAC_FULLSCREEN_SPACES` off): the menu bar and the Dock stay hidden and edge scrolling at the top works.
+- **If the window changes anyway** (F11): the interface is drawn stretched to the window and the pointer is brought back to its points, so nothing is cut off.
+- The log tells the size the interface was laid out for.
+- **The game's window reports its real size** (still missing pieces in a window, found after): `metro/scripts/window.script` sets `$window.width` and `.height` from the settings, then lays out the viewport, the desktop and the overlays with them. In the original the window always has that size; in OpenCiM it can be smaller, when the screen cannot show it whole. Once `$window.init()` is called, the window now gives the size it really got, so the whole interface is laid out for it. In full screen it also fills the screen (1512x982) instead of the settings' 1512x945.
+
+Checks: with the settings in full screen, the interface is laid out for 1512x982, full screen; with `$fullscreen = false` and 1512x945 asked, the window is 1512x843 to 1512x884 (with the Dock shown or hidden); the main menu drawn at 1512x884 shows its links and the update bar whole. The application builds.
+
+
+### 2026-12-19 - London landmark lighting and New Year fireworks
+
+- Added architectural lighting profiles for Westminster, its separate Big Ben mesh, Buckingham Palace and Tower Bridge, using the actual London add-on paths. Tower of London and the unrelated Rychu Tower Bridge prop are excluded.
+- Upward facade projectors use local mesh bounds, cone and distance falloff, surface normals, diffuse material and authored occlusion. Westminster has pink lower facades and violet upper stonework; Buckingham has warm white lighting; Tower Bridge has neutral white masonry and cooler blue painted steel. The profiles also follow simplified models at distance.
+- Extended the existing Eiffel optical glow and calendar-driven New Year fireworks to London landmarks (1 January, 00:00 inclusive to 01:00 exclusive). Launches follow each model's center and placement rotation, with sufficient height for the shorter palace and bridge. The Eiffel hourly sparkle and rotating beacon remain specific to the tower.
+- These colour choices are OpenCiM artwork requested by the user, not a reconstruction of a documented historical illumination.
+- Verified: build on Apple Silicon; full unit suite (117 s); landmark recognition, accelerated hourly show and New Year boundaries (3 tests, 34 assertions). OpenGL screenshots checked with the installed game data: Westminster, Buckingham, Tower Bridge with fireworks, the London map at New Year (including Big Ben), and the Eiffel New Year display.
+
+### 2026-12-19 - Right click lets go of the selection
+
+What the query tool picks (a vehicle, a walker, a car, a building) stayed selected until something else was picked: the secondary view, its arrows and the citizen's route stayed shown. A right click on the city now lets go of it.
+
+- Added at the end of `metro/ui/secondaryview/secondaryview.script` (`src/ui/CameraFollow.cpp`): a right button pressed and released on the city, with the pointer moved less than 6 points, calls the script's own `setCameraTarget(null)` and stops the camera following.
+- Dragging with the right button still turns the free camera without letting go. A right click on the interface panels changes nothing. Only with the query tool (`editMode` 1): the building tools are left as they were.
+
+Checks: the application builds; unit tests 120 of 120; installation tests 42 of 45, without a script error from the game's interface. The three failures are in the simulation, not in the scripts: the saved company accounts and the dock placement were failing before, and the new bus line on a city carries exactly 20 passengers where the test asks for more than 20 (a limit case, to be looked at with the simulation changes not yet committed). Not tried yet by hand in a game.
+
+
+### 2026-12-19 - London lighting revision after visual feedback
+
+The previous perimeter wash looked like a recoloured facade. Replaced it with authored, individually aimed spotlights for Westminster, Big Ben and Tower Bridge. Each fixture now has a projection, elliptical beam, finite range, Lambert response using the material normal map, and its own depth-map tile rendered from the landmark geometry. The atlas is built once per detailed mesh and shared with its placements and distant mesh; cornices, turrets and projecting stonework cast local shadows. Coloured lighting uses a shared exposure across RGB to preserve hue instead of bleaching to white. These shadows cover the monument itself, not neighbouring buildings.
+
+- Westminster and Big Ben use warm white light on ordinary nights. Pink/violet fixtures and fireworks are enabled only during the existing calendar New Year window (1 January, 00:00 to 01:00).
+- Buckingham Palace has no facade floodlights. Its specular atlas is restricted to authored glazing regions, excluding stone, balustrades, cornices and gilded gates. Warm interior light appears only in selected windows.
+- Tower Bridge uses separate spots for the stone tower faces, upper turrets, approach arch, blue steel and walkway. Its long suspended span is no longer mistaken for a rectangular facade.
+- Projector shadow generation uses a position-only VAO (the instanced VAO is incomplete before first culling). It preserves framebuffer, viewport, program, VAO, array buffer, texture, depth, culling, scissor and polygon state. A complete fallback depth texture keeps inactive projector samplers valid. Lazy window-mask creation explicitly uses texture unit zero so it cannot replace the projector atlas binding.
+- Verified the build and 34 landmark/calendar assertions. Inspected OpenGL captures with the installed data: Buckingham windows, Tower Bridge spots, Westminster normal/New Year, daylight, London normal/New Year and the unchanged Eiffel celebration. Final captures report no OpenGL errors.
+
+### 2026-12-19 - README and documents brought up to date
+
+The README still described version 0.3.0 and OpenCiM's own viewer. Brought up to date with version 0.8.0:
+
+- **README**: version 0.8.0 in the title, the status and the platform table; quick start through the game's own interface (`--original-ui`, or *City > Original interface*); the controls of the game's interface with OpenCiM's additions (right click lets go of the selection, a click on the secondary view's picture follows it, right drag turns the free camera) apart from those of the viewer; "What works" redone (original interface complete, scenarios and campaign, the whole map editor, the city's own trains, planes and boats, OpenCiM's options); `src/script` and `src/ui` in the project layout; the roadmap summary from 0.8 to 1.0.
+- **COMPATIBILITY**: the city's trains, planes and boats (were "not implemented"), the window and full screen, the update check, and the right click in the secondary view.
+- **ROADMAP**: the right click under 0.9.
+- **ARCHITECTURE**: the interpreter and the game's interface (`src/script`, `src/ui`, `UiRenderer`), which it said did not exist yet, and the map editor taken out of "planned".

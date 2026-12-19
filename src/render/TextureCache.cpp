@@ -7,6 +7,7 @@
 #include "formats/Dds.h"
 
 #include <algorithm>
+#include <cmath>
 
 #ifndef GL_COMPRESSED_RGBA_S3TC_DXT1_EXT
 #define GL_COMPRESSED_RGBA_S3TC_DXT1_EXT 0x83F1
@@ -50,8 +51,8 @@ void TextureCache::setAnisotropy(int samples) {
     anisotropy_ = wanted;
     for (const auto& [path, t] : textures_) {
         if (t.id == white_.id) continue;
-        glBindTexture(GL_TEXTURE_2D, t.id);
-        glTexParameterf(GL_TEXTURE_2D, GL_TEXTURE_MAX_ANISOTROPY_EXT, anisotropy_);
+        glBindTexture(t.target, t.id);
+        glTexParameterf(t.target, GL_TEXTURE_MAX_ANISOTROPY_EXT, anisotropy_);
     }
 }
 
@@ -129,8 +130,66 @@ GLuint TextureCache::vehiclePaint(const std::string& diffuse, const std::string&
     }
 }
 
-GLuint TextureCache::buildingWindows(const std::string& specular) {
-    const std::string key = "building-windows:" + Vfs::normalise(specular);
+GLuint TextureCache::array(const std::vector<std::string>& paths) {
+    std::string key = "array:";
+    for (const auto& path : paths) key += Vfs::normalise(path) + ";";
+    if (const auto it = textures_.find(key); it != textures_.end()) return it->second.id;
+    std::vector<DdsImage> images;
+    std::uint32_t w = 1, h = 1;
+    for (const auto& path : paths) {
+        DdsImage image;
+        try { image = DdsImage::parse(vfs_.read(path)); }
+        catch (const std::exception& e) {
+            log::warning("terrain material " + path + ": " + e.what());
+            image.format = DdsImage::Format::Bgra8;
+            image.levels.push_back({1, 1, Bytes(4, 255)});
+        }
+        w = std::max(w, image.levels[0].width);
+        h = std::max(h, image.levels[0].height);
+        images.push_back(std::move(image));
+    }
+    Texture t{0, static_cast<int>(w), static_cast<int>(h), GL_TEXTURE_2D_ARRAY};
+    glGenTextures(1, &t.id);
+    glBindTexture(t.target, t.id);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+    gl::TexImage3D(t.target, 0, GL_RGBA8, t.width, t.height, static_cast<GLsizei>(images.size()), 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+    for (std::size_t layer = 0; layer < images.size(); ++layer) {
+        const auto& image = images[layer];
+        const int iw = static_cast<int>(image.levels[0].width), ih = static_cast<int>(image.levels[0].height);
+        Bytes pixels = image.toRgba();
+        if (iw != t.width || ih != t.height) {
+            // Bilinear periodic resampling keeps small tiling textures smooth
+            // when the material array also contains larger terrain images.
+            Bytes scaled(static_cast<std::size_t>(w) * h * 4);
+            for (int y = 0; y < t.height; ++y) for (int x = 0; x < t.width; ++x) {
+                const float sx = (x + 0.5f) * iw / t.width - 0.5f, sy = (y + 0.5f) * ih / t.height - 0.5f;
+                const int ix = static_cast<int>(std::floor(sx)), iy = static_cast<int>(std::floor(sy));
+                const float fx = sx - ix, fy = sy - iy;
+                const auto at = [&](int dx, int dy, int c) {
+                    return pixels[(static_cast<std::size_t>((iy + dy + ih) % ih) * iw + (ix + dx + iw) % iw) * 4 + c];
+                };
+                for (int c = 0; c < 4; ++c) {
+                    const float lo = at(0, 0, c) * (1 - fx) + at(1, 0, c) * fx;
+                    const float hi = at(0, 1, c) * (1 - fx) + at(1, 1, c) * fx;
+                    scaled[(static_cast<std::size_t>(y) * w + x) * 4 + c] = static_cast<std::uint8_t>(lo * (1 - fy) + hi * fy + 0.5f);
+                }
+            }
+            pixels = std::move(scaled);
+        }
+        gl::TexSubImage3D(t.target, 0, 0, 0, static_cast<GLint>(layer), t.width, t.height, 1, GL_RGBA, GL_UNSIGNED_BYTE, pixels.data());
+    }
+    gl::GenerateMipmap(t.target);
+    glTexParameteri(t.target, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+    glTexParameteri(t.target, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(t.target, GL_TEXTURE_WRAP_S, GL_REPEAT);
+    glTexParameteri(t.target, GL_TEXTURE_WRAP_T, GL_REPEAT);
+    if (maxAnisotropy_ > 1) glTexParameterf(t.target, GL_TEXTURE_MAX_ANISOTROPY_EXT, anisotropy_);
+    textures_[key] = t;
+    return t.id;
+}
+
+GLuint TextureCache::buildingWindows(const std::string& specular, int threshold) {
+    const std::string key = "building-windows:" + Vfs::normalise(specular) + ":" + std::to_string(threshold);
     if (const auto it = textures_.find(key); it != textures_.end())
         return it->second.id == white_.id ? 0 : it->second.id;
     try {
@@ -144,7 +203,51 @@ GLuint TextureCache::buildingWindows(const std::string& specular) {
         for (std::size_t i = 0; i < count; ++i) {
             const auto* p = &rgba[i * 4];
             const auto lo = std::min({p[0], p[1], p[2]}), hi = std::max({p[0], p[1], p[2]});
-            candidates[i] = lo >= 155 && hi - lo <= 45;
+            candidates[i] = lo >= threshold && hi - lo <= 45;
+        }
+        // Buckingham's authored atlas: only glazing, excluding the bright
+        // balustrade, cornices, gate metal and stone window surrounds.
+        if (toLower(specular).find("buckinghampalace") != std::string::npos) {
+            constexpr int panes[][4] = {
+                {23, 88, 42, 125}, {92, 88, 110, 125}, {159, 88, 178, 125}, {257, 88, 275, 125},
+                {23, 178, 42, 213}, {92, 178, 110, 213}, {159, 178, 178, 213}, {257, 178, 275, 213},
+                {23, 260, 45, 300}, {92, 260, 114, 300}, {159, 260, 181, 300}, {257, 260, 279, 300},
+                {423, 57, 444, 73},
+                {29, 461, 62, 483}, {153, 461, 186, 483}, {277, 461, 310, 483}, {401, 461, 434, 483},
+                {29, 550, 62, 619}, {153, 550, 186, 619}, {277, 550, 310, 619}, {401, 550, 434, 619},
+                {25, 702, 65, 816}, {149, 702, 189, 816}, {273, 702, 313, 816}, {397, 702, 437, 816},
+                {685, 510, 714, 528}, {791, 510, 827, 532}, {864, 510, 886, 532},
+                {685, 589, 715, 642}, {792, 589, 823, 657}, {866, 589, 888, 650},
+                {682, 735, 720, 815}, {791, 719, 830, 822}, {864, 726, 889, 817},
+                {906, 475, 938, 546}, {975, 475, 1007, 546},
+                {29, 924, 63, 984}, {148, 924, 181, 984}
+            };
+            for (std::uint32_t y = 0; y < h; ++y) for (std::uint32_t x = 0; x < w; ++x) {
+                const float ax = (x + 0.5f) * 1024 / w, ay = (y + 0.5f) * 1024 / h;
+                const bool glass = std::any_of(std::begin(panes), std::end(panes), [&](const auto& rect) {
+                    return ax >= rect[0] && ax < rect[2] && ay >= rect[1] && ay < rect[3];
+                });
+                if (!glass) candidates[static_cast<std::size_t>(y) * w + x] = 0;
+            }
+        }
+        // Notre-Dame's rose glass is almost black in the specular atlas.
+        // Read the diffuse atlas to retain the bright stone tracery and select
+        // only dark glass inside the three authored circular atlas islands.
+        if (toLower(specular).find("notredame") != std::string::npos) {
+            const std::string diffusePath = specular.substr(0, specular.size() - 6) + "_d.dds";
+            const DdsImage diffuse = DdsImage::parse(vfs_.read(diffusePath));
+            const Bytes glazing = diffuse.toRgba();
+            const auto dw = diffuse.levels[0].width, dh = diffuse.levels[0].height;
+            constexpr float roses[][3] = {{0.871f, 0.071f, 0.057f}, {0.769f, 0.130f, 0.037f}, {0.054f, 0.734f, 0.034f}};
+            for (std::uint32_t y = 0; y < h; ++y) for (std::uint32_t x = 0; x < w; ++x) {
+                const std::size_t i = static_cast<std::size_t>(y) * w + x;
+                for (const auto& rose : roses) {
+                    const float dx = ((x + 0.5f) / w - rose[0]) / rose[2], dy = ((y + 0.5f) / h - rose[1]) / rose[2];
+                    const std::size_t pixel = (static_cast<std::size_t>((y * dh + dh / 2) / h) * dw + (x * dw + dw / 2) / w) * 4;
+                    if (dx * dx + dy * dy < 1.0f && std::max({glazing[pixel], glazing[pixel + 1], glazing[pixel + 2]}) < 85)
+                        candidates[i] = 1;
+                }
+            }
         }
         std::vector<std::size_t> pane;
         bool any = false;

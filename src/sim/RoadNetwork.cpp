@@ -5,10 +5,14 @@
 #include "core/Text.h"
 
 #include <algorithm>
+#include <atomic>
+#include <cctype>
 #include <cstdlib>
+#include <limits>
 #include <map>
 #include <queue>
 #include <set>
+#include <thread>
 #include <unordered_map>
 #include <utility>
 
@@ -112,6 +116,31 @@ bool isDockPlatform(const ObjectDef& def) { return def.type == "GRID_ITEM_DOCK" 
 
 bool isHeliport(const ObjectDef& def) { return def.type == "GRID_ITEM_HELIPORT"; }
 
+std::uint16_t RoadNetwork::pathFlags(std::string_view f) {
+    // Each name ends at a separator, so that GRID_PATH_STOP is not read in
+    // GRID_PATH_ALTERNATIVE_STOP's tail and the reverse.
+    const auto has = [f](std::string_view name) {
+        for (std::size_t at = f.find(name); at != std::string_view::npos; at = f.find(name, at + 1)) {
+            const bool before = at == 0 || !(std::isalnum(static_cast<unsigned char>(f[at - 1])) || f[at - 1] == '_');
+            const std::size_t end = at + name.size();
+            const bool after = end == f.size() || !(std::isalnum(static_cast<unsigned char>(f[end])) || f[end] == '_');
+            if (before && after) return true;
+        }
+        return false;
+    };
+    std::uint16_t flags = 0;
+    if (has("GRID_PATH_START")) flags |= kPathStart;
+    if (has("GRID_PATH_END")) flags |= kPathEnd;
+    if (has("GRID_PATH_STOP")) flags |= kPathStop;
+    if (has("GRID_PATH_ALTERNATIVE_STOP")) flags |= kPathAlternative;
+    if (has("GRID_PATH_PARK")) flags |= kPathPark;
+    if (has("GRID_PATH_EXTERNAL")) flags |= kPathExternal;
+    if (has("GRID_PATH_TRAIN_TRACK")) flags |= kPathTrain;
+    if (has("GRID_PATH_RUNWAY")) flags |= kPathRunway;
+    if (has("GRID_PATH_IGNORE_TRAFFIC")) flags |= kPathFast;
+    return flags;
+}
+
 std::vector<RoadNetwork::TileLane> RoadNetwork::tileLanes(const std::vector<PathNode>& nodes, std::string_view script) {
     std::map<std::string, std::map<int, PathNode>> groups; // "a" -> { 0: t-a0, 1: t-a1 ... }
     for (const PathNode& n : nodes) {
@@ -132,6 +161,7 @@ std::vector<RoadNetwork::TileLane> RoadNetwork::tileLanes(const std::vector<Path
         TileLane lane;
         for (const auto& [number, p] : points) {
             lane.points.push_back(p);
+            lane.flags.push_back(pathFlags(flags(number)));
             if (number == points.rbegin()->first) break;
             const std::string_view f = flags(number);
             const bool crossing = f.find("GRID_PATH_INTERSECTION") != std::string_view::npos;
@@ -139,6 +169,7 @@ std::vector<RoadNetwork::TileLane> RoadNetwork::tileLanes(const std::vector<Path
                 lanes.push_back(lane);
                 lane = {};
                 lane.points.push_back(p);
+                lane.flags.push_back(pathFlags(f));
             }
             lane.intersection = crossing;
             lane.stops.push_back(f.find("GRID_PATH_STOP") != std::string_view::npos ? 1 : f.find("GRID_PATH_ALTERNATIVE_STOP") != std::string_view::npos ? 2 : 0);
@@ -184,6 +215,10 @@ void RoadNetwork::addTile(const std::vector<TileLane>& lanes, Vec3 position, flo
             seg.speedLimit = speedLimit;
             seg.stop = i < source.stops.size() ? source.stops[i] : 0;
             seg.way = way;
+            if (i + 1 < source.flags.size()) {
+                seg.flags = source.flags[i];
+                seg.endFlags = source.flags[i + 1];
+            }
             fastest_ = std::max(fastest_, speedLimit);
             segments_.push_back(seg);
             ++lane.segmentCount;
@@ -311,6 +346,7 @@ void RoadNetwork::addPlatforms(std::size_t firstSegment, Way way, float halt0) {
 }
 
 void RoadNetwork::connect() {
+    landmarksReady_ = false;
     constexpr float kCell = 1.0f;
     const auto key = [](int x, int z) { return static_cast<std::uint64_t>(static_cast<std::uint32_t>(x)) << 32 | static_cast<std::uint32_t>(z); };
     const auto cellOf = [](float v) { return static_cast<int>(std::floor(v / kCell)); };
@@ -479,10 +515,20 @@ void RoadNetwork::addWater(const GridMap& map) {
     const auto mark = [&](Vec3 v) {
         waterPoints_.insert(static_cast<std::uint64_t>(static_cast<std::uint32_t>(std::lround(v.x / cs))) << 32 | static_cast<std::uint32_t>(std::lround(v.z / cs)));
     };
-    const auto lay = [&](const Line& l) {
+    const auto lay = [&](const Line& l, std::uint16_t flags = 0) {
         addLane(l.from, l.to - l.from, l.to, l.to - l.from, speed, Water);
+        segments_.back().flags = flags & kPathStart;
+        segments_.back().endFlags = flags & kPathEnd;
         mark(l.from);
         mark(l.to);
+    };
+    // The waterways that run along a block at the map's edge start there when
+    // they lead away from it and end there when they lead to it (FUN_100c1840):
+    // where the city's boats come and go.
+    const auto edge = [](int block, int last, bool forward) -> std::uint16_t {
+        if (block == 0) return forward ? kPathStart : kPathEnd;
+        if (block == last) return forward ? kPathEnd : kPathStart;
+        return 0;
     };
     // A turn from the start of one lane to the end of another.
     const auto join = [&](const Line& a, const Line& b, bool laneChange) { addLane(a.from, a.to - a.from, b.to, b.to - b.from, speed, Water, laneChange); };
@@ -495,8 +541,8 @@ void RoadNetwork::addWater(const GridMap& map) {
             const int p = bx & 2, q = bz & 2;
             const Line a{point(x + 2, z + 2 * p), point(x + 2, z + 4 - 2 * p)};
             const Line b{point(x + 2 * q, z + 2), point(x + 4 - 2 * q, z + 2)};
-            lay(a);
-            lay(b);
+            lay(a, edge(bz, bd - 1, p == 0));
+            lay(b, edge(bx, bw - 1, q == 0));
             join(a, b, true);
             join(b, a, true);
             if (((bx ^ bz) & 1) != 0) continue;
@@ -590,32 +636,109 @@ double RoadNetwork::connectedShare() const {
     return total ? static_cast<double>(connected) / static_cast<double>(total) : 0;
 }
 
-std::vector<std::uint32_t> RoadNetwork::route(std::uint32_t from, std::uint32_t to, std::uint32_t variety, const std::vector<std::uint16_t>* queues, bool allowStationTurns, bool allowBufferTurns) const {
-    struct Open {
-        float estimate = 0;
-        std::uint32_t segment = 0;
-        bool operator<(const Open& o) const { return estimate > o.estimate; }
+void RoadNetwork::prepareLandmarks() const {
+    if (landmarksReady_ && landmarkSize_ == segments_.size()) return;
+    landmarks_.clear();
+    landmarkSize_ = segments_.size();
+    landmarksReady_ = true;
+    std::vector<std::uint32_t> roads;
+    Vec3 low{}, high{};
+    for (std::uint32_t i = 0; i < segments_.size(); ++i) {
+        if (segments_[i].way != Road || lanes_[segments_[i].lane].removed) continue;
+        roads.push_back(i);
+        const Vec3 p = segments_[i].from;
+        if (roads.size() == 1) low = high = p;
+        low.x = std::min(low.x, p.x); low.z = std::min(low.z, p.z);
+        high.x = std::max(high.x, p.x); high.z = std::max(high.z, p.z);
+    }
+    if (roads.empty()) return;
+    std::vector<std::uint32_t> roots;
+    for (const Vec2 fraction : {Vec2{0, 0}, Vec2{0.5f, 0}, Vec2{1, 0}, Vec2{1, 0.5f},
+                               Vec2{1, 1}, Vec2{0.5f, 1}, Vec2{0, 1}, Vec2{0, 0.5f}}) {
+        const Vec3 point{low.x + (high.x - low.x) * fraction.x, 0, low.z + (high.z - low.z) * fraction.y};
+        const auto root = *std::min_element(roads.begin(), roads.end(), [&](auto a, auto b) {
+            return flatDistance(segments_[a].from, point) < flatDistance(segments_[b].from, point);
+        });
+        if (std::find(roots.begin(), roots.end(), root) == roots.end()) roots.push_back(root);
+    }
+    landmarks_.resize(roots.size());
+    // Directed landmark distances give a lower bound even around rivers and
+    // one-way streets. Ignore congestion and use the minimum possible taste;
+    // neither cached distances nor queues replace the actual route costs.
+    const auto distance = [&](std::uint32_t root, bool reverse, std::vector<float>& out) {
+        out.assign(segments_.size(), std::numeric_limits<float>::infinity());
+        using Entry = std::pair<float, std::uint32_t>;
+        std::priority_queue<Entry, std::vector<Entry>, std::greater<Entry>> open;
+        out[root] = 0;
+        open.push({0, root});
+        while (!open.empty()) {
+            const auto [soFar, at] = open.top(); open.pop();
+            if (soFar > out[at]) continue;
+            const auto& s = segments_[at];
+            const auto count = reverse ? s.previousCount : s.nextCount;
+            for (std::uint32_t k = 0; k < count; ++k) {
+                const auto n = reverse ? previous(s, k) : next(s, k);
+                const auto& target = segments_[reverse ? at : n];
+                const float cost = target.length / target.speedLimit * 0.8f + (lanes_[target.lane].laneChange ? 1.5f : 0);
+                const float value = soFar + cost;
+                if (value >= out[n]) continue;
+                out[n] = value;
+                open.push({value, n});
+            }
+        }
     };
-    const auto remaining = [&](std::uint32_t i) { return flatDistance(segments_[i].to, segments_[to].from) / fastest_ * 0.8f; };
-    const auto cost = [&](std::uint32_t i) {
+    std::atomic<std::size_t> job{0};
+    const auto work = [&] {
+        for (auto i = job.fetch_add(1); i < roots.size(); i = job.fetch_add(1)) {
+            distance(roots[i], false, landmarks_[i].from);
+            distance(roots[i], true, landmarks_[i].to);
+        }
+    };
+    const unsigned count = segments_.size() > 4096 ? std::min(4u, std::max(1u, std::thread::hardware_concurrency())) : 1;
+    std::vector<std::thread> workers;
+    for (unsigned i = 1; i < count; ++i) workers.emplace_back(work);
+    work();
+    for (auto& worker : workers) worker.join();
+}
+
+std::vector<std::uint32_t> RoadNetwork::route(std::uint32_t from, std::uint32_t to, std::uint32_t variety, const std::vector<std::uint16_t>* queues, bool allowStationTurns, bool allowBufferTurns) const {
+    prepareLandmarks();
+    using Open = Search::Open;
+    Search& s0 = search_;
+    const auto prepare = [&](std::uint32_t i) {
+        if (s0.cached[i] == s0.round) return;
+        s0.cached[i] = s0.round;
+        s0.heuristic[i] = i == to ? 0.0f : flatDistance(segments_[i].to, segments_[to].from) / fastest_ * 0.8f;
+        for (const Landmark& landmark : landmarks_) {
+            // Subtract a small tolerance for floating-point accumulation.
+            const float forward = landmark.from[to] - landmark.from[i];
+            const float backward = landmark.to[i] - landmark.to[to];
+            if (std::isfinite(forward)) s0.heuristic[i] = std::max(s0.heuristic[i], forward - 0.01f);
+            if (std::isfinite(backward)) s0.heuristic[i] = std::max(s0.heuristic[i], backward - 0.01f);
+        }
         const Segment& s = segments_[i];
         std::uint32_t h = (s.lane ^ variety) * 2654435761u;
         h ^= h >> 15;
         const float taste = 0.8f + 0.4f * static_cast<float>(h & 255) / 255.0f;
-        return s.length / s.speedLimit * taste + (lanes_[s.lane].laneChange ? 1.5f : 0) +
+        s0.traversal[i] = s.length / s.speedLimit * taste + (lanes_[s.lane].laneChange ? 1.5f : 0) +
                (queues ? 4.0f * static_cast<float>((*queues)[s.lane]) : 0);
     };
+    const auto remaining = [&](std::uint32_t i) { prepare(i); return s0.heuristic[i]; };
+    const auto cost = [&](std::uint32_t i) { prepare(i); return s0.traversal[i]; };
     // Cost so far and previous segment, kept between searches: an entry
     // counts only when it carries the number of this search.
-    Search& s0 = search_;
     if (s0.seen.size() != segments_.size()) {
         s0.seen.assign(segments_.size(), 0);
+        s0.cached.assign(segments_.size(), 0);
         s0.cost.resize(segments_.size());
+        s0.heuristic.resize(segments_.size());
+        s0.traversal.resize(segments_.size());
         s0.before.resize(segments_.size());
         s0.round = 0;
     }
     if (++s0.round == 0) {
         std::fill(s0.seen.begin(), s0.seen.end(), 0);
+        std::fill(s0.cached.begin(), s0.cached.end(), 0);
         s0.round = 1;
     }
     const auto known = [&](std::uint32_t i) { return s0.seen[i] == s0.round; };
@@ -624,12 +747,17 @@ std::vector<std::uint32_t> RoadNetwork::route(std::uint32_t from, std::uint32_t 
         s0.cost[i] = c;
         s0.before[i] = b;
     };
-    std::priority_queue<Open> open;
+    // Retain the heap's capacity and evaluate each segment's invariant costs
+    // once per search, rather than once per incoming edge and heap removal.
+    auto& open = s0.open;
+    open.clear();
+    const auto push = [&](Open o) { open.push_back(o); std::push_heap(open.begin(), open.end()); };
     set(from, 0, from);
-    open.push({greed_ * remaining(from), from});
+    push({greed_ * remaining(from), from});
     while (!open.empty()) {
-        const Open o = open.top();
-        open.pop();
+        const Open o = open.front();
+        std::pop_heap(open.begin(), open.end());
+        open.pop_back();
         const float so_far = s0.cost[o.segment];
         if (o.estimate > so_far + greed_ * remaining(o.segment) + 1e-3f) continue; // outdated
         if (o.segment == to) {
@@ -655,7 +783,7 @@ std::vector<std::uint32_t> RoadNetwork::route(std::uint32_t from, std::uint32_t 
             const float c = so_far + cost(n) + turnPenalty;
             if (known(n) && s0.cost[n] <= c) continue;
             set(n, c, o.segment);
-            open.push({c + greed_ * remaining(n), n});
+            push({c + greed_ * remaining(n), n});
         }
     }
     return {};

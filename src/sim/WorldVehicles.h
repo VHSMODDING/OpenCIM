@@ -1,0 +1,120 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#pragma once
+#include "game/City.h"
+#include "sim/Agent.h"
+#include "sim/RoadNetwork.h"
+
+#include <array>
+#include <cstdint>
+#include <string>
+#include <vector>
+
+namespace ocim {
+
+/// The city's own trains and planes, which nobody owns (the engine's
+/// world vehicles, `$grid.vehicles`): passenger and cargo trains on the main
+/// line tracks, between the map's edges, its railway terminals and its dead
+/// ends, aircraft that land on the runways and taxi to a gate, or leave a
+/// gate and take off, and ships and tugs that cross the water from one edge
+/// of the map to another. They carry nobody: the engine's spawning touches no
+/// citizen; the stations and airports are places of work and visits.
+///
+/// The rules are those of FUN_1010f1e0 (the per-frame update), FUN_1010ae20
+/// (a train), FUN_1010b430 and FUN_1010c190 (a landing and a take-off),
+/// FUN_1010ce70 (a boat), the waterways of FUN_100c1840 and the
+/// node lists of FUN_100e4dd0. game.script's updateERA chooses the models.
+class WorldVehicles {
+public:
+    enum class Kind : std::uint8_t { PassengerTrain, CargoTrain, Airplane, Boat };
+    static constexpr std::size_t kKinds = 4;
+
+    /// One car or engine of a composition.
+    struct Unit {
+        std::uint16_t kind = 0;       ///< index into Simulation::kinds()
+        float front = 5, rear = 5;    ///< metres from the origin to the bumpers
+        float speed = 1, acceleration = 1; ///< the model's own, as in its script
+        bool reversed = false;        ///< "!name" in setPassengerTrains: turned round
+    };
+    using Composition = std::vector<Unit>;
+
+    /// The main line tracks and the runways of the city's placements, and the
+    /// waterways over its water.
+    WorldVehicles(const Vfs& vfs, const City& city, std::uint64_t seed);
+    /// For tests: a network made by hand, with Rail and Runway lanes.
+    WorldVehicles(RoadNetwork network, float cellSize, std::uint64_t seed);
+
+    /// setPassengerTrains(...) and the others: no composition clears the kind.
+    void setCompositions(Kind kind, std::vector<Composition> compositions) { compositions_[static_cast<std::size_t>(kind)] = std::move(compositions); }
+    const std::vector<Composition>& compositions(Kind kind) const { return compositions_[static_cast<std::size_t>(kind)]; }
+    /// `$grid.vehicles.enabled`: off, nothing new comes (those on their way go on).
+    void setEnabled(bool on) { enabled_ = on; }
+    bool enabled() const { return enabled_; }
+
+    void step(float seconds);
+    /// unspawnVehicles: all of them go at once.
+    void clear() { vehicles_.clear(); }
+    void appendAgents(std::vector<Agent>& out) const;
+
+    enum class Phase : std::uint8_t { Waiting, Running, Gone };
+    struct Vehicle {
+        Kind kind = Kind::PassengerTrain;
+        Composition units;
+        std::vector<std::uint32_t> route; ///< segments of the network
+        std::vector<float> starts;        ///< distance to the start of each, from the route's start
+        float total = 0;                  ///< length of the route
+        float s = 0;                      ///< where its front is, from the route's start; may lie before or after it
+        float speed = 0;                  ///< m/s
+        float wait = 0;                   ///< seconds left standing
+        std::size_t nextStop = 0;         ///< next station stop to make, index into stops
+        std::vector<float> stops;         ///< where the front halts at stations
+        float end = 0;                    ///< where it is gone: its front this far
+        bool standAtEnd = false;          ///< stays at the end of the route before going (a terminus, a gate)
+        float climbBefore = 0, climbAfter = 0; ///< planes: height above the route's ends where they leave the air or reach it
+        Phase phase = Phase::Running;
+        float length() const;
+    };
+    const std::vector<Vehicle>& vehicles() const { return vehicles_; }
+    std::size_t count(Kind kind) const;
+    const RoadNetwork& network() const { return network_; }
+
+    /// The engine's node lists, as segments: where a route starts (its first
+    /// node) or ends (its last node).
+    struct Lists {
+        std::vector<std::uint32_t> passengerStarts, passengerEnds, cargoStarts, cargoEnds;
+        std::vector<std::uint32_t> runwayStarts, runwayEnds, gateStarts, gateEnds;
+        std::vector<std::uint32_t> boatStarts, boatEnds; ///< waterways at the map's edges
+    };
+    const Lists& lists() const { return lists_; }
+
+    /// Seconds a passenger train stands at a station or terminus, and a plane
+    /// at its gate. *assumed*: no such timer was found in the engine.
+    static constexpr float kDwell = 20;
+    /// Metres flown between the runway's end and the height where a plane
+    /// appears or goes. *assumed*.
+    static constexpr float kFlight = 1500;
+    /// Tries to bring a new vehicle now, as the engine does when there are
+    /// fewer than it allows. False when refused (no route, or its way is held).
+    bool spawnTrain();
+    bool spawnPlane(bool landing);
+    bool spawnBoat();
+    /// A boat goes only to an end this far from where it starts, in metres
+    /// (FUN_1010ce70: 40,000 for the square of the distance).
+    static constexpr float kBoatReach = 200;
+
+private:
+    void findLists();
+    void prepare(Vehicle& v) const;
+    /// Is any segment of the route held by a vehicle on its way?
+    bool held(const std::vector<std::uint32_t>& route) const;
+    Vec3 pointAt(const Vehicle& v, float s) const;
+
+    RoadNetwork network_;
+    float cell_ = 3;
+    Random random_;
+    bool enabled_ = false;
+    std::array<std::vector<Composition>, kKinds> compositions_;
+    std::vector<Vehicle> vehicles_;
+    Lists lists_;
+};
+
+} // namespace ocim

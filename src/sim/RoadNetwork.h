@@ -19,7 +19,22 @@ namespace ocim {
 class RoadNetwork {
 public:
     /// What runs on a way. The values are those of a line's transport.
-    enum Way : std::uint8_t { Road = 0, Tram = 1, Metro = 2, Water = 3, Air = 4 };
+    /// Rail and Runway are the city's own trains and planes (WorldVehicles), no line runs there.
+    enum Way : std::uint8_t { Road = 0, Tram = 1, Metro = 2, Water = 3, Air = 4, Rail = 5, Runway = 6 };
+    /// GRID_PATH_* flags of a path node that OpenCiM reads, as setPathFlags gives them.
+    enum PathFlag : std::uint16_t {
+        kPathStart = 1,        ///< GRID_PATH_START
+        kPathEnd = 2,          ///< GRID_PATH_END
+        kPathStop = 4,         ///< GRID_PATH_STOP
+        kPathAlternative = 8,  ///< GRID_PATH_ALTERNATIVE_STOP
+        kPathPark = 16,        ///< GRID_PATH_PARK
+        kPathExternal = 32,    ///< GRID_PATH_EXTERNAL: beyond the map's edge
+        kPathTrain = 64,       ///< GRID_PATH_TRAIN_TRACK
+        kPathRunway = 128,     ///< GRID_PATH_RUNWAY
+        kPathFast = 256,       ///< GRID_PATH_IGNORE_TRAFFIC
+    };
+    /// The flags written in a setPathFlags(...) call.
+    static std::uint16_t pathFlags(std::string_view call);
     static constexpr std::uint32_t kNone = 0xFFFFFFFF;
 
     struct Segment {
@@ -32,6 +47,7 @@ public:
         float speedLimit = 0; ///< m/s
         std::uint8_t stop = 0; ///< leads to the middle of a place for a stop: 1 GRID_PATH_STOP, 2 GRID_PATH_ALTERNATIVE_STOP
         Way way = Way::Road;
+        std::uint16_t flags = 0, endFlags = 0; ///< PathFlag of its first and of its last node
     };
     /// A place where a stop can be built, as the saved games have them: on the
     /// pavement side of half a road tile. For the metro: one track of a station,
@@ -63,6 +79,7 @@ public:
         bool laneChange = false, intersection = false;
         std::vector<std::uint8_t> stops; ///< per segment: 1 flagged GRID_PATH_STOP, 2 GRID_PATH_ALTERNATIVE_STOP
         std::vector<std::uint32_t> conflicts; ///< lanes of the same tile that cross this one
+        std::vector<std::uint16_t> flags; ///< PathFlag, per point
         /// End of a metro line: a train goes in on the lane flagged
         /// GRID_PATH_END and comes back on the one flagged GRID_PATH_START.
         bool turnIn = false, turnOut = false;
@@ -139,11 +156,24 @@ private:
     std::vector<std::uint32_t> next_, previous_, conflicts_;
     /// What a route search keeps between calls (no allocation for the segments reached).
     struct Search {
-        std::vector<std::uint32_t> seen, before;
-        std::vector<float> cost;
+        struct Open {
+            float estimate = 0;
+            std::uint32_t segment = 0;
+            bool operator<(const Open& o) const { return estimate > o.estimate; }
+        };
+        std::vector<std::uint32_t> seen, before, cached;
+        std::vector<float> cost, heuristic, traversal;
+        std::vector<Open> open;
         std::uint32_t round = 0;
     };
     mutable Search search_;
+    struct Landmark {
+        std::vector<float> from, to;
+    };
+    void prepareLandmarks() const;
+    mutable std::vector<Landmark> landmarks_;
+    mutable std::size_t landmarkSize_ = 0;
+    mutable bool landmarksReady_ = false;
     float greed_ = 1;
     std::unordered_set<std::uint32_t> stationTurns_;
     std::vector<std::uint32_t> opposite_;

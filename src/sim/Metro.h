@@ -48,6 +48,7 @@ public:
         int x = 0, z = 0, height = 0, rotation = 0;
         std::uint32_t parent = kNone; ///< index in Plan::pieces of the piece it comes with
         std::uint32_t parentId = kNone; ///< without parent: an id already there that it hangs on (the timeline's roads and rails)
+        int texture = 0; ///< the item's texture variation (flags & 3): the road tools' road0, road1, road2
     };
     struct Plan {
         std::vector<Piece> pieces;
@@ -110,6 +111,42 @@ public:
 
     std::size_t nodeCount() const { return nodes_.size(); }
 
+    // Roads, alleys, railways, bridges and tunnels: the map editor's traffic
+    // menu (sim/Roads.cpp). docs/formats/grid.md, "Building roads", lists the
+    // rules and the engine functions they come from.
+
+    /// The traffic menu's tools: toolMode of GRIDMODE_LAY_ROAD (GRIDROAD_SMALL 0,
+    /// GRIDRAMP_GROUND 1, GRIDRAMP_ELEVATED 2, GRIDROAD_LARGE 3, _AVENUE 4,
+    /// _EXPRESS 5), GRIDTRACK_DOUBLE 6 (GRIDMODE_LAY_TRACK) and the alleys
+    /// (GRIDMODE_LAY_ALLEY), here 10.
+    enum class Road : std::uint8_t { Small = 0, GroundRamp = 1, ElevatedRamp = 2, Large = 3, Avenue = 4, Express = 5, Rail = 6, Alley = 10 };
+    /// GRIDMODE_LAY_ROAD (or _TRACK, _ALLEY), _BRIDGE and _TUNNEL.
+    enum class Way : std::uint8_t { Lay, Bridge, Tunnel };
+    struct RoadTool {
+        Road road = Road::Small;
+        Way way = Way::Lay;
+        int variation = 0; ///< toolType: 1 the zebra crossings; for bridges, which bridge
+        int texture = 0;   ///< toolSize: the look of the road (road0, road1, road2)
+    };
+    /// What the tool lays from the cell under `from` (where the button went
+    /// down) to the one under `to`.
+    Plan planRoad(Vec3 from, Vec3 to, const RoadTool& tool) const;
+    /// The engine's item type of a way: GRID_ITEM_ALLEY 1 to GRID_ITEM_DOUBLE_TRACK 9, or 0.
+    static int wayType(const std::string& type);
+    /// A model as FUN_100ba260 finds it: by type, variation, connections,
+    /// second connections and the flags of 0xcf0f0; the rotation turns the
+    /// model's connections into these.
+    std::optional<Model> roadModel(int type, int variation, std::uint32_t connections, std::uint32_t connections2, std::uint32_t flags) const;
+    /// Connections turned by quarter turns, each byte (FUN_100e7be0).
+    static std::uint32_t turn32(std::uint32_t connections, int quarters);
+    /// The node of a way piece placed at its corner (FUN_100e7d70; alleys: nodes of 1 cell).
+    static std::pair<int, int> wayNodeOf(const ObjectDef& def, int rotation, int x, int z);
+    static std::pair<int, int> wayCornerOf(const ObjectDef& def, int rotation, int nx, int nz);
+    /// The id of the way piece on a node, or kNone.
+    std::uint32_t roadAt(int nx, int nz) const;
+    /// Road pieces on nodes (for the tests and the studies).
+    std::size_t roadNodeCount() const;
+
 private:
     struct Node {
         std::uint32_t id = kNone; ///< the piece there
@@ -125,6 +162,7 @@ private:
         bool optional = false; ///< GRID_ITEM_OPTIONAL (props, most trees, pillars): taken away when something is built there
         bool track = false;    ///< a metro track piece: the nodes deal with those
         bool subway = false;
+        std::uint32_t way = kNone; ///< a road, alley or railway piece: its node (nodeKey). Pieces of different nodes may overlap
     };
     static std::uint64_t key(int nx, int nz, bool subway, int height);
     static std::int8_t climb(const ObjectDef& def, int rotation);
@@ -143,6 +181,32 @@ private:
     bool addTrack(Plan& plan, Kind kind, int nx, int nz, int height, std::uint8_t connections, std::uint32_t parent,
                   std::unordered_map<std::uint64_t, std::size_t>& atNode, std::unordered_set<std::uint32_t>& replaced) const;
     void finish(Plan& plan, const std::unordered_set<std::uint32_t>& replaced, bool check = true) const;
+
+    /// A way piece on a node (roads, alleys, railway tracks).
+    struct RoadNode {
+        std::uint32_t id = kNone;
+        int type = 0, variation = 0, texture = 0;
+        std::uint32_t connections = 0, connections2 = 0, flags = 0; ///< turned as placed; flags: the model's key flags
+        int height = 0;
+        int x = 0, z = 0, rotation = 0; ///< the item's corner and turns
+    };
+    static std::uint32_t nodeKey(int nx, int nz) { return std::uint32_t(static_cast<std::uint16_t>(nx)) | std::uint32_t(static_cast<std::uint16_t>(nz)) << 16; }
+    void addRoadNode(std::uint32_t id, const ObjectDef& def, int x, int z, int height, int rotation, int texture);
+    void removeRoadNode(std::uint32_t id);
+    /// Taking a way piece away: its neighbours lose the connection towards it
+    /// (`left`: what each keeps), or go too when no model is left (`open`).
+    void roadRemoval(std::uint32_t id, const std::unordered_set<std::uint32_t>& gone, std::map<std::uint32_t, std::uint32_t>& left,
+                     std::vector<std::uint32_t>& open) const;
+    /// The pieces that the neighbours left by roadRemoval get.
+    void roadLeftovers(Plan& plan, const std::map<std::uint32_t, std::uint32_t>& left) const;
+    /// The road models and nodes of the map (constructor).
+    void initRoads();
+    /// Roads of the nodes in a square of 2 * reach + 1 nodes around (nx, nz).
+    std::vector<const RoadNode*> roadsNear(int nx, int nz, int reach) const;
+    std::map<std::tuple<int, int, std::uint32_t, std::uint32_t, std::uint32_t>, std::pair<const ObjectDef*, int>> roadModels_;
+    std::unordered_map<std::uint32_t, std::vector<RoadNode>> roadNodes_; ///< by node
+    std::unordered_map<std::uint32_t, std::uint32_t> roadNodeOfId_;
+    std::unordered_map<std::uint32_t, int> textures_; ///< texture variations of the pieces laid since
 
     const City& city_;
     std::map<std::tuple<int, int, bool>, std::pair<const ObjectDef*, int>> models_; ///< by type, connections, slope

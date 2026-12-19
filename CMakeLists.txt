@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(OpenCiM VERSION 0.3.0 LANGUAGES C CXX
+project(OpenCiM VERSION 0.8.0 LANGUAGES C CXX
         DESCRIPTION "Open source engine reimplementation for Cities in Motion")
 
 option(OPENCIM_BUILD_APP "Build the graphical application (needs SDL3 and OpenGL)" ON)
@@ -18,6 +18,10 @@ endif()
 include(cmake/Dependencies.cmake)
 
 add_library(opencim_warnings INTERFACE)
+if(WIN32)
+  # windows.h (through miniaudio and others) must not define min and max.
+  add_compile_definitions(NOMINMAX)
+endif()
 if(MSVC)
   target_compile_options(opencim_warnings INTERFACE /W4 /utf-8)
   target_compile_definitions(opencim_warnings INTERFACE _CRT_SECURE_NO_WARNINGS)
@@ -53,6 +57,7 @@ add_library(opencim_engine STATIC
   src/game/MapList.cpp
   src/game/ObjectCatalog.cpp
   src/game/Palettes.cpp
+  src/game/Terrain.cpp
   src/game/Texts.cpp
   src/game/VehicleCapacity.cpp
   src/game/RealisticCity.cpp
@@ -65,8 +70,10 @@ add_library(opencim_engine STATIC
   src/sim/Pedestrians.cpp
   src/sim/RoadNetwork.cpp
   src/sim/Simulation.cpp
+  src/sim/WorldVehicles.cpp
   src/sim/Traffic.cpp
   src/sim/Metro.cpp
+  src/sim/Roads.cpp
   src/sim/Rails.cpp
   src/sim/Transit.cpp
   src/script/Compiler.cpp
@@ -80,9 +87,11 @@ add_library(opencim_engine STATIC
   src/ui/Controls.cpp
   src/ui/Font.cpp
   src/ui/Graph.cpp
+  src/ui/CameraFollow.cpp
   src/ui/FreeCamera.cpp
   src/ui/GraphicsMenu.cpp
   src/ui/MainMenu.cpp
+  src/ui/UpdateCheck.cpp
   src/ui/Remastered.cpp
     src/ui/Grid.cpp
     src/ui/GridPlayer.cpp
@@ -92,6 +101,9 @@ add_library(opencim_engine STATIC
   src/ui/Text.cpp
   src/ui/UiEngine.cpp)
 target_include_directories(opencim_engine PUBLIC src)
+# Ways on foot are looked for on several cores (sim/Pedestrians.cpp).
+find_package(Threads REQUIRED)
+target_link_libraries(opencim_engine PUBLIC Threads::Threads)
 # Embed OpenCiM's menu artwork so the application can run from any folder.
 set(kofi_icon "${CMAKE_CURRENT_SOURCE_DIR}/src/ui/assets/kofi.dds")
 set(open_logo "${CMAKE_CURRENT_SOURCE_DIR}/src/ui/assets/open-logo.dds")
@@ -104,7 +116,8 @@ file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/generated/MenuArtwork.h"
   CONTENT "#pragma once\n#include <cstdint>\ninline constexpr std::uint8_t kKofiIcon[] = {\n@kofi_icon_bytes@};\ninline constexpr std::uint8_t kOpenLogo[] = {\n@open_logo_bytes@};\n" @ONLY)
 target_include_directories(opencim_engine PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
 target_compile_definitions(opencim_engine PUBLIC OPENCIM_VERSION="${PROJECT_VERSION}")
-# Content built into OpenCiM besides the game's (content/, kept out of git).
+# Content built into OpenCiM besides the game's (content/). A release carries
+# it beside the executable instead (core/Paths.cpp).
 target_compile_definitions(opencim_engine PRIVATE OPENCIM_CONTENT_DIR="${CMAKE_CURRENT_SOURCE_DIR}/content")
 target_link_libraries(opencim_engine PUBLIC ZLIB::ZLIB PRIVATE opencim_warnings)
 if(WIN32)
@@ -129,6 +142,7 @@ if(OPENCIM_BUILD_APP)
     src/app/AssetExplorer.cpp
     src/app/CompanyPanel.cpp
     src/app/LinePanel.cpp
+    src/app/MacIcon.cpp
     src/app/Soundscape.cpp
     src/app/main.cpp
     src/render/CityRenderer.cpp
@@ -138,6 +152,16 @@ if(OPENCIM_BUILD_APP)
     src/render/TextureCache.cpp)
   target_link_libraries(opencim PRIVATE opencim_engine opencim_audio opencim_warnings SDL3::SDL3 imgui OpenGL::GL)
   install(TARGETS opencim RUNTIME DESTINATION bin)
+  if(APPLE)
+    # The game's macOS icon, from the Steam shortcut of the player's installation.
+    set(OPENCIM_MAC_ICON "$ENV{HOME}/Applications/Cities in Motion.app/Contents/Resources/shortcut.icns"
+        CACHE FILEPATH "The .icns given to the opencim executable when it exists")
+    target_compile_definitions(opencim PRIVATE OPENCIM_MAC_ICON="${OPENCIM_MAC_ICON}")
+    target_link_libraries(opencim PRIVATE "-framework AppKit")
+    add_custom_command(TARGET opencim POST_BUILD
+      COMMAND "${CMAKE_CURRENT_SOURCE_DIR}/cmake/set-mac-icon.sh" "${OPENCIM_MAC_ICON}" "$<TARGET_FILE:opencim>"
+      VERBATIM)
+  endif()
 endif()
 install(TARGETS opencim-cli RUNTIME DESTINATION bin)
 install(FILES LICENSE README.md THIRD_PARTY.md DESTINATION share/doc/opencim)

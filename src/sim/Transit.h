@@ -272,6 +272,10 @@ public:
     /// Who got off, and who does not want to wait any longer, since the last call.
     std::vector<Arrival> takeArrivals() { return std::exchange(arrivals_, {}); }
     std::vector<std::uint32_t> takeDeserters() { return std::exchange(deserters_, {}); }
+    /// Among the deserters, those whose patience ran out, and the stop they
+    /// leave angry (FUN_100cc990: they walk away with the angry mood).
+    struct Angry { std::uint32_t citizen = 0, stop = 0; };
+    std::vector<Angry> takeAngry() { return std::exchange(angry_, {}); }
     /// Who got on since the last call, to make them pay (unless alreadyPaid).
     std::vector<Boarding> takeBoardings() { return std::exchange(boardings_, {}); }
     /// Vehicles that broke down since the last call. repair() says how long each stays still.
@@ -312,6 +316,7 @@ private:
     std::vector<Vehicle> depot_;
     std::vector<Arrival> arrivals_;
     std::vector<std::uint32_t> deserters_;
+    std::vector<Angry> angry_;
     std::vector<Boarding> boardings_;
     std::vector<Breakdown> breakdowns_;
     Random random_;

@@ -34,6 +34,10 @@ public:
     /// A new map of the editor: flat grass, nothing on it, the objects of
     /// that location (`$grid.setSize` after the map settings).
     static City empty(const Vfs& vfs, std::uint32_t width, std::uint32_t depth, const std::string& location);
+    /// A map already in memory (the editor's memory/base.grid, a map its
+    /// timeline changed) with these objects; `mapPath` is where the map
+    /// belongs, for its location.
+    static City fromMap(const Vfs& vfs, GridMap map, ObjectCatalog catalog, std::string_view mapPath);
 
     City(City&&) = default;
     City& operator=(City&&) = default;

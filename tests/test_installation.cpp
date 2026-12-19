@@ -6,6 +6,7 @@
 #include "formats/ObjectMesh.h"
 #include "game/City.h"
 #include "game/IntegrityCheck.h"
+#include "game/Terrain.h"
 #include "game/MapList.h"
 #include "game/VehicleCapacity.h"
 #include "script/Interpreter.h"
@@ -16,6 +17,7 @@
 #include "ui/FreeCamera.h"
 #include "ui/Grid.h"
 #include "game/GraphicsSettings.h"
+#include "game/Weather.h"
 #include "ui/UiEngine.h"
 
 #include <doctest/doctest.h>
@@ -208,6 +210,23 @@ TEST_CASE("the markers that the scenarios look for are labels of their maps") {
     }
     MESSAGE(scenarios << " scenarios, " << markers << " markers, " << arriving << " brought by the timeline during the game");
     CHECK(scenarios >= 12);
+}
+
+TEST_CASE("every timeline of the game is written back as it was read") {
+    Vfs* vfs = game();
+    if (!vfs) return;
+    std::size_t files = 0, same = 0;
+    for (const auto& [path, file] : vfs->files()) {
+        if (!path.ends_with(".timeline")) continue;
+        const Bytes bytes = vfs->read(file);
+        const Bytes again = Timeline::parse(bytes).write();
+        ++files;
+        if (again == bytes) ++same;
+        else MESSAGE(path << ": " << bytes.size() << " bytes, " << again.size() << " written");
+    }
+    MESSAGE(same << " of " << files << " timelines written back unchanged");
+    CHECK(files > 0);
+    CHECK(same == files);
 }
 
 TEST_CASE("road tiles match the terrain cover") {
@@ -1240,6 +1259,66 @@ TEST_CASE("after the restart message, back leaves the settings") {
 }
 
 
+TEST_CASE("realistic time locks the day duration and preserves the custom cycle") {
+    Vfs* vfs = game();
+    if (!vfs) return;
+    const auto user = std::filesystem::temp_directory_path() / "opencim-test-realistic-time";
+    std::filesystem::remove_all(user);
+    std::filesystem::create_directories(user);
+    std::string file = vfs->readText("metro/defaults/settings.script");
+    file.replace(file.find("$language = \"\""), 14, "$language = \"en_US\"");
+    std::ofstream(user / "settings.script", std::ios::binary)
+        << file << "\n$dayMinutes = 48;\n$realisticTime = true;\n";
+
+    ui::UiEngine engine(*vfs, user);
+    engine.start(1440, 900);
+    const auto run = [&](double seconds) {
+        for (double t = 0; t < seconds; t += 1.0 / 30) engine.update(1.0 / 30);
+    };
+    int evaluated = 0;
+    const auto eval = [&](const std::string& expression) {
+        return engine.interpreter().evaluate("return " + expression + ";", "test#time" + std::to_string(++evaluated), nullptr);
+    };
+    const std::string menu = "MAIN.$main.$submenu";
+    const auto open = [&] {
+        REQUIRE(engine.act("click:GENERAL"));
+        run(2);
+    };
+    const auto checkLocked = [&] {
+        CHECK_FALSE(eval(menu + ".$dayMinutesSlider.enabled").truthy());
+        CHECK_FALSE(eval(menu + ".$dayMinutesSlider.$handle.enabled").truthy());
+        CHECK(eval(menu + ".$dayMinutesSlider.$value").toInt() == 24);
+        CHECK(eval(menu + ".$dayMinutesItem.text").toString() == "Length of a day: 24 min (realistic time)");
+    };
+    run(12);
+    REQUIRE(engine.act("click:Settings"));
+    run(2);
+    open();
+    checkLocked();
+    eval(menu + ".setRealisticTime(false)");
+    CHECK(eval(menu + ".$dayMinutesSlider.enabled").truthy());
+    CHECK(eval(menu + ".$dayMinutesSlider.$handle.enabled").truthy());
+    CHECK(eval(menu + ".$dayMinutesSlider.$value").toInt() == 48);
+    eval(menu + ".setRealisticTime(true)");
+    // Even a callback already queued before the option changed cannot alter it.
+    eval(menu + ".setDayMinutes()");
+    checkLocked();
+    REQUIRE(engine.act("click:OK"));
+    run(2);
+    std::ifstream in(user / "settings.script", std::ios::binary);
+    RemasteredSettings settings;
+    settings.read(std::string(std::istreambuf_iterator<char>(in), {}));
+    CHECK(settings.realisticTime);
+    CHECK(settings.dayMinutes == 48);
+    CHECK(settings.effectiveDayMinutes() == 24);
+    settings.realisticTime = false;
+    CHECK(settings.effectiveDayMinutes() == 48);
+    open();
+    checkLocked();
+    for (const std::string& error : engine.interpreter().errors()) FAIL_CHECK(error);
+    std::filesystem::remove_all(user);
+}
+
 TEST_CASE("the free camera fits the game's scripts and is saved by the controls menu") {
     Vfs* vfs = game();
     if (!vfs) return;
@@ -1311,6 +1390,9 @@ TEST_CASE("in a sandbox game a click selects a building and films it in the seco
         // The toolbar's default tool, before any button is pressed.
         CHECK(eval("MAIN.$player.editMode").toInt() == 1);
         CHECK(eval("MAIN.$grid.citizens.getCharacter(GRID_CITIZEN_BLUE_COLLAR).$portraitNames").truthy());
+        // game.script's updateERA gave the city's trains and planes their models and let them come.
+        CHECK(eval("MAIN.$grid.vehicles.enabled").truthy());
+        CHECK(eval("MAIN.$grid.vehicles.count").toInt() > 0);
         engine.mouseMove(730, 600);
         run(0.2);
         REQUIRE(engine.act("click:@730,600"));
@@ -1455,6 +1537,40 @@ TEST_CASE("the query tool picks people and cars and the secondary view follows t
         const Vec3 before = *target->place();
         run(2);
         if (const auto after = target->place()) CHECK(length(*after - before) > 0.1f);
+
+        // A click on the secondary view's picture: the main camera goes along
+        // with the car until the right button.
+        const auto picture = std::dynamic_pointer_cast<ui::Control>(eval("MAIN.$secondaryView.$secondaryViewport").object());
+        REQUIRE(picture);
+        if (!eval("MAIN.$secondaryView.$cameraView").truthy()) {
+            eval("MAIN.$secondaryView.showCamera()");
+            run(0.2);
+        }
+        click({static_cast<float>(picture->screenLeft() + picture->width / 2), static_cast<float>(picture->screenTop() + picture->height / 2)});
+        CHECK(eval("MAIN.$gameUI.$followThread != null").truthy());
+        const auto distanceToCar = [&] {
+            const auto at = target->place();
+            const auto view = grid->view();
+            return at && view ? std::hypot(view->target.x - at->x, view->target.z - at->z) : 1e9f;
+        };
+        run(3);
+        if (!target->place()) {
+            MESSAGE("car " << target->id << " gone; following " << eval("MAIN.$gameUI.$followThread != null").truthy() << ", view " << distanceToCar());
+            run(1);
+            continue; // the trip ended meanwhile
+        }
+        const auto carFrom = *target->place();
+        run(3);
+        if (const auto carTo = target->place()) {
+            MESSAGE("followed the car over " << length(*carTo - carFrom) << " m, the view " << distanceToCar() << " m from it");
+            CHECK(distanceToCar() < 15);
+        }
+        engine.mouseButton(2, true);
+        engine.mouseButton(2, false);
+        CHECK(eval("MAIN.$gameUI.$followThread == null").truthy());
+        const auto still = grid->view()->target;
+        run(2);
+        CHECK(length(grid->view()->target - still) < 1);
         picked = true;
     }
     CHECK(picked);
@@ -1588,6 +1704,515 @@ TEST_CASE("the map editor places, turns, names and removes objects, saves the ma
     REQUIRE(grid->city());
     CHECK(grid->city()->map.items.size() == 1); // the marker
     CHECK(grid->city()->placements.empty());    // which the game does not show
+    CHECK(engine.interpreter().errors().size() == errors);
+    for (std::size_t i = errors; i < engine.interpreter().errors().size(); ++i) MESSAGE(engine.interpreter().errors()[i]);
+}
+
+TEST_CASE("the map editor's ground tools raise, level, soften, pave, sow, wear, flood and plant") {
+    Vfs* vfs = game();
+    if (!vfs) return;
+    const auto user = std::filesystem::temp_directory_path() / "opencim-test-terrain";
+    std::filesystem::remove_all(user);
+    std::filesystem::create_directories(user);
+    std::string file = GraphicsSettings{}.writeTo(vfs->readText("metro/defaults/settings.script"));
+    file.replace(file.find("$language = \"\""), 14, "$language = \"en_US\"");
+    std::ofstream(user / "settings.script", std::ios::binary) << file;
+    ui::UiEngine engine(*vfs, user);
+    engine.start(1440, 900);
+    const auto run = [&](double seconds) {
+        for (double t = 0; t < seconds; t += 1.0 / 30) engine.update(1.0 / 30);
+    };
+    int evaluated = 0;
+    const auto eval = [&](const std::string& e) {
+        return engine.interpreter().evaluate("return (" + e + ");", "test#terrain" + std::to_string(++evaluated), nullptr);
+    };
+    const auto hover = [&](float x, float y) {
+        engine.mouseMove(x + 2, y + 2);
+        run(0.1);
+        engine.mouseMove(x, y);
+        run(0.1);
+    };
+    // The left button goes down at (x, y), the pointer goes up by `rise` pixels in steps, the button comes up.
+    const auto drag = [&](float x, float y, float rise, int button = 0) {
+        hover(x, y);
+        engine.mouseButton(button, true);
+        run(0.1);
+        for (int i = 1; i <= 10; ++i) {
+            engine.mouseMove(x, y - rise * static_cast<float>(i) / 10);
+            run(0.05);
+        }
+        engine.mouseButton(button, false);
+        run(0.3);
+    };
+    const std::size_t errors = engine.interpreter().errors().size();
+
+    run(12);
+    REQUIRE(engine.act("click:MAP EDITOR"));
+    run(2);
+    REQUIRE(engine.act("click:NEW MAP"));
+    run(2);
+    REQUIRE(engine.act("click:OK"));
+    run(45);
+    auto grid = engine.grid();
+    REQUIRE(grid);
+    REQUIRE(grid->city());
+    GridMap& map = grid->city()->map;
+    const auto at = grid->ground(700, 450);
+    REQUIRE(at);
+    const int cx = static_cast<int>(at->x / map.cellSize), cz = static_cast<int>(at->z / map.cellSize);
+    const auto cell = [&](int dx, int dz) { return map.cell(static_cast<std::uint32_t>(cx + dx), static_cast<std::uint32_t>(cz + dz)); };
+    REQUIRE(cell(0, 0).height == GridMap::kGroundLevel);
+
+    // Raise: 39 pixels up, five steps of 1.5 m in the middle of the brush (size 5, toolbar.script's default).
+    eval("MAIN.$toolbar.selectTool(GRIDMODE_SHIFT_TERRAIN, 0, 0, true)");
+    CHECK(eval("MAIN.$player.toolSize").toInt() == 5);
+    hover(700, 450);
+    CHECK((cell(0, 0).attributes & terrain::kBrush) != 0); // the brush shows under the pointer
+    drag(700, 450, 39);
+    CHECK(cell(0, 0).height == GridMap::kGroundLevel + 640);
+    CHECK(cell(1, 1).height == GridMap::kGroundLevel + 640);
+    CHECK(cell(0, 6).height < GridMap::kGroundLevel + 640);
+    CHECK(cell(0, 7).height == GridMap::kGroundLevel);
+
+    // Soften rounds the hill; level brings it back to the height first pointed at (flat ground, away from it).
+    eval("MAIN.$toolbar.selectTool(GRIDMODE_SOFTEN_TERRAIN, 0, 0, true)");
+    hover(700, 450);
+    drag(700, 450, 0);
+    CHECK(cell(0, 6).height > GridMap::kGroundLevel); // the edge rose a little
+    eval("MAIN.$toolbar.selectTool(GRIDMODE_LEVEL_TERRAIN, 0, 0, true)");
+    hover(400, 700); // the level is taken from flat ground
+    engine.mouseButton(0, true);
+    run(0.1);
+    for (int i = 0; i <= 10; ++i) {
+        engine.mouseMove(400 + 30.0f * static_cast<float>(i), 700 - 25.0f * static_cast<float>(i));
+        run(0.05);
+    }
+    for (int i = 0; i < 6; ++i) {
+        engine.mouseMove(700 + static_cast<float>(i % 2), 450);
+        run(0.05);
+    }
+    engine.mouseButton(0, false);
+    run(0.3);
+    CHECK(cell(0, 0).height < GridMap::kGroundLevel + 640);
+
+    // Paving 2 and field 1 with the square brush; the right button takes the field away.
+    eval("MAIN.$toolbar.selectTool(GRIDMODE_SET_PAVEMENT, 2, 0, true)");
+    drag(300, 300, 0);
+    const auto paved = grid->ground(300, 300);
+    REQUIRE(paved);
+    const auto& pavedCell = map.cell(static_cast<std::uint32_t>(paved->x / map.cellSize), static_cast<std::uint32_t>(paved->z / map.cellSize));
+    CHECK((pavedCell.attributes & 0x2f) == (terrain::kYard | 2));
+    eval("MAIN.$toolbar.selectTool(GRIDMODE_SET_FIELD, 1, 0, true)");
+    drag(300, 300, 0);
+    CHECK((pavedCell.attributes & 0x2f) == (terrain::kField | 1));
+    drag(300, 300, 0, 2);
+    CHECK((pavedCell.attributes & 0x2f) == 0);
+
+    // Ruin wears the grass.
+    eval("MAIN.$toolbar.selectTool(GRIDMODE_RUIN, 0, 0, true)");
+    drag(1000, 300, 80);
+    const auto worn = grid->ground(1000, 300);
+    REQUIRE(worn);
+    CHECK((map.cell(static_cast<std::uint32_t>(worn->x / map.cellSize), static_cast<std::uint32_t>(worn->z / map.cellSize)).attributes & 7) > 0);
+
+    // A pit, flooded; filled again, the water goes.
+    eval("MAIN.$toolbar.selectTool(GRIDMODE_SHIFT_TERRAIN, 0, 0, true)");
+    drag(1000, 650, -120);
+    const auto pit = grid->ground(1000, 650);
+    REQUIRE(pit);
+    const auto px = static_cast<std::uint32_t>(pit->x / map.cellSize), pz = static_cast<std::uint32_t>(pit->z / map.cellSize);
+    CHECK(map.cell(px, pz).height < terrain::kWaterDepth);
+    eval("MAIN.$toolbar.selectTool(GRIDMODE_TOGGLE_WATER)");
+    hover(1000, 650);
+    engine.mouseButton(0, true);
+    run(0.1);
+    engine.mouseButton(0, false);
+    run(0.3);
+    const auto flooded = grid->ground(1000, 650);
+    REQUIRE(flooded);
+    const auto fx = static_cast<std::uint32_t>(flooded->x / map.cellSize), fz = static_cast<std::uint32_t>(flooded->z / map.cellSize);
+    CHECK((map.cell(fx, fz).attributes & terrain::kWater) != 0);
+
+    // Trees of the location, planted by dragging up.
+    const std::string tree = eval("MAIN.$level.$trees[0]").toString();
+    REQUIRE_FALSE(tree.empty());
+    eval("MAIN.$toolbar.selectTree(\"" + tree + "\", true)");
+    drag(300, 600, 300);
+    const auto planted = grid->simulation()->builtThings().size();
+    CHECK(planted > 0);
+    MESSAGE(tree << ": " << planted << " trees");
+
+    // Saved: the heights and surfaces, without the brush.
+    eval("MAIN.$toolbar.selectTool(GRIDMODE_SELECT_OBJECT)");
+    eval("MAIN.$main.saveMapData(\"opencim-terrain\")");
+    run(2);
+    std::ifstream in(user / "maps" / "opencim-terrain.grid", std::ios::binary);
+    const std::string bytes((std::istreambuf_iterator<char>(in)), {});
+    const GridMap saved = GridMap::parse(ByteView(reinterpret_cast<const std::uint8_t*>(bytes.data()), bytes.size()));
+    CHECK(saved.cell(fx, fz).water());
+    CHECK(saved.cell(px, pz).height < terrain::kWaterDepth);
+    CHECK(std::none_of(saved.cells.begin(), saved.cells.end(), [](const GridMap::Cell& c) { return c.attributes & terrain::kBrush; }));
+    CHECK(std::none_of(map.cells.begin(), map.cells.end(), [](const GridMap::Cell& c) { return c.attributes & terrain::kBrush; }));
+    CHECK(saved.items.size() == planted);
+    CHECK(engine.interpreter().errors().size() == errors);
+    for (std::size_t i = errors; i < engine.interpreter().errors().size(); ++i) MESSAGE(engine.interpreter().errors()[i]);
+}
+
+TEST_CASE("the map editor lays roads, alleys, railways, bridges and tunnels, and the bulldozer takes them") {
+    Vfs* vfs = game();
+    if (!vfs) return;
+    const auto user = std::filesystem::temp_directory_path() / "opencim-test-roads";
+    std::filesystem::remove_all(user);
+    std::filesystem::create_directories(user);
+    std::string file = GraphicsSettings{}.writeTo(vfs->readText("metro/defaults/settings.script"));
+    file.replace(file.find("$language = \"\""), 14, "$language = \"en_US\"");
+    std::ofstream(user / "settings.script", std::ios::binary) << file;
+    ui::UiEngine engine(*vfs, user);
+    engine.start(1440, 900);
+    const auto run = [&](double seconds) {
+        for (double t = 0; t < seconds; t += 1.0 / 30) engine.update(1.0 / 30);
+    };
+    int evaluated = 0;
+    const auto eval = [&](const std::string& e) {
+        return engine.interpreter().evaluate("return (" + e + ");", "test#roads" + std::to_string(++evaluated), nullptr);
+    };
+    const std::size_t errors = engine.interpreter().errors().size();
+
+    run(12);
+    REQUIRE(engine.act("click:MAP EDITOR"));
+    run(2);
+    REQUIRE(engine.act("click:NEW MAP"));
+    run(2);
+    REQUIRE(engine.act("click:OK"));
+    run(45);
+    auto grid = engine.grid();
+    REQUIRE(grid);
+    REQUIRE(grid->city());
+    Simulation& sim = *grid->simulation();
+    GridMap& map = grid->city()->map;
+    const float cs = map.cellSize;
+    const auto centre = grid->ground(720, 450);
+    REQUIRE(centre);
+    // A node of the wide roads' lattice (x / 4 + z / 4 even) in the middle of the view.
+    const int bx = static_cast<int>(centre->x / cs) & ~7, bz = static_cast<int>(centre->z / cs) & ~7;
+    const auto screen = [&](int x, int z) {
+        const auto p = grid->project({(static_cast<float>(x) + 2) * cs, static_cast<float>(map.cell(static_cast<std::uint32_t>(x), static_cast<std::uint32_t>(z)).height) * GridMap::kHeightUnit,
+                                      (static_cast<float>(z) + 2) * cs});
+        REQUIRE(p);
+        return *p;
+    };
+    const auto move = [&](std::pair<float, float> p) {
+        engine.mouseMove(p.first, p.second);
+        run(0.05);
+    };
+    // Drags with the tool chosen from node (x0, z0) to node (x1, z1).
+    const auto lay = [&](const std::string& tool, int x0, int z0, int x1, int z1) {
+        eval("MAIN.$toolbar.selectTool(" + tool + ")");
+        const auto a = screen(x0, z0), b = screen(x1, z1);
+        move({a.first + 3, a.second});
+        move(a);
+        engine.mouseButton(0, true);
+        run(0.1);
+        for (int i = 1; i <= 12; ++i) move({a.first + (b.first - a.first) * static_cast<float>(i) / 12, a.second + (b.second - a.second) * static_cast<float>(i) / 12});
+        engine.mouseButton(0, false);
+        run(0.4);
+    };
+    const auto nameAt = [&](int nx, int nz) -> std::string {
+        const std::uint32_t id = sim.layout().roadAt(nx, nz);
+        const ObjectDef* def = id == MetroLayout::kNone ? nullptr : sim.layout().defOf(id);
+        return def ? def->name : std::string();
+    };
+    const auto count = [&](const std::string& prefix) {
+        int n = 0;
+        for (const Simulation::Thing t : sim.builtThings())
+            if (const auto p = sim.standing(t); p && p->def->name.starts_with(prefix)) ++n;
+        return n;
+    };
+
+    // A small road: dead ends and straight pieces.
+    lay("GRIDMODE_LAY_ROAD, GRIDROAD_SMALL, 0, false, false, 0", bx - 12, bz, bx + 12, bz);
+    CHECK(nameAt(bx - 12, bz) == "road_small_deadend");
+    CHECK(nameAt(bx, bz) == "road_small_basic");
+    CHECK(nameAt(bx + 12, bz) == "road_small_deadend");
+    CHECK(count("road_small_") == 7);
+    // Another one ending on it: a junction.
+    lay("GRIDMODE_LAY_ROAD, GRIDROAD_SMALL, 0, false, false, 0", bx, bz - 12, bx, bz);
+    CHECK(nameAt(bx, bz) == "road_small_junction3");
+    // The crossing tool on a straight piece.
+    lay("GRIDMODE_LAY_ROAD, GRIDROAD_SMALL, 1", bx + 8, bz, bx + 8, bz);
+    CHECK(nameAt(bx + 8, bz) == "road_small_basic_crossing");
+    // A railway across the road: a level crossing.
+    lay("GRIDMODE_LAY_TRACK, GRIDTRACK_DOUBLE", bx - 8, bz - 8, bx - 8, bz + 8);
+    CHECK(nameAt(bx - 8, bz) == "track_double_cross_small");
+    CHECK(nameAt(bx - 8, bz + 4) == "track_double_basic");
+    // Wide roads and an alley, the large road with its second look.
+    lay("GRIDMODE_LAY_ROAD, GRIDROAD_LARGE, 0, false, false, 1", bx, bz - 24, bx + 16, bz - 24);
+    CHECK(nameAt(bx + 8, bz - 24) == "road_large_basic");
+    CHECK(count("road_large_") == 3);
+    lay("GRIDMODE_LAY_ROAD, GRIDROAD_AVENUE, 0, false, false, 0", bx + 8, bz - 16, bx + 24, bz - 16);
+    CHECK(nameAt(bx + 16, bz - 16) == "road_avenue_basic");
+    lay("GRIDMODE_LAY_ROAD, GRIDROAD_EXPRESS", bx + 8, bz + 8, bx + 24, bz + 8);
+    CHECK(nameAt(bx + 16, bz + 8) == "road_express_basic");
+    // An alley node is one cell: the pointer goes 2 cells before them (screen() aims at the middle of a road node).
+    lay("GRIDMODE_LAY_ALLEY, 0, 0, false, false, 2", bx + 22, bz - 12, bx + 22, bz - 4);
+    CHECK(nameAt(bx + 24, bz - 6) == "alley_footpath_basic");
+    CHECK(count("alley_footpath_deadend") == 2);
+    // A bridge.
+    lay("GRIDMODE_LAY_BRIDGE, GRIDROAD_SMALL", bx + 8, bz - 8, bx + 20, bz - 8);
+    CHECK(nameAt(bx + 12, bz - 8) == "bridge_rsmall_gap");
+    CHECK(nameAt(bx + 8, bz - 8) == "bridge_rsmall_end2");
+    // A tunnel on flat ground is too close to the surface; through a hill it is laid
+    // (the hill only under its middle pieces, 0x200 over them, so that it hides no end from the pointer).
+    const auto before = sim.builtThings().size();
+    lay("GRIDMODE_LAY_TUNNEL, GRIDROAD_SMALL", bx - 20, bz - 20, bx - 4, bz - 20);
+    CHECK(sim.builtThings().size() == before);
+    for (int z = bz - 20; z < bz - 16; ++z)
+        for (int x = bx - 16; x < bx - 4; ++x) map.cells[static_cast<std::size_t>(z) * map.width + static_cast<std::size_t>(x)].height += 0x300;
+    lay("GRIDMODE_LAY_TUNNEL, GRIDROAD_SMALL", bx - 20, bz - 20, bx - 4, bz - 20);
+    CHECK(nameAt(bx - 12, bz - 20) == "tunnel_rsmall_gap");
+    CHECK(count("tunnel_rsmall_") == 5);
+
+    // The bulldozer on the junction: the three roads around become dead ends.
+    eval("MAIN.$toolbar.selectTool(GRIDMODE_REMOVE_OBJECTS, 0)");
+    move({screen(bx, bz).first + 2, screen(bx, bz).second});
+    move(screen(bx, bz));
+    engine.mouseButton(0, true);
+    run(0.2);
+    engine.mouseButton(0, false);
+    run(0.4);
+    CHECK(nameAt(bx, bz).empty());
+    CHECK(nameAt(bx - 4, bz) == "road_small_deadend");
+    CHECK(nameAt(bx + 4, bz) == "road_small_deadend");
+    CHECK(nameAt(bx, bz - 4) == "road_small_deadend");
+
+    // Saved and read back: every piece, the large road's look.
+    eval("MAIN.$toolbar.selectTool(GRIDMODE_SELECT_OBJECT)");
+    const std::size_t laid = sim.builtThings().size();
+    eval("MAIN.$main.saveMapData(\"opencim-roads\")");
+    run(2);
+    std::ifstream in(user / "maps" / "opencim-roads.grid", std::ios::binary);
+    const std::string bytes((std::istreambuf_iterator<char>(in)), {});
+    const GridMap saved = GridMap::parse(ByteView(reinterpret_cast<const std::uint8_t*>(bytes.data()), bytes.size()));
+    CHECK(saved.items.size() == laid);
+    int large = 0, largeLook = 0;
+    for (const GridMap::Item& item : saved.items)
+        if (saved.names[item.name].starts_with("road_large_")) {
+            ++large;
+            largeLook += item.textureVariation() == 1;
+        }
+    CHECK(large == 3);
+    CHECK(largeLook == large);
+    CHECK(engine.interpreter().errors().size() == errors);
+    for (std::size_t i = errors; i < engine.interpreter().errors().size(); ++i) MESSAGE(engine.interpreter().errors()[i]);
+}
+
+TEST_CASE("the map editor's time bar records what the tools do, and undo takes it back") {
+    Vfs* vfs = game();
+    if (!vfs) return;
+    const auto user = std::filesystem::temp_directory_path() / "opencim-test-timeline";
+    std::filesystem::remove_all(user);
+    std::filesystem::create_directories(user);
+    std::string file = GraphicsSettings{}.writeTo(vfs->readText("metro/defaults/settings.script"));
+    file.replace(file.find("$language = \"\""), 14, "$language = \"en_US\"");
+    std::ofstream(user / "settings.script", std::ios::binary) << file;
+    ui::UiEngine engine(*vfs, user);
+    engine.start(1440, 900);
+    const auto run = [&](double seconds) {
+        for (double t = 0; t < seconds; t += 1.0 / 30) engine.update(1.0 / 30);
+    };
+    int evaluated = 0;
+    const auto eval = [&](const std::string& e) {
+        return engine.interpreter().evaluate("return (" + e + ");", "test#timeline" + std::to_string(++evaluated), nullptr);
+    };
+    const std::size_t errors = engine.interpreter().errors().size();
+    run(12);
+    REQUIRE(engine.act("click:MAP EDITOR"));
+    run(2);
+    REQUIRE(engine.act("click:NEW MAP"));
+    run(2);
+    REQUIRE(engine.act("click:OK"));
+    run(45);
+    auto grid = engine.grid();
+    REQUIRE(grid);
+    REQUIRE(grid->city());
+    const float cs = grid->city()->map.cellSize;
+    const auto centre = grid->ground(720, 450);
+    REQUIRE(centre);
+    const int bx = static_cast<int>(centre->x / cs) & ~7, bz = static_cast<int>(centre->z / cs) & ~7;
+    const auto screen = [&](int x, int z) {
+        const auto p = grid->project({(static_cast<float>(x) + 2) * cs, static_cast<float>(grid->city()->map.cell(static_cast<std::uint32_t>(x), static_cast<std::uint32_t>(z)).height) * GridMap::kHeightUnit,
+                                      (static_cast<float>(z) + 2) * cs});
+        REQUIRE(p);
+        return *p;
+    };
+    const auto move = [&](std::pair<float, float> p) {
+        engine.mouseMove(p.first, p.second);
+        run(0.05);
+    };
+    const auto road = [&](int x0, int z0, int x1, int z1) {
+        eval("MAIN.$toolbar.selectTool(GRIDMODE_LAY_ROAD, GRIDROAD_SMALL)");
+        const auto a = screen(x0, z0), b = screen(x1, z1);
+        move({a.first + 3, a.second});
+        move(a);
+        engine.mouseButton(0, true);
+        run(0.1);
+        for (int i = 1; i <= 12; ++i) move({a.first + (b.first - a.first) * static_cast<float>(i) / 12, a.second + (b.second - a.second) * static_cast<float>(i) / 12});
+        engine.mouseButton(0, false);
+        run(0.4);
+        eval("MAIN.$toolbar.selectTool(GRIDMODE_SELECT_OBJECT)");
+    };
+    const auto roadAt = [&](int x, int z) {
+        Simulation& sim = *grid->simulation();
+        const std::uint32_t id = sim.layout().roadAt(x, z);
+        return id != MetroLayout::kNone;
+    };
+    const auto title = [&](int i) {
+        return eval("expandPattern(MAIN.$timeline.getActions()[" + std::to_string(i) + "], MAIN.$strings.$action_remove_title, MAIN.$strings.$action_growTrees_title, "
+                    "MAIN.$strings.$action_renameObjects_title, MAIN.$strings.$action_layTrack_title, MAIN.$strings.$action_layBridge_title, MAIN.$strings.$action_layTunnel_title, "
+                    "MAIN.$strings.$action_layTram_title, MAIN.$strings.$action_layAlley_title, MAIN.$strings.$action_layRoad_title, MAIN.$strings.$action_place_title, "
+                    "MAIN.$strings.$action_placeStop_title, MAIN.$strings.$action_createObject_title, MAIN.$strings.$action_deleteObject_title, MAIN.$strings.$action_setYard_title, "
+                    "MAIN.$strings.$action_unsetYard_title, MAIN.$strings.$action_setField_title, MAIN.$strings.$action_unsetField_title, MAIN.$strings.$action_levelTerrain_title, "
+                    "MAIN.$strings.$action_shiftTerrain_title, MAIN.$strings.$action_softenTerrain_title, MAIN.$strings.$action_ruinTerrain_title, MAIN.$strings.$action_brush_title, "
+                    "MAIN.$strings.$action_waterOn_title, MAIN.$strings.$action_waterOff_title)").toString();
+    };
+    const auto undo = [&] {
+        // editor.script's undo(), the toolbar's button.
+        eval("MAIN.$timeline.removeLastAction()");
+        eval("MAIN.$grid.loadFromFile(\"memory/base.grid\")");
+        eval("MAIN.$timeline.applyChanges(0, MAIN.$mainClock.date - mkdate(1,1,1920), 182)");
+        run(0.5);
+        grid = engine.grid();
+    };
+
+    // level.script brought the time bar to the first day: the map as it was
+    // opened is the base, and the player records in the timeline.
+    REQUIRE(!eval("MAIN.$player.timeline").isNull());
+    CHECK(eval("file_exists(\"memory/base.grid\")").truthy());
+    CHECK(eval("MAIN.$timeline.currentDay").toInt() == 0);
+    road(bx - 8, bz, bx + 8, bz);
+    CHECK(roadAt(bx, bz));
+    CHECK(eval("#MAIN.$timeline.getActions()").toInt() == 1);
+    CHECK(title(0) == "Lay road");
+    road(bx, bz - 8, bx, bz);
+    CHECK(roadAt(bx, bz - 4));
+    CHECK(eval("#MAIN.$timeline.getActions()").toInt() == 2);
+    // Undo takes the newest away: the map is loaded again and the others done again.
+    undo();
+    CHECK(!roadAt(bx, bz - 4));
+    CHECK(roadAt(bx, bz));
+    CHECK(eval("#MAIN.$timeline.getActions()").toInt() == 1);
+    // A hill raised, a pit dug and flooded come again when undo takes a later road away.
+    const auto height = [&](int x, int z) { return grid->city()->map.cell(static_cast<std::uint32_t>(x), static_cast<std::uint32_t>(z)).height; };
+    const auto water = [&](int x, int z) { return (grid->city()->map.cell(static_cast<std::uint32_t>(x), static_cast<std::uint32_t>(z)).attributes & terrain::kWater) != 0; };
+    const auto stroke = [&](int x, int z, float rise) {
+        const auto p = screen(x, z);
+        const auto g = grid->ground(p.first, p.second); // the cell, before the ground moves
+        REQUIRE(g);
+        move({p.first + 2, p.second});
+        move(p);
+        engine.mouseButton(0, true);
+        run(0.1);
+        for (int i = 1; i <= 10; ++i) move({p.first, p.second - rise * static_cast<float>(i) / 10});
+        engine.mouseButton(0, false);
+        run(0.3);
+        return std::pair{static_cast<int>(g->x / cs), static_cast<int>(g->z / cs)};
+    };
+    eval("MAIN.$toolbar.selectTool(GRIDMODE_SHIFT_TERRAIN, 0, 0, true)");
+    const auto [hx, hz] = stroke(bx - 12, bz + 8, 39);
+    const int raised = height(hx, hz);
+    CHECK(raised > GridMap::kGroundLevel);
+    CHECK(title(0) == "Shift terrain");
+    const auto dug = screen(bx + 16, bz - 14);
+    const auto [px, pz] = stroke(bx + 16, bz - 14, -120);
+    CHECK(height(px, pz) < terrain::kWaterDepth);
+    eval("MAIN.$toolbar.selectTool(GRIDMODE_TOGGLE_WATER)");
+    move({dug.first + 2, dug.second});
+    move(dug);
+    engine.mouseButton(0, true);
+    run(0.1);
+    engine.mouseButton(0, false);
+    run(0.3);
+    // The cell that got the water: the pointer meets the pit's side first.
+    int wx = -1, wz = -1;
+    for (int z = pz - 12; z <= pz + 12; ++z)
+        for (int x = px - 12; x <= px + 12; ++x)
+            if (water(x, z)) wx = x, wz = z;
+    REQUIRE(wx >= 0);
+    CHECK(title(0) == "Toggle water on");
+    eval("MAIN.$toolbar.selectTool(GRIDMODE_SELECT_OBJECT)");
+    road(bx, bz + 16, bx + 8, bz + 16);
+    CHECK(roadAt(bx + 4, bz + 16));
+    undo();
+    CHECK(!roadAt(bx + 4, bz + 16));
+    CHECK(height(hx, hz) == raised);
+    CHECK(water(wx, wz));
+    CHECK(eval("#MAIN.$timeline.getActions()").toInt() == 4);
+    // Saving on the first day makes what was done part of the base.
+    eval("MAIN.$main.saveMapData(\"opencim-timeline\")");
+    run(1);
+    CHECK(eval("#MAIN.$timeline.getActions()").toInt() == 0);
+    undo();
+    CHECK(roadAt(bx, bz));
+
+    // Another day (the time bar): the day before is the base, the tools record.
+    eval("MAIN.$mainClock.date = mkdate(2, 1, 1920)");
+    run(0.5);
+    grid = engine.grid();
+    CHECK(eval("MAIN.$timeline.currentDay").toInt() == 1);
+    road(bx, bz + 8, bx + 16, bz + 8);
+    road(bx - 16, bz - 8, bx - 8, bz - 8);
+    CHECK(roadAt(bx + 8, bz + 8));
+    CHECK(roadAt(bx - 12, bz - 8));
+    CHECK(eval("#MAIN.$timeline.getActions()").toInt() == 2);
+    CHECK(eval("MAIN.$timeline.checkDay(1)").truthy());
+    CHECK(!eval("MAIN.$timeline.checkDay(2, 300)").truthy());
+    // Undo takes the newest away.
+    undo();
+    CHECK(roadAt(bx + 8, bz + 8));
+    CHECK(!roadAt(bx - 12, bz - 8));
+    CHECK(eval("#MAIN.$timeline.getActions()").toInt() == 1);
+    // The bulldozer is recorded too; the time bar's cross takes the road away again.
+    road(bx - 16, bz - 8, bx - 8, bz - 8);
+    eval("MAIN.$toolbar.selectTool(GRIDMODE_REMOVE_OBJECTS, 0)");
+    move({screen(bx - 16, bz - 8).first + 2, screen(bx - 16, bz - 8).second});
+    move(screen(bx - 16, bz - 8));
+    engine.mouseButton(0, true);
+    run(0.2);
+    engine.mouseButton(0, false);
+    run(0.4);
+    eval("MAIN.$toolbar.selectTool(GRIDMODE_SELECT_OBJECT)");
+    CHECK(!roadAt(bx - 16, bz - 8));
+    CHECK(eval("#MAIN.$timeline.getActions()").toInt() == 3);
+    CHECK(title(0).starts_with("Remove "));
+    eval("MAIN.$timebar.removeAction(2)"); // the first, the oldest
+    run(0.5);
+    grid = engine.grid();
+    CHECK(!roadAt(bx + 8, bz + 8));
+    CHECK(!roadAt(bx - 16, bz - 8));
+    CHECK(roadAt(bx - 12, bz - 8));
+
+    // Saved: the map of the first day, the actions after it in its timeline.
+    eval("MAIN.$main.saveMapData(\"opencim-timeline\")");
+    run(1);
+    std::ifstream in(user / "maps" / "opencim-timeline.timeline", std::ios::binary);
+    const std::string bytes((std::istreambuf_iterator<char>(in)), {});
+    REQUIRE(!bytes.empty());
+    const Timeline saved = Timeline::parse(ByteView(reinterpret_cast<const std::uint8_t*>(bytes.data()), bytes.size()));
+    CHECK(saved.savedDay == 0);
+    REQUIRE(saved.days.size() == 1);
+    CHECK(saved.days[0].day == 1);
+    REQUIRE(saved.days[0].groups.size() == 2);
+    CHECK(saved.days[0].groups[0].name.starts_with("%0 "));
+    CHECK(saved.days[0].groups[1].name == "%8");
+    CHECK(std::count_if(saved.days[0].groups[1].actions.begin(), saved.days[0].groups[1].actions.end(), [](const Timeline::Action& a) { return a.type == Timeline::Add; }) == 3);
+
+    // Back to the first day: the roads of the second are not there yet.
+    eval("MAIN.$mainClock.date = mkdate(1, 1, 1920)");
+    run(0.5);
+    grid = engine.grid();
+    CHECK(eval("MAIN.$timeline.currentDay").toInt() == 0);
+    CHECK(!roadAt(bx - 12, bz - 8));
+    CHECK(roadAt(bx, bz));
     CHECK(engine.interpreter().errors().size() == errors);
     for (std::size_t i = errors; i < engine.interpreter().errors().size(); ++i) MESSAGE(engine.interpreter().errors()[i]);
 }
@@ -1989,4 +2614,180 @@ TEST_CASE("two monorail stations joined by a monorail track carry a line of mono
     REQUIRE(made->vehicles.size() == 1);
     CHECK(made->vehicles[0].metres > 1000);
     MESSAGE(made->carried << " passengers, " << made->vehicles[0].metres << " m");
+}
+
+TEST_CASE("people waiting at stops show their mood and those who give up walk away angry") {
+    Vfs* vfs = game();
+    if (!vfs) return;
+    const auto user = std::filesystem::temp_directory_path() / "opencim-test-moods";
+    std::filesystem::remove_all(user);
+    std::filesystem::create_directories(user);
+    std::string file = GraphicsSettings{}.writeTo(vfs->readText("metro/defaults/settings.script"));
+    file.replace(file.find("$language = \"\""), 14, "$language = \"en_US\"");
+    std::ofstream(user / "settings.script", std::ios::binary) << file;
+    ui::UiEngine engine(*vfs, user);
+    engine.start(1440, 900);
+    const auto run = [&](double seconds) {
+        for (double t = 0; t < seconds; t += 1.0 / 30) engine.update(1.0 / 30);
+    };
+    int evaluated = 0;
+    const auto eval = [&](const std::string& e) {
+        return engine.interpreter().evaluate("return (" + e + ");", "test#moods" + std::to_string(++evaluated), nullptr);
+    };
+    run(12);
+    REQUIRE(engine.act("click:New game"));
+    run(2);
+    REQUIRE(engine.act("click:Scenarios"));
+    run(3);
+    REQUIRE(engine.act("click:Berlin Foundations"));
+    REQUIRE(engine.act("click:START"));
+    bool briefing = false;
+    for (int i = 0; i < 120 && !briefing; ++i) {
+        run(1);
+        briefing = engine.act("click:Play");
+    }
+    REQUIRE(briefing);
+    run(3);
+    REQUIRE(engine.act("click:START"));
+    run(3);
+    const auto grid = engine.grid();
+    REQUIRE(grid);
+    Simulation& sim = *grid->simulation();
+    eval("MAIN.$minimap.selectSpeed(3)");
+    const double happiness = eval("MAIN.$gameData.$customerHappiness[0]").toFloat();
+    std::size_t moody = 0, angry = 0;
+    for (int i = 0; i < 240; ++i) {
+        run(1);
+        for (const Transit::Stop& stop : sim.transit().stops())
+            for (const auto& w : stop.queue) {
+                if (!w.mood()) continue;
+                ++moody;
+                const auto character = grid->waiterOf(w.citizen); // the mood shows over them
+                REQUIRE(character);
+                CHECK(character->place());
+            }
+        for (const Pedestrians::Person& p : sim.pedestrians().people())
+            angry += p.citizen != Pedestrians::kStroller && sim.citizens().info(p.citizen).angry;
+    }
+    // Waits pushed past the patience: those people walk away, angry, with
+    // the angry mood over them.
+    std::vector<std::uint32_t> waited;
+    for (const Transit::Stop& stop : sim.transit().stops())
+        for (auto& w : const_cast<Transit::Stop&>(stop).queue) {
+            w.since = 600;
+            waited.push_back(w.citizen);
+        }
+    REQUIRE_FALSE(waited.empty());
+    eval("MAIN.$minimap.selectSpeed(1)");
+    run(1);
+    for (const Pedestrians::Person& p : sim.pedestrians().people())
+        if (p.citizen != Pedestrians::kStroller && sim.citizens().info(p.citizen).angry) {
+            ++angry;
+            const auto walker = grid->walkerOf(p.citizen);
+            REQUIRE(walker);
+            CHECK(walker->place());
+        }
+    MESSAGE(waited.size() << " waits pushed past the patience");
+    CHECK(angry > 0);
+    const double after = eval("MAIN.$gameData.$customerHappiness[0]").toFloat();
+    MESSAGE(moody << " impatient waits seen, " << angry << " angry walkers seen; happiness of the first class " << happiness << " -> " << after);
+    CHECK(moody > 0);
+    CHECK(eval("#keys MAIN.$gameData.$customerHappiness > 0").truthy());
+    for (const auto& error : engine.interpreter().errors()) MESSAGE(error);
+    CHECK(engine.interpreter().errors().empty());
+    std::filesystem::remove_all(user);
+}
+
+TEST_CASE("the city's trains, planes and boats come into London's stations, airport and river with the models of their era") {
+    Vfs* vfs = game();
+    if (!vfs) return;
+    ui::UiEngine engine(*vfs, std::filesystem::temp_directory_path() / "opencim-test-world-vehicles");
+    script::Interpreter& in = engine.interpreter();
+    const auto grid = std::make_shared<ui::Grid>(engine);
+    in.globals["grid"] = script::Value(std::static_pointer_cast<script::Object>(grid));
+    // game.script's updateERA for 1990, as it calls the engine.
+    in.run(R"(
+$grid.loadFromFile("addons/london/maps/london.grid");
+$grid.vehicles.setCargoTrains();
+$grid.vehicles.setPassengerTrains();
+$grid.vehicles.setAirplanes();
+$grid.vehicles.setCargoTrains(["diesel-locomotive", "open-carriage-02", "tanker-carriage-01", "box-carriage"]);
+$grid.vehicles.setPassengerTrains(["diesel-locomotive", "passenger-carriage", "passenger-carriage"]);
+$grid.vehicles.setPassengerTrains(["eltrain-engine", "eltrain-carriage", "eltrain-carriage", "!eltrain-engine"]);
+$grid.vehicles.setAirplanes("aircraft-03");
+$grid.vehicles.setAirplanes("aircraft-04");
+$grid.vehicles.setBoats();
+$grid.vehicles.setBoats(["cargo-ship-01"], ["cargo-ship-02"], ["tug-01-a"], ["tug-01-a", "tug-01-b"]);
+$grid.vehicles.enabled = true;
+)", "era.script");
+    REQUIRE(grid->simulation());
+    Simulation& sim = *grid->simulation();
+    const WorldVehicles& world = sim.world();
+    CHECK(world.enabled());
+    REQUIRE(world.compositions(WorldVehicles::Kind::PassengerTrain).size() == 2);
+    CHECK(world.compositions(WorldVehicles::Kind::CargoTrain).size() == 1);
+    CHECK(world.compositions(WorldVehicles::Kind::Airplane).size() == 2);
+    CHECK(world.compositions(WorldVehicles::Kind::Boat).size() == 4);
+    const auto& eltrain = world.compositions(WorldVehicles::Kind::PassengerTrain)[1];
+    REQUIRE(eltrain.size() == 4);
+    CHECK(!eltrain.front().reversed);
+    CHECK(eltrain.back().reversed);
+    CHECK(sim.kinds()[eltrain.back().kind].def->name == "eltrain-engine");
+    CHECK(eltrain.front().front == doctest::Approx(7.9f)); // its script's frontOffset
+    // London's terminals, portals and airport are in the engine's lists.
+    CHECK(world.lists().passengerStarts.size() >= 8);
+    CHECK(world.lists().runwayStarts.size() >= 1);
+    CHECK(world.lists().gateEnds.size() >= 1);
+    CHECK(world.lists().boatStarts.size() >= 4); // the Thames at the map's edges
+    std::size_t trains = 0, planes = 0, boats = 0;
+    for (int i = 0; i < 600; ++i) {
+        grid->advance(1);
+        boats = std::max(boats, world.count(WorldVehicles::Kind::Boat));
+        trains = std::max(trains, world.count(WorldVehicles::Kind::PassengerTrain));
+        planes = std::max(planes, world.count(WorldVehicles::Kind::Airplane));
+        CHECK(world.count(WorldVehicles::Kind::Airplane) <= 2);
+    }
+    MESSAGE("trains at most " << trains << ", planes at most " << planes << ", boats at most " << boats);
+    CHECK(trains >= 3);
+    CHECK(planes >= 1);
+    CHECK(boats >= 1);
+    CHECK(boats <= static_cast<std::size_t>(std::sqrt(static_cast<double>(world.lists().boatStarts.size()))));
+    // They are drawn as units of their models.
+    std::size_t units = 0;
+    for (const auto& v : world.vehicles()) units += v.units.size();
+    std::size_t shown = 0;
+    for (const Agent& a : sim.agents())
+        for (const auto& v : world.vehicles())
+            if (!v.units.empty() && a.kind == v.units.front().kind) {
+                ++shown;
+                break;
+            }
+    CHECK(shown >= world.vehicles().size());
+    CHECK(units > 0);
+    // Off, nothing new comes; unspawnVehicles takes all away.
+    in.run("$grid.vehicles.enabled = false; $grid.vehicles.unspawnVehicles();", "off.script");
+    CHECK(world.vehicles().empty());
+    grid->advance(5);
+    CHECK(world.vehicles().empty());
+    for (const auto& e : in.errors()) MESSAGE(e);
+    CHECK(in.errors().empty());
+}
+
+TEST_CASE("Paris keeps river traffic without ocean cargo ships" * doctest::test_suite("installation")) {
+    const Vfs* vfs = game();
+    if (!vfs) return;
+    const City city = City::load(*vfs, "addons/paris/maps/paris.grid");
+    REQUIRE(city.location.region == "france");
+    Simulation sim(*vfs, city);
+    CHECK(sim.setWorldVehicles(WorldVehicles::Kind::Boat,
+          {{"cargo-ship-01"}, {"cargo-ship-02"}, {"tug-01-a"},
+           {"tug-01-a", "tug-01-b"}, {"tug-01-a", "tug-01-c"}}) == 3);
+    const auto& choices = sim.world().compositions(WorldVehicles::Kind::Boat);
+    REQUIRE(choices.size() == 3);
+    CHECK(choices[0].size() == 1);
+    CHECK(choices[1].size() == 2);
+    CHECK(choices[2].size() == 2);
+    for (const auto& choice : choices)
+        for (const auto& unit : choice)
+            CHECK(sim.kinds()[unit.kind].def->name.starts_with("tug-01-"));
 }

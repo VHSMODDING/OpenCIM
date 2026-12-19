@@ -1,9 +1,37 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "game/Lighting.h"
+#include "core/Text.h"
+#include "game/ObjectCatalog.h"
 
 #include <algorithm>
 
 namespace ocim {
+
+LandmarkModel landmarkModel(const ObjectDef& def) {
+    std::string identity = toLower(def.name + " " + def.meshPath);
+    std::erase_if(identity, [](char c) { return c == '-' || c == '_' || c == ' '; });
+    if (identity.find("eiffel") != std::string::npos) return LandmarkModel::Eiffel;
+    // Big Ben is a separate mesh in the same Westminster asset folder.
+    if (identity.find("westminster") != std::string::npos || identity.find("bigben") != std::string::npos)
+        return LandmarkModel::Westminster;
+    if (identity.find("buckingham") != std::string::npos) return LandmarkModel::Buckingham;
+    if (identity.find("towerbridge") != std::string::npos && identity.find("rychu") == std::string::npos)
+        return LandmarkModel::TowerBridge;
+    return LandmarkModel::None;
+}
+
+bool stationModel(const ObjectDef& def) {
+    const std::string path = toLower(def.meshPath);
+    if (path.find("/vehicles/") != std::string::npos || (def.transport >= 0 && !def.stop)) return false;
+    const std::string identity = toLower(def.name) + " " + path;
+    const bool rail = identity.find("railway") != std::string::npos || identity.find("mainline") != std::string::npos ||
+                      identity.find("central-station") != std::string::npos || identity.find("terminalcovers") != std::string::npos ||
+                      path.find("/stations/") != std::string::npos || path.find("/metro/") != std::string::npos;
+    return (identity.find("station") != std::string::npos || identity.find("terminal") != std::string::npos ||
+            identity.find("platform") != std::string::npos || identity.find("metrou_stairs") != std::string::npos) &&
+           (rail || def.stop || def.tunnel);
+}
+
 namespace {
 
 // Levels chosen by eye: the original has its own exposure and saturation.
@@ -94,6 +122,19 @@ Lighting lightingAt(const Location& l, float hour, int dayOfYear) {
     out.ambient = mix(out.ambient, Vec3{0.55f, 0.39f, 0.43f}, twilight * 0.24f);
     out.fogColor = mix(mix({0.045f, 0.055f, 0.09f}, {0.62f, 0.42f, 0.33f}, ramp(-0.12f, 0.05f, sun.y)), haze, ramp(0.02f, 0.4f, sun.y));
     return out;
+}
+
+LandmarkShow landmarkShowAt(float hour, int dayOfYear, float realSecondsPerDay) {
+    if (!std::isfinite(hour) || !std::isfinite(realSecondsPerDay)) return {};
+    hour -= 24.0f * std::floor(hour / 24.0f);
+    const float realHour = std::max(0.1f, realSecondsPerDay / 24.0f);
+    // Five game minutes are only five real seconds in a 24-minute day.
+    // Keep at least ten seconds at normal speed, and a clear gap between
+    // shows even at x4/x10. Animation itself always runs at real-time speed.
+    const float showSeconds = std::min(realHour * 0.4f, std::max(realHour / 12.0f, 10.0f));
+    const bool newYear = dayOfYear == 0 && hour < 1.0f;
+    const bool hourly = (hour - std::floor(hour)) * realHour < showSeconds;
+    return {newYear || hourly ? 1.0f : 0.0f, newYear};
 }
 
 } // namespace ocim

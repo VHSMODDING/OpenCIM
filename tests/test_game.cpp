@@ -2,11 +2,16 @@
 #include "Synthetic.h"
 #include "core/Math.h"
 #include "game/City.h"
+#include "game/Foundation.h"
 #include "game/Calendar.h"
+#include "game/Lighting.h"
 #include "game/MapList.h"
 #include "game/RealisticCity.h"
+#include "game/Terrain.h"
 #include "script/Parser.h"
 #include "ui/Clock.h"
+#include "ui/UpdateCheck.h"
+#include "ui/MainMenu.h"
 
 #include <doctest/doctest.h>
 
@@ -19,6 +24,57 @@ std::string asText(const Bytes& b) { return {b.begin(), b.end()}; }
 } // namespace
 
 TEST_SUITE("game") {
+
+TEST_CASE("station lighting excludes station wagons and unrelated stations") {
+    ObjectDef def;
+    def.name = "era3-station-wagon";
+    def.meshPath = "metro/objects/vehicles/era3/swagon-01/station-wagon01.object";
+    CHECK_FALSE(stationModel(def));
+    def.name = "police-station";
+    def.meshPath = "metro/objects/buildings/police-station/station.object";
+    CHECK_FALSE(stationModel(def));
+    def.name = "railway-station";
+    def.meshPath = "metro/objects/buildings/railway-station/station.object";
+    CHECK(stationModel(def));
+    def.name = "metrou-station";
+    def.meshPath = "metro/objects/stations/metrou_station.object";
+    def.transport = 2;
+    def.stop = true;
+    CHECK(stationModel(def));
+    def.name = "stationpack-platform";
+    def.meshPath = "addons/stationpack01/metro/platform.object";
+    CHECK(stationModel(def));
+}
+
+TEST_CASE("paved decks have walls to the terrain along their exposed perimeter") {
+    Mesh deck;
+    // The two triangles deliberately duplicate their seam vertices.
+    for (const Vec3 p : {Vec3{-1.5f, 0, -1.5f}, Vec3{-1.5f, 0, 1.5f}, Vec3{1.5f, 0, -1.5f},
+                         Vec3{1.5f, 0, -1.5f}, Vec3{-1.5f, 0, 1.5f}, Vec3{1.5f, 0, 1.5f}}) {
+        Vertex vertex;
+        vertex.position = p;
+        deck.vertices.push_back(vertex);
+        deck.indices.push_back(static_cast<std::uint32_t>(deck.indices.size()));
+    }
+    const Mesh base = platformFoundation(deck, 3, [](float, float) { return -9.0f; });
+    REQUIRE(base.subMeshes.size() == 1);
+    CHECK(base.indices.size() == 24); // four sides, no wall on the diagonal
+    CHECK(base.vertices.size() == 16);
+    for (std::size_t i = 0; i < base.vertices.size(); i += 4) {
+        const Vec3 a = base.vertices[i].position, b = base.vertices[i + 3].position;
+        CHECK((std::abs(a.x - b.x) < 0.001f || std::abs(a.z - b.z) < 0.001f));
+        CHECK(base.vertices[i + 1].position.y == doctest::Approx(-9.03f));
+        CHECK(base.vertices[i + 2].position.y == doctest::Approx(-9.03f));
+        CHECK(dot(base.vertices[i].normal, (a + b) * 0.5f) > 0); // outward
+    }
+    CHECK(platformFoundation(deck, 1.5f, [](float, float) { return -9.0f; }).indices.size() == 48);
+    CHECK(platformFoundation(deck, 3, [](float, float) { return 0.0f; }).indices.empty());
+    CHECK(platformFoundation(deck, 3, [](float, float) { return 2.0f; }).indices.empty());
+    const Mesh slope = platformFoundation(deck, 3, [](float x, float) { return -3 * (x + 1.5f); });
+    CHECK(slope.indices.size() == 18); // the uphill edge already meets the ground
+    deck.vertices[0].position.y = 1;
+    CHECK(platformFoundation(deck, 3, [](float, float) { return -9.0f; }).indices.empty());
+}
 
 TEST_CASE("script scanner") {
     const auto calls = scanCalls(R"js(// $a.skipped("x");
@@ -231,4 +287,142 @@ TEST_CASE("the calendar knows weekdays, holidays and their years in each country
     CHECK(dayInfo(day(1980, 12, 10), "germany").shopping > 1);
     CHECK(dayInfo(day(1980, 12, 24), "germany").shopsClose == 14);
     CHECK_FALSE(dayInfo(day(1980, 12, 25), "germany").shopsOpen);
+}
+
+TEST_CASE("the editor's ground tools follow the engine's rules") {
+    GridMap map;
+    map.width = map.depth = 32;
+    map.cells.assign(32 * 32, GridMap::Cell{});
+    const auto h = [&](int x, int z) { return map.cell(static_cast<std::uint32_t>(x), static_cast<std::uint32_t>(z)).height; };
+    const auto a = [&](int x, int z) { return map.cell(static_cast<std::uint32_t>(x), static_cast<std::uint32_t>(z)).attributes; };
+
+    // The brush: full in the middle, nothing at its edge.
+    CHECK(terrain::weight(0, 4) == doctest::Approx(1.0f));
+    CHECK(terrain::weight(16, 4) == doctest::Approx(0.0f).epsilon(1e-5));
+    CHECK(terrain::weight(8, 4) == doctest::Approx(0.5f));
+    // Dragging 39 pixels up raises by 640 units (5 steps of 1.5 m); a few pixels do nothing.
+    CHECK(terrain::dragStrength(500, 461) == 640);
+    CHECK(terrain::dragStrength(500, 498) == 0);
+    CHECK(terrain::dragStrength(500, 520) == -384); // -263.7, cut towards zero, then to the step below
+
+    // Raised around the middle of cell (10, 10): its four corners alike.
+    terrain::shift(map, 10, 10, 3, 640);
+    CHECK(h(10, 10) == 512 + 640);
+    CHECK(h(11, 11) == 512 + 640);
+    CHECK(h(10, 13) == 512 + static_cast<int>(640 * terrain::weight(4, 3)));
+    CHECK(h(10, 14) == 512); // outside
+    // Never deeper than -0x600.
+    terrain::shift(map, 20, 20, 0, -5000);
+    CHECK(h(20, 20) == terrain::kLowest);
+
+    // Levelled to the step under the pointer.
+    CHECK(terrain::levelOf(map, 10, 10) == ((512 + 640 + 64) & ~127));
+    terrain::level(map, 10, 10, 2, 512);
+    CHECK(h(10, 10) == 512);
+
+    // Softened: the mean of a corner and its four neighbours, as they were.
+    GridMap flat = map;
+    flat.cells.assign(32 * 32, GridMap::Cell{});
+    flat.cells[5 * 32 + 5].height = 1012;
+    terrain::soften(flat, 5, 5, 0, 1);
+    CHECK(flat.cell(5, 5).height == (1012 + 4 * 512) / 5);
+
+    // Paving and fields with the square brush, taken away by the right button.
+    terrain::pave(map, 3, 3, 1, 5);
+    CHECK((a(3, 3) & 0x2f) == (0x08 | 5));
+    CHECK((a(4, 4) & 0x2f) == (0x08 | 5));
+    terrain::sow(map, 3, 3, 0, 2);
+    CHECK((a(3, 3) & 0x2f) == (0x20 | 2));
+    terrain::sow(map, 3, 3, 0, -1);
+    CHECK((a(3, 3) & 0x2f) == 0);
+    terrain::pave(map, 3, 3, 1, -1);
+    CHECK((a(4, 4) & 0x2f) == 0);
+
+    // Ruin wears the grass, up to 7.
+    terrain::ruin(map, 25, 5, 2, 1280, [] { return 31u; });
+    CHECK((a(25, 5) & 7) == 7); // 99 * 1280 / 10000: 12, at most 7
+    terrain::ruin(map, 5, 25, 0, 128, [] { return 0u; });
+    CHECK((a(5, 25) & 7) == 0); // 68 * 128 / 10000: less than one
+
+    // Water: toggled only on a cell with a corner deep enough, drained when the ground rises.
+    CHECK_FALSE(terrain::toggleWater(map, 15, 25));
+    for (int z = 24; z <= 27; ++z)
+        for (int x = 14; x <= 17; ++x) map.cells[std::size_t(z) * 32 + static_cast<std::size_t>(x)].height = -400;
+    CHECK(terrain::toggleWater(map, 15, 25));
+    CHECK((a(15, 25) & terrain::kWater) != 0);
+    CHECK(terrain::toggleWater(map, 14, 24));
+    terrain::shift(map, 15, 25, 0, 128); // the four corners of cell (15, 25) at -272
+    CHECK((a(15, 25) & terrain::kWater) == 0);
+    CHECK((a(14, 24) & terrain::kWater) != 0); // its own corner is still deep
+}
+
+TEST_CASE("architectural lighting recognizes London landmarks and their separate meshes") {
+    ObjectDef def;
+    for (const auto& [path, expected] : std::initializer_list<std::pair<const char*, LandmarkModel>>{
+             {"addons/paris/buildings/eiffel-tower/eiffel_tower.object", LandmarkModel::Eiffel},
+             {"addons/london/buildings/bigben-westminster/westminster.object", LandmarkModel::Westminster},
+             {"addons/london/buildings/bigben-westminster/big_ben.object", LandmarkModel::Westminster},
+             {"addons/london/buildings/buckingham-palace/buckingham_palace.object", LandmarkModel::Buckingham},
+             {"addons/london/buildings/towerbridge/towerbridge.object", LandmarkModel::TowerBridge},
+             {"addons/london/buildings/tower-of-london/toweroflondon.object", LandmarkModel::None},
+             {"addons/rychu_skyscrapers/objects/misc/rychu_tower/rychu_tower_bridge.object", LandmarkModel::None},
+             {"metro/objects/buildings/officebuilding01.object", LandmarkModel::None}}) {
+        INFO(path);
+        def.meshPath = path;
+        CHECK(landmarkModel(def) == expected);
+    }
+    def.meshPath.clear();
+    def.name = "Tower Bridge";
+    CHECK(landmarkModel(def) == LandmarkModel::TowerBridge);
+    def.name = "BUCKINGHAM_PALACE";
+    CHECK(landmarkModel(def) == LandmarkModel::Buckingham);
+}
+
+TEST_CASE("landmark shows stay visible with accelerated game time") {
+    // Normal 24-minute day: ten real seconds, rather than an easily missed
+    // five-second show. The steady gold has a clear interval between shows.
+    CHECK(landmarkShowAt(23.0f, 180, 1440).sparkle == 1);
+    CHECK(landmarkShowAt(23.0f + 8.0f / 60.0f, 180, 1440).sparkle == 1);
+    CHECK(landmarkShowAt(23.0f + 11.0f / 60.0f, 180, 1440).sparkle == 0);
+    for (float speed : {4.0f, 10.0f}) {
+        CHECK(landmarkShowAt(23.0f, 180, 1440 / speed).sparkle == 1);
+        CHECK(landmarkShowAt(23.39f, 180, 1440 / speed).sparkle == 1);
+        CHECK(landmarkShowAt(23.41f, 180, 1440 / speed).sparkle == 0);
+    }
+    // Without time compression the original five-minute schedule applies.
+    CHECK(landmarkShowAt(23.0f + 4.9f / 60.0f, 180, 86400).sparkle == 1);
+    CHECK(landmarkShowAt(23.0f + 5.1f / 60.0f, 180, 86400).sparkle == 0);
+}
+
+TEST_CASE("New Year landmark celebration follows calendar midnight exactly") {
+    CHECK_FALSE(landmarkShowAt(23.999f, 364).newYear);
+    CHECK(landmarkShowAt(0, 0).newYear);
+    CHECK(landmarkShowAt(0.5f, 0).newYear);
+    CHECK(landmarkShowAt(0.999f, 0).newYear);
+    CHECK(landmarkShowAt(0.999f, 0).sparkle == 1);
+    CHECK_FALSE(landmarkShowAt(1, 0).newYear);
+    CHECK_FALSE(landmarkShowAt(0.5f, 1).newYear);
+    for (float speed : {1.0f, 4.0f, 10.0f}) {
+        CHECK(landmarkShowAt(0.9f, 0, 1440 / speed).newYear);
+        CHECK_FALSE(landmarkShowAt(1.0f, 0, 1440 / speed).newYear);
+    }
+}
+
+TEST_CASE("the main menu's update bar compares versions and speaks the player's language") {
+    using namespace ocim::ui;
+    CHECK(update::clean("v1.0") == "1.0");
+    CHECK(update::clean("V.0.8") == "0.8");
+    CHECK(update::clean("v.0.8.0") == "0.8");
+    CHECK(update::compare("1.0", "0.8") == 1);
+    CHECK(update::compare("0.8", "0.8.0") == 0);
+    CHECK(update::compare("0.9", "0.10") == -1);
+    CHECK(update::compare("0.8", "1") == -1);
+    CHECK(update::current() == "0.8");
+    // Not started in the tests: only this build's version, no network.
+    CHECK(update::state() == update::State::Idle);
+    CHECK(update::text("fr") == "V0.8");
+    const std::string menu = extendMainMenuScript("with ($menuArea = new_control($background)) {\n}\nfunction buttonClick($text, $actionName) {\n}\n");
+    CHECK(menu.find("opencim_update_label(current, MAIN.$language);") != std::string::npos);
+    CHECK(menu.find("Open Cities In Motion by VHSModding") != std::string::npos);
+    CHECK(menu.find("$updateBar") < menu.find("$menuArea = new_control"));
 }

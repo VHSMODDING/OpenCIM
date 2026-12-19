@@ -12,6 +12,10 @@ constexpr float kBraking = 8;        // m/s^2
 constexpr float kPatience = 20;      // seconds at an intersection
 constexpr float kHeadway = 0.6f;     // seconds behind the next car
 constexpr float kFar = 1e6f;
+constexpr float kSpatialCell = 20;
+int spatialCell(float coordinate, float origin, int size) {
+    return std::clamp(static_cast<int>(std::floor((coordinate - origin) / kSpatialCell)), 0, size - 1);
+}
 
 } // namespace
 
@@ -22,6 +26,7 @@ Traffic::Traffic(const RoadNetwork& network, std::vector<Model> models, std::uin
         lengths_.push_back(m.length());
         longest_ = std::max(longest_, lengths_.back());
     }
+    configureSpace();
 }
 
 void Traffic::grow() {
@@ -29,6 +34,53 @@ void Traffic::grow() {
     holders_.resize(network_.lanes().size());
     queues_.resize(network_.lanes().size());
     claims_.resize(network_.lanes().size());
+    configureSpace();
+}
+
+void Traffic::configureSpace() {
+    float maxX = 0, maxZ = 0;
+    spatialX_ = spatialZ_ = 0;
+    for (const auto& segment : network_.segments()) for (const Vec3 p : {segment.from, segment.to}) {
+        spatialX_ = std::min(spatialX_, p.x);
+        spatialZ_ = std::min(spatialZ_, p.z);
+        maxX = std::max(maxX, p.x);
+        maxZ = std::max(maxZ, p.z);
+    }
+    spatialWidth_ = static_cast<int>((maxX - spatialX_) / kSpatialCell) + 1;
+    spatialDepth_ = static_cast<int>((maxZ - spatialZ_) / kSpatialCell) + 1;
+    // Unusually large custom maps still work, with a single catch-all bucket.
+    if (static_cast<std::uint64_t>(spatialWidth_) * spatialDepth_ > 1000000) spatialWidth_ = spatialDepth_ = 1;
+    spatial_.clear();
+    spatial_.resize(static_cast<std::size_t>(spatialWidth_) * spatialDepth_);
+    spatialUsed_.clear();
+    index();
+}
+
+void Traffic::addSpatial(std::uint32_t car, Vec3 point) {
+    const int x = spatialCell(point.x, spatialX_, spatialWidth_), z = spatialCell(point.z, spatialZ_, spatialDepth_);
+    const auto cell = static_cast<std::uint32_t>(z * spatialWidth_ + x);
+    if (spatial_[cell].empty()) spatialUsed_.push_back(cell);
+    spatial_[cell].push_back(car);
+}
+
+bool Traffic::nearby(Vec3 point, float radius, const std::function<bool(std::uint32_t)>& test) const {
+    const int x0 = spatialCell(point.x - radius, spatialX_, spatialWidth_), x1 = spatialCell(point.x + radius, spatialX_, spatialWidth_);
+    const int z0 = spatialCell(point.z - radius, spatialZ_, spatialDepth_), z1 = spatialCell(point.z + radius, spatialZ_, spatialDepth_);
+    for (int z = z0; z <= z1; ++z) for (int x = x0; x <= x1; ++x)
+        for (const auto car : spatial_[static_cast<std::size_t>(z) * spatialWidth_ + x])
+            if (test(car)) return true;
+    return false;
+}
+
+bool Traffic::crossingDanger(Vec3 point) const {
+    return nearby(point, 10, [&](std::uint32_t i) {
+        const Car& c = cars_[i];
+        if (c.speed < 1) return false;
+        const Vec3 d = point - positions_[i];
+        if (d.x * d.x + d.z * d.z > 100) return false;
+        const Vec3 way = network_.direction(c.path[c.at], c.s);
+        return d.x * way.x + d.z * way.z > -1;
+    });
 }
 
 bool Traffic::depart(std::uint32_t driver, std::uint16_t model, std::uint32_t from, std::uint32_t to, Vec3 tint) {
@@ -61,17 +113,20 @@ bool Traffic::depart(std::uint32_t driver, std::uint16_t model, std::vector<std:
     car.tint = tint;
     car.s = network_.segments()[from].length;
     const Vec3 spot = network_.position(from, car.s);
-    for (const Car& other : cars_) {
-        const Vec3 d = network_.position(other.path[other.at], other.s) - spot;
+    if (nearby(spot, std::max(lengths_[model], longest_) + 4, [&](std::uint32_t i) {
+        const Car& other = cars_[i];
+        const Vec3 d = positions_[i] - spot;
         const float room = std::max(lengths_[model], lengths_[other.model]) + 4;
-        if (d.x * d.x + d.z * d.z < room * room && std::abs(d.y) < 3) return false;
-    }
+        return d.x * d.x + d.z * d.z < room * room && std::abs(d.y) < 3;
+    })) return false;
     car.route = std::move(route);
     ++nextId_;
     plan(car);
     onSegment_[from].push_back(static_cast<std::uint32_t>(cars_.size()));
     used_.push_back(from);
     cars_.push_back(std::move(car));
+    positions_.push_back(spot);
+    addSpatial(static_cast<std::uint32_t>(cars_.size() - 1), spot);
     return true;
 }
 
@@ -283,6 +338,9 @@ void Traffic::tryPass(Car& car, float gap) {
 }
 
 void Traffic::index() {
+    for (const auto cell : spatialUsed_) spatial_[cell].clear();
+    spatialUsed_.clear();
+    positions_.resize(cars_.size());
     for (const std::uint32_t s : used_) {
         onSegment_[s].clear();
         queues_[network_.segments()[s].lane] = 0;
@@ -293,6 +351,8 @@ void Traffic::index() {
         onSegment_[s].push_back(i);
         used_.push_back(s);
         queues_[network_.segments()[s].lane] += cars_[i].waiting > 2;
+        positions_[i] = network_.position(s, cars_[i].s);
+        addSpatial(i, positions_[i]);
     }
 }
 

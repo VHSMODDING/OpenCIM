@@ -80,6 +80,7 @@ Simulation::Simulation(const Vfs& vfs, const City& city, const Options& options)
     for (std::uint32_t i = 0; i < city.placements.size(); ++i) itemPlacement_[city.placements[i].item] = i;
 
     network_ = std::make_unique<RoadNetwork>(RoadNetwork::build(vfs, city));
+    world_ = std::make_unique<WorldVehicles>(vfs, city, options.seed * 31 + 5);
     rails_ = std::make_unique<RailLayout>(vfs, city);
     for (const ObjectDef* def : rails_->set().pieces()) {
         railKinds_[def] = static_cast<std::uint16_t>(kinds_.size());
@@ -1295,17 +1296,10 @@ void Simulation::step(float seconds) {
         transit_->repair(b, company_.repairTime());
     }
     stepServices(seconds);
+    world_->step(seconds);
     traffic_->step(seconds);
     pedestrians_->step(seconds, [this](Vec3 p) {
-        for (const Traffic::Car& c : traffic_->cars()) {
-            if (c.speed < 1) continue;
-            const std::uint32_t segment = c.path[c.at];
-            const Vec3 d = p - network_->position(segment, c.s);
-            if (d.x * d.x + d.z * d.z > 100) continue;
-            const Vec3 way = network_->direction(segment, c.s);
-            if (d.x * way.x + d.z * way.z > -1) return true;
-        }
-        return false;
+        return traffic_->crossingDanger(p);
     });
 }
 
@@ -1400,9 +1394,45 @@ std::optional<std::pair<Vec3, float>> Simulation::vehiclePlace(std::uint32_t id)
     return {};
 }
 
+std::size_t Simulation::setWorldVehicles(WorldVehicles::Kind kind, const std::vector<std::vector<std::string>>& compositions) {
+    std::vector<WorldVehicles::Composition> made;
+    for (const auto& names : compositions) {
+        WorldVehicles::Composition c;
+        for (const std::string& written : names) {
+            const bool reversed = written.starts_with("!");
+            const ObjectDef* def = city_.catalog.find(reversed ? written.substr(1) : written);
+            // Paris has an inland river, not a seaport. Keep the tug/barge
+            // compositions supplied by game.script, without its ocean ships.
+            const bool seaShip = kind == WorldVehicles::Kind::Boat && city_.location.region == "france" &&
+                                 def && def->name.starts_with("cargo-ship-");
+            if (!def || seaShip) {
+                c.clear();
+                break;
+            }
+            const auto [it, added] = worldKinds_.try_emplace(def, static_cast<std::uint16_t>(kinds_.size()));
+            if (added) kinds_.push_back({def, {}});
+            WorldVehicles::Unit u;
+            u.kind = it->second;
+            // Models without bumpers in their script: half their length each way (*assumed*).
+            const float half = std::max(1.0f, static_cast<float>(def->length) * city_.map.cellSize / 2);
+            u.front = def->frontOffset > 0 ? def->frontOffset : half;
+            u.rear = def->rearOffset > 0 ? def->rearOffset : half;
+            u.speed = def->speed;
+            u.acceleration = def->acceleration;
+            u.reversed = reversed;
+            c.push_back(u);
+        }
+        if (!c.empty()) made.push_back(std::move(c));
+    }
+    const std::size_t kept = made.size();
+    world_->setCompositions(kind, std::move(made));
+    return kept;
+}
+
 void Simulation::collectAgents() {
     agents_.clear();
     for (const auto& c : traffic_->cars()) traffic_->appendAgents(c, agents_);
+    world_->appendAgents(agents_);
     citizens_->appendParked(*traffic_, agents_);
     for (const auto& p : pedestrians_->people()) {
         Agent a = pedestrians_->agent(p);
@@ -1430,18 +1460,32 @@ void Simulation::collectAgents() {
         if (!stop.built) continue;
         if (!stop.original)
             if (const auto a = stopAgent(i, stop.look)) agents_.push_back(*a);
-        if (stop.queue.empty()) continue;
-        // People queue on the kerb behind the shelter, in rows, and look at the road.
-        const RoadNetwork::StopSite& site = transit_->sites()[i];
-        const Vec3 front = network_->position(site.segment, site.halt), way = network_->direction(site.segment, site.halt);
-        const Vec3 right = normalize(Vec3{-way.z, 0, way.x});
         for (std::size_t k = 0; k < stop.queue.size(); ++k) {
-            const auto& w = stop.queue[k];
-            Vec3 p = front - way * (5.4f + 0.7f * static_cast<float>(k % 8)) + right * (2.2f + 0.8f * static_cast<float>(k / 8 % 4));
-            p.y = site.position.y;
-            agents_.push_back(pedestrians_->standing(w.citizen, w.kind, p, std::atan2(right.x, right.z)));
+            const auto [p, yaw] = queueSpot(i, k);
+            agents_.push_back(pedestrians_->standing(stop.queue[k].citizen, stop.queue[k].kind, p, yaw));
         }
     }
+}
+
+std::pair<Vec3, float> Simulation::queueSpot(std::uint32_t stop, std::size_t k) const {
+    // People queue on the kerb behind the shelter, in rows, and look at the road.
+    const RoadNetwork::StopSite& site = transit_->sites()[stop];
+    const Vec3 front = network_->position(site.segment, site.halt), way = network_->direction(site.segment, site.halt);
+    const Vec3 right = normalize(Vec3{-way.z, 0, way.x});
+    Vec3 p = front - way * (5.4f + 0.7f * static_cast<float>(k % 8)) + right * (2.2f + 0.8f * static_cast<float>(k / 8 % 4));
+    p.y = site.position.y;
+    return {p, std::atan2(right.x, right.z)};
+}
+
+std::optional<Simulation::Waiting> Simulation::waiting(std::uint32_t citizen) const {
+    const auto& stops = transit_->stops();
+    for (std::uint32_t i = 0; i < stops.size(); ++i) {
+        if (!stops[i].built) continue;
+        const auto& queue = stops[i].queue;
+        for (std::size_t k = 0; k < queue.size(); ++k)
+            if (queue[k].citizen == citizen) return Waiting{queueSpot(i, k).first, queue[k].mood()};
+    }
+    return std::nullopt;
 }
 
 GridMap Simulation::saveMap() const {

@@ -42,8 +42,10 @@ struct Timeline {
         std::int8_t brush = 0, radius = 0;
         std::int16_t strength = 0;
         std::vector<std::pair<std::int16_t, std::int16_t>> points;
+        std::uint16_t spare = 0; ///< the two bytes after a stroke's strength or a water cell's x, kept as read
     };
     struct Changes {
+        bool lone = false; ///< an action of its own in the day (a stroke of the ground brush...), not a group
         std::string name;
         std::vector<Action> actions; ///< in the file's order; applied from the last
     };
@@ -57,6 +59,8 @@ struct Timeline {
     std::vector<Day> days;      ///< in the file's order
 
     static Timeline parse(ByteView data);
+    /// The file again: parse(write()) gives the same timeline.
+    Bytes write() const;
     /// The same file, saved at another day.
     static void setSavedDay(Bytes& file, std::uint32_t day);
 

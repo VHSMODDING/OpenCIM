@@ -34,6 +34,8 @@
     X(PFNGLDRAWELEMENTSINSTANCEDPROC, DrawElementsInstanced)   \
     X(PFNGLENABLEVERTEXATTRIBARRAYPROC, EnableVertexAttribArray) \
     X(PFNGLGENBUFFERSPROC, GenBuffers)                         \
+    X(PFNGLTEXIMAGE3DPROC, TexImage3D)                         \
+    X(PFNGLTEXSUBIMAGE3DPROC, TexSubImage3D)                   \
     X(PFNGLGENERATEMIPMAPPROC, GenerateMipmap)                 \
     X(PFNGLGENVERTEXARRAYSPROC, GenVertexArrays)               \
     X(PFNGLGETPROGRAMINFOLOGPROC, GetProgramInfoLog)           \

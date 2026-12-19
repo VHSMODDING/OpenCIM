@@ -2,6 +2,7 @@
 #pragma once
 #include "game/Calendar.h"
 #include "game/City.h"
+#include "game/Terrain.h"
 #include "sim/Simulation.h"
 #include "ui/Scene.h"
 #include "ui/TransitObjects.h"
@@ -37,6 +38,10 @@ public:
     /// onDay). The stops they take away fire forcedDemolish. With `ahead`, also
     /// where the plans of the next days meet a stop of the player, or undefined.
     script::Value applyTimeline(script::Interpreter& in, const Timeline& timeline, std::uint32_t to, std::uint32_t ahead);
+    /// The editor's way, the clock standing still: the days [from, to] of
+    /// the timeline applied to the map as it is now (Timeline::apply), which
+    /// is then loaded again. False when those days change nothing.
+    bool applyToMap(script::Interpreter& in, const Timeline& timeline, std::uint32_t from, std::uint32_t to);
     bool running() const { return ran_; }
     /// The speed of the game: 0 while paused.
     double timeSpeed() const { return timeSpeed_; }
@@ -95,6 +100,8 @@ public:
     /// The car a citizen drives, or the walk under way, if any.
     std::shared_ptr<GridCar> carOf(std::uint32_t citizen);
     std::shared_ptr<GridCharacter> walkerOf(std::uint32_t citizen);
+    /// The citizen standing in the queue of a stop, or null.
+    std::shared_ptr<GridCharacter> waiterOf(std::uint32_t citizen);
     /// The stops, in the order the scripts count them.
     const std::vector<std::shared_ptr<GridStop>>& stops() const { return stops_; }
 
@@ -128,6 +135,11 @@ public:
     /// Where a point of the map (OpenCiM's coordinates) shows in the main
     /// view, in window pixels, or none if it is behind the camera.
     std::optional<std::pair<float, float>> project(Vec3 point) const;
+    /// Where the main view looks from, in map metres.
+    std::optional<Vec3> eye() const {
+        const auto p = projection();
+        return p ? std::optional<Vec3>(p->eye) : std::nullopt;
+    }
     /// Point of the ground under a place of the window.
     std::optional<Vec3> ground(float x, float y) const;
     /// Where the line of sight crosses that height.
@@ -168,6 +180,7 @@ private:
     std::unique_ptr<Simulation> sim_;
     std::shared_ptr<GridLink> link_;
     std::shared_ptr<Stub> citizens_;
+    std::shared_ptr<Stub> world_; ///< $grid.vehicles
     std::shared_ptr<GridLines> lines_;
     std::vector<std::shared_ptr<GridStop>> stops_;
     std::unordered_map<std::uint32_t, std::shared_ptr<GridVehicle>> vehicles_;
@@ -175,6 +188,7 @@ private:
     std::unordered_map<std::uint32_t, std::weak_ptr<GridCitizen>> people_;
     std::unordered_map<std::uint32_t, std::weak_ptr<GridCar>> cars_;             ///< by Traffic id
     std::unordered_map<std::uint32_t, std::weak_ptr<GridCharacter>> characters_; ///< by serial
+    std::unordered_map<std::uint32_t, int> moods_; ///< citizens with a mood, as last told (onCitizenMood)
     std::unordered_map<std::uint32_t, std::shared_ptr<GridPiece>> pieces_; ///< by Simulation::Thing
     std::unordered_map<std::uint32_t, std::shared_ptr<GridPiece>> markers_; ///< by item
     mutable std::uint64_t projected_ = 0; ///< the frame projection_ is for
@@ -212,6 +226,23 @@ private:
 };
 
 /// `$grid.citizens`: counts from OpenCiM's citizens.
+/// `$grid.vehicles`: the city's own trains, planes and boats (WorldVehicles).
+/// game.script's updateERA gives their models; `enabled` lets them come.
+class GridWorldVehicles : public Stub {
+public:
+    GridWorldVehicles(UiEngine& engine, Grid& grid);
+    Value get(script::Interpreter& in, const std::string& name) override;
+    void set(script::Interpreter& in, const std::string& name, const Value& value) override;
+    bool call(script::Interpreter& in, const std::string& name, const std::vector<Value>& args, Value& result) override;
+    /// Gives the simulation what the scripts have set.
+    void apply();
+
+private:
+    Grid& grid_;
+    bool enabled_ = false;
+    std::array<std::vector<std::vector<std::string>>, WorldVehicles::kKinds> compositions_;
+};
+
 class GridCitizens : public Stub {
 public:
     GridCitizens(UiEngine& engine, Grid& grid);
@@ -230,6 +261,44 @@ private:
     std::array<std::optional<float>, kCitizenKinds> significance_;
     std::array<std::optional<CitizenRules::Reasons>, kCitizenKinds> reasons_;
     std::array<std::optional<float>, kVisitKinds> duties_;
+};
+
+/// `new_gridTimeline()`: the changes a map goes through over the years
+/// (`<map>.timeline`, see docs/formats/timeline.md). The game applies them as
+/// days pass; in the editor, the player records what it does in it (its
+/// `timeline`, set by timebar.script) and the time bar lists, takes away and
+/// saves the actions of the day it is at.
+class GridTimeline : public Stub {
+public:
+    explicit GridTimeline(UiEngine& engine) : Stub(engine, "gridTimeline") { visible = true; }
+    Value get(script::Interpreter& in, const std::string& name) override;
+    void set(script::Interpreter& in, const std::string& name, const Value& value) override;
+    bool call(script::Interpreter& in, const std::string& name, const std::vector<Value>& args, Value& result) override;
+
+    // What the editor records on currentDay, as the engine's player does.
+    /// FUN_10102c60: a group named for the tool ("%8" a road, "%9 <object>"...)
+    /// that the next actions go in until end(); groups opened inside it count.
+    void begin(const std::string& name);
+    /// FUN_10102350: an action, in the open group or else on its own in the
+    /// day (then onChange). The newest comes first, as in the files.
+    void add(Timeline::Action action);
+    /// FUN_101015d0: closes the group; one left empty goes away. onChange.
+    void end();
+    /// FUN_10102480: a cell of a ground brush stroke. It goes on the stroke
+    /// under way when kind, radius and strength are the same.
+    void stroke(int kind, int radius, int x, int strength, int z);
+
+private:
+    /// The day the editor is at, made when `make`.
+    Timeline::Day* today(bool make);
+    void changed();
+
+    std::int64_t currentDay_ = 0;
+    std::optional<Timeline> timeline_;
+    bool edited_ = false;   ///< changed since read: applyChanges works on the map
+    bool open_ = false;     ///< a group is open, the first of today's
+    int nested_ = 0;        ///< groups opened inside it
+    bool stroking_ = false; ///< the newest action is a stroke that goes on
 };
 
 /// `new_gridPlayer(desktop)` and `new_editor(desktop)`: the control over the
@@ -252,8 +321,33 @@ public:
     std::uint32_t plannedStopSite() const { return project_.site; }
 
 private:
-    enum Mode : std::int64_t { kSelect = 1, kLayTrack = 6, kPlace = 7, kRemove = 8, kAddStop = 9, kCreateStop = 10, kLayRails = 17, kRename = 20 }; ///< GRIDMODE_*
-    bool builds() const { return mode_ == kLayTrack || mode_ == kPlace || mode_ == kCreateStop || mode_ == kLayRails; }
+    enum Mode : std::int64_t {
+        kSelect = 1, kShift = 2, kLevel = 3, kSoften = 4, kLayRoad = 5, kLayTrack = 6, kPlace = 7, kRemove = 8, kAddStop = 9, kCreateStop = 10,
+        kBridge = 11, kTunnel = 12, kWater = 13, kTrees = 14, kPave = 15, kField = 16, kLayRails = 17, kLayAlley = 18, kRuin = 19, kRename = 20
+    }; ///< GRIDMODE_*
+    /// The traffic menu's tools: roads, alleys, the railway (GRIDMODE_LAY_TRACK
+    /// with GRIDTRACK_DOUBLE), bridges and tunnels.
+    bool laysWays() const {
+        return mode_ == kLayRoad || mode_ == kLayAlley || mode_ == kBridge || mode_ == kTunnel || (mode_ == kLayTrack && toolMode() == 6);
+    }
+    std::int64_t toolMode() const;
+    bool builds() const { return mode_ == kLayTrack || mode_ == kPlace || mode_ == kCreateStop || mode_ == kLayRails || laysWays(); }
+    /// The map editor's ground tools (game/Terrain.h).
+    bool shapes() const {
+        return mode_ == kShift || mode_ == kLevel || mode_ == kSoften || mode_ == kWater || mode_ == kTrees || mode_ == kPave || mode_ == kField || mode_ == kRuin;
+    }
+    /// A ground tool where the pointer is (FUN_100fb460): shows its brush
+    /// there and, while a button is down, works. `again`: also on the same cell.
+    void shape(bool again = false);
+    /// Takes the brush away from the ground.
+    void hideBrush();
+    /// Raise and lower, ruin: done again from where the button went down,
+    /// by how far the pointer went up or down since.
+    void reshape();
+    /// GRIDMODE_GROW_TREES: plants (dragging up) or fells (down) trees of toolObject around where the button went down.
+    void growTrees(int strength);
+    /// The cells of the ground tools changed: the view draws them again.
+    void reshaped(const terrain::Area& area);
     /// Another tool starts with nothing chosen, then onModeChange is fired.
     void setMode(std::int64_t mode);
     /// What the tool is on, null: nothing. The add stop tool tries the stop on its line.
@@ -261,6 +355,10 @@ private:
     /// Takes a tried stop off the line again.
     void untry();
     bool apply();
+    /// The editor's timeline the tools record in (`timeline`, set by timebar.script), or null.
+    std::shared_ptr<GridTimeline> timeline() const;
+    /// The name of the group of actions the tool records; `removed`: what the bulldozer took.
+    std::string actionName(const std::string& removed) const;
     /// What a tool would do where the pointer is, and what it shows.
     struct Project {
         std::uint32_t site = Transit::kNone;     ///< create stop
@@ -279,6 +377,7 @@ private:
     Project projectStop() const;
     Project projectRails() const;
     Project projectTracks() const;
+    Project projectRoad() const;
     Project projectStation() const;
     Project projectRemoval(Simulation::Thing thing) const;
     /// The renaming tool: the object under the pointer, told with onHoverRename.
@@ -306,6 +405,18 @@ private:
     bool tried_ = false;
     std::vector<std::uint32_t> stopsBefore_;
     bool closedBefore_ = false;
+    // The ground tools.
+    std::optional<std::pair<int, int>> brush_; ///< the cell the brush is shown on
+    int brushSize_ = 0;
+    std::pair<int, int> pressCell_{};          ///< where the left button went down
+    float pressY_ = 0, lastY_ = 0;             ///< the pointer's height then, and at the last move
+    bool rightDown_ = false;
+    int level_ = 0;                            ///< the height the levelling tool brings the ground to
+    int strength_ = 0;                         ///< of the raise and lower or ruin stroke under way
+    std::vector<GridMap::Cell> before_;        ///< the ground before that stroke
+    std::array<int, 4> beforeArea_{};          ///< x0, z0, x1, z1 of before_
+    std::unordered_map<std::uint64_t, Simulation::Thing> trees_; ///< by cell, while growing trees
+    Random terrainRandom_{20};
 };
 
 /// `new_tracerControl` and `new_pinControl`: a control that follows a thing
@@ -316,6 +427,13 @@ public:
     TracerControl(UiEngine& engine, std::string name) : Control(engine, std::move(name)) {}
     void follow() override;
     void pointerMoved() override;
+    /// enableFade(a, b, c, d): seen only between a and d metres from the
+    /// camera, fading in from a to b and out from c to d (ui.script, the
+    /// moods over people: 0, 10, 300, 320).
+    bool call(script::Interpreter& in, const std::string& name, const std::vector<Value>& args, Value& result) override;
+
+private:
+    std::optional<std::array<float, 4>> fade_;
 };
 
 /// `new_mapControl`: the small map. Its picture shows the whole city.

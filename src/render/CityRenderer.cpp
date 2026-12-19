@@ -6,6 +6,7 @@
 #include "formats/Material.h"
 #include "formats/ObjectMesh.h"
 #include "formats/Skeleton.h"
+#include "game/Foundation.h"
 #include "game/WalkCycle.h"
 
 #include <cstddef>
@@ -26,6 +27,19 @@ constexpr const char* kGroundTextures[] = {
     "concreteplates04"};
 static_assert(std::size(kGroundTextures) == CityRenderer::kGroundTextureCount);
 
+bool cathedralModel(const std::string& identity) {
+    return identity.find("cathedral") != std::string::npos ||
+           identity.find("notre") != std::string::npos || identity.find("st_isaacs") != std::string::npos;
+}
+
+bool worldCabinModel(const std::string& path) {
+    const std::string identity = toLower(path);
+    return identity.find("/vehicles/") != std::string::npos &&
+           (identity.find("passenger-carriage") != std::string::npos || identity.find("el-train") != std::string::npos ||
+            identity.find("aircraft") != std::string::npos || identity.find("ship") != std::string::npos ||
+            identity.find("boat") != std::string::npos);
+}
+
 constexpr const char* kCommon = R"(
 uniform mat4 uViewProjection;
 uniform vec3 uEye;
@@ -36,6 +50,7 @@ uniform vec3 uToSun;
 uniform vec3 uSunColor;
 uniform vec3 uAmbient;
 uniform float uDarkness;
+uniform float uWet;       // wetness of the ground, 0 to 1
 uniform mat4 uShadowMatrix;
 uniform sampler2DShadow uShadowMap;
 uniform bool uShadows;
@@ -60,27 +75,34 @@ vec3 emergencyLighting(vec3 position, vec3 normal) {
     return result;
 }
 
-// A spatial field of two nearby light sources, built once from placed lamps.
+// A spatial field of four nearby light sources, built once from placed lamps.
 // Lighting is evaluated in world space against the actual surface normal.
 vec3 streetLighting(vec3 position, vec3 normal) {
     if (!uStreetLights) return vec3(0.0);
     ivec2 size = textureSize(uStreetLightMap, 0);
-    int width = size.x / 2;
+    int width = size.x / 4;
     ivec2 cell = ivec2(floor(position.xz / uStreetLightCell));
     if (any(lessThan(cell, ivec2(0))) || cell.x >= width || cell.y >= size.y) return vec3(0.0);
     vec3 result = vec3(0.0);
-    for (int i = 0; i < 2; ++i) {
+    for (int i = 0; i < 4; ++i) {
         vec4 lamp = texelFetch(uStreetLightMap, cell + ivec2(i * width, 0), 0);
         float radius = abs(lamp.w);
         if (radius < 0.1) continue;
         vec3 delta = lamp.xyz - position;
         float distance = length(delta);
         vec3 direction = delta / max(distance, 0.1);
-        float falloff = (1.0 - smoothstep(radius * 0.45, radius, distance)) *
-                        min(1.5, radius * radius * 0.25 / (distance * distance + radius * radius * 0.06));
-        float down = smoothstep(-0.12, 0.35, direction.y);
-        vec3 colour = lamp.w > 0.0 ? vec3(1.0, 0.72, 0.40) : vec3(1.0, 0.91, 0.74);
+        // A broad downward beam with a continuous penumbra and a soft range
+        // cutoff; no hard-edged disc at the boundary of the pool.
+        float edge = max(0.0, 1.0 - pow(distance / radius, 4.0));
+        float falloff = edge * edge * 1.65 / (1.0 + distance * distance * 0.045);
+        float down = smoothstep(0.05, 0.72, direction.y);
+        vec3 colour = lamp.w > 0.0 ? vec3(1.0, 0.66, 0.32) : vec3(1.0, 0.88, 0.68);
         result += colour * falloff * down * max(dot(normal, direction), 0.0);
+        // Wet roads catch an elongated reflection below each real source.
+        vec3 view = normalize(uEye - position);
+        vec3 halfway = normalize(direction + view);
+        float sheen = pow(max(dot(normal, halfway), 0.0), 48.0);
+        result += colour * sheen * falloff * down * uWet * 2.4 * smoothstep(0.4, 0.9, normal.y);
     }
     return result * uDarkness;
 }
@@ -111,7 +133,6 @@ vec3 applyFog(vec3 color, vec3 position) {
 }
 
 // The weather on surfaces (OpenCiM's own, all 0 as the original).
-uniform float uWet;       // of the ground, 0 to 1
 uniform float uSnowCover; // 0 to 1
 uniform vec4 uSeason;     // spring, autumn, bare, dry
 float hash12(vec2 p) {
@@ -260,6 +281,7 @@ uniform bool uTree;     // the leaves follow the seasons
 uniform float uSnowy;   // how much snow it takes: 1 buildings, less on ways
 uniform bool uWindows;  // actual glass islands, derived from the specular map
 uniform bool uRoadVehicle;
+uniform bool uVehicleSurface;
 uniform bool uEmergencyVehicle;
 uniform int uBeaconCount;
 uniform vec4 uBeaconRects[8];
@@ -268,19 +290,29 @@ uniform bool uBeaconRotating;
 uniform float uTime;
 uniform bool uVehicleFallback;
 uniform bool uCabinFallback;
+uniform int uCabinKind;
 uniform bool uStreetFixture;
+uniform bool uDoubleLamp;
+uniform vec3 uLampAnchorSecond;
 uniform vec3 uLampAnchor;
 uniform float uLampRadius;
 uniform float uEmissionScale;
+uniform bool uCathedral;
+uniform bool uNotreDame;
 uniform bool uStation;
 uniform vec2 uStationAxis;
 uniform vec2 uStationLamp; // offset from the track and height above the platform
 uniform bool uMonument;
 uniform bool uAmusement;
 uniform bool uEiffel;        // the Eiffel Tower, lit at night as the real one
+uniform int uLandmark;       // LandmarkModel: 2 Westminster, 3 Buckingham, 4 Tower Bridge
+uniform int uProjectorCount;
+uniform vec4 uProjectorPosition[32]; // local source, finite range
+uniform mat4 uProjectorMatrix[32];
+uniform vec3 uProjectorColour[32], uProjectorFestive[32];
+uniform sampler2DShadow uProjectorShadows;
 uniform int uLandmarkLight;  // 1 floodlights, 2 golden lighting
-uniform bool uLandmarkBeacon;
-uniform float uSparkle;
+uniform bool uNewYear;
 uniform float uLandmarkTop;  // height of the model
 uniform float uWindowShare;  // share of windows lit at night
 uniform vec3 uVehicleMin, uVehicleMax;
@@ -308,6 +340,69 @@ float beaconPulse(float phase, bool rotating) {
     if (rotating) return 0.15 + 0.85 * pow(max(0.0, cos(phase * 6.283185)), 2.0);
     return 1.0 - smoothstep(0.12, 0.19, phase) + smoothstep(0.22, 0.25, phase) * (1.0 - smoothstep(0.36, 0.43, phase));
 }
+// Projectors sit around the legs and below the decks, pointing up through
+// the ironwork. Local point/cone lighting preserves the material, the surface
+// normals and the occlusion instead of adding a uniform gold emission.
+vec3 eiffelFloodlights(vec3 position, vec3 normal) {
+    vec3 result = vec3(0.0);
+    float top = max(uLandmarkTop, 1.0);
+    for (int level = 0; level < 12; ++level) {
+        float h = 0.012 + float(level) * 0.075;
+        float width = top * (0.0145 + 0.18 * pow(1.0 - h, 3.0));
+        float above = min(0.91, h + 0.15);
+        float targetWidth = top * (0.0145 + 0.18 * pow(1.0 - above, 3.0));
+        vec3 colour = mix(vec3(1.0, 0.77, 0.25), vec3(1.0, 0.94, 0.44), h);
+        if (uNewYear) colour = mix(vec3(1.0, 0.085, 0.40), vec3(0.50, 0.16, 1.0), float(level & 1));
+        for (int corner = 0; corner < 4; ++corner) {
+            vec2 side = vec2((corner & 1) == 0 ? -1.0 : 1.0, (corner & 2) == 0 ? -1.0 : 1.0);
+            vec3 source = vec3(side.x * (width + top * 0.012), top * h, side.y * (width + top * 0.012));
+            vec3 target = vec3(side.x * targetWidth, above * top, side.y * targetWidth);
+            vec3 delta = position - source;
+            float d = length(delta);
+            vec3 ray = delta / max(d, 0.1);
+            float cone = smoothstep(0.48, 0.90, dot(ray, normalize(target - source)));
+            // A little spill below each projector lights the deck it stands
+            // on; the main shaft remains directed up the structure.
+            cone = max(cone, 0.12 * (1.0 - smoothstep(top * 0.025, top * 0.07, d)));
+            float scale = top * 0.065;
+            float falloff = scale * scale / (scale * scale + d * d);
+            falloff *= 1.0 - smoothstep(top * 0.22, top * 0.43, d);
+            float diffuse = max(dot(normal, -ray), 0.0);
+            result += colour * cone * falloff * sqrt(diffuse) * 3.8;
+        }
+    }
+    return result;
+}
+
+// Local projector shadow maps are rendered once from the actual landmark mesh.
+// Each fixture has its own position, aim, beam width and colour: neighbouring
+// walls and cornices occlude it instead of inheriting a facade-wide tint.
+vec3 londonFloodlights(vec3 position, vec3 normal) {
+    vec3 result = vec3(0.0);
+    for (int i = 0; i < uProjectorCount; ++i) {
+        vec3 delta = uProjectorPosition[i].xyz - position;
+        float d = length(delta);
+        float range = uProjectorPosition[i].w;
+        if (d >= range) continue;
+        float incidence = max(dot(normal, delta / max(d, 0.1)), 0.0);
+        if (incidence <= 0.0) continue;
+        vec4 clip = uProjectorMatrix[i] * vec4(position + normal * 0.035, 1.0);
+        if (clip.w <= 0.0) continue;
+        vec3 p = clip.xyz / clip.w;
+        float radius = length(p.xy);
+        if (radius >= 1.0 || abs(p.z) >= 1.0) continue;
+        float beam = 1.0 - smoothstep(0.36, 1.0, radius);
+        vec2 tile = vec2(float(i % 8), float(i / 8));
+        vec2 uv = (tile + clamp(p.xy * 0.5 + 0.5, vec2(0.002), vec2(0.998))) / vec2(8.0, 4.0);
+        float visibility = texture(uProjectorShadows, vec3(uv, p.z * 0.5 + 0.5 - 0.00025));
+        float attenuation = 1.0 / (1.0 + d * d / (range * range * 0.10));
+        attenuation *= 1.0 - smoothstep(range * 0.65, range, d);
+        vec3 colour = uNewYear && uLandmark == 2 ? uProjectorFestive[i] : uProjectorColour[i];
+        result += colour * beam * visibility * incidence * attenuation * 2.0;
+    }
+    return result;
+}
+
 void main() {
     vec4 texel = texture(uDiffuse, uSwapUv ? vUv2 : vUv);
     vec4 color = texel * vec4(uColor, 1.0);
@@ -349,6 +444,7 @@ void main() {
         color.rgb = mix(color.rgb, dayGlass, glass * interior * (1.0 - uDarkness) * 0.85);
     }
     vec3 normal = flatNormal;
+    vec3 localNormal = normalize(gl_FrontFacing ? vLocalNormal : -vLocalNormal);
     if ((uMaps & 1) != 0) {
         // The meshes have no tangents: derive them from the texture coordinates.
         vec3 px = dFdx(vPosition), py = dFdy(vPosition);
@@ -359,6 +455,10 @@ void main() {
         if (size > 0.0) {
             vec3 n = texture(uNormal, uv).rgb * 2.0 - 1.0;
             normal = normalize(mat3(tangent * inversesqrt(size), -bitangent * inversesqrt(size), flatNormal) * vec3(n.xy, max(n.z, 0.2)));
+            vec3 la = cross(dFdy(vLocal), localNormal), lb = cross(localNormal, dFdx(vLocal));
+            vec3 lt = la * tx.x + lb * ty.x, lbt = la * tx.y + lb * ty.y;
+            float ls = max(dot(lt, lt), dot(lbt, lbt));
+            if (ls > 0.0) localNormal = normalize(mat3(lt * inversesqrt(ls), -lbt * inversesqrt(ls), localNormal) * vec3(n.xy, max(n.z, 0.2)));
         }
     }
     float sun = sunlight(vPosition, flatNormal);
@@ -376,18 +476,57 @@ void main() {
         lit += (color.rgb * 0.8 + vec3(0.12)) * emergencyLighting(vPosition, flatNormal);
         if ((uMaps & 2) != 0) {
             vec3 halfway = normalize(uToSun + normalize(uEye - vPosition));
-            lit += texture(uSpecular, uv).rgb * uSunColor * (pow(max(dot(normal, halfway), 0.0), 40.0) * sun * 0.6) * (1.0 - snow);
+            // Broaden highlights that are smaller than a pixel instead of
+            // letting a moving car switch between a white glint and darkness.
+            vec3 nx = dFdx(normal), ny = dFdy(normal);
+            float exponent = uVehicleSurface ? 40.0 / (1.0 + 40.0 * max(dot(nx, nx), dot(ny, ny))) : 40.0;
+            float highlight = pow(max(dot(normal, halfway), 0.0), exponent) * (exponent / 40.0);
+            lit += texture(uSpecular, uv).rgb * uSunColor * (highlight * sun * 0.6) * (1.0 - snow);
         }
         lit += wetShine(vPosition, flatNormal, wet) * (1.0 - snow);
+        if (uVehicleSurface) {
+            // Keep reflected light below clipping, preserving the paint hue.
+            // Lamps are added afterwards: a bright roof is not a light source.
+            float peak = max(lit.r, max(lit.g, lit.b));
+            if (peak > 0.65) {
+                float exposed = 0.65 + 0.25 * (1.0 - exp(-(peak - 0.65) / 0.25));
+                lit *= exposed / peak;
+            }
+        }
         lit += emission * uEmissionScale * (uRoadVehicle ? step(0.5, vLights) : 1.0);
         lit += beacon * beaconFlash * 2.8;
-        if (uWindows && (uMaps & 4) == 0 && uDarkness > 0.0 && glass > 0.0) {
+        if (uWindows && ((uMaps & 4) == 0 || uCathedral) && uDarkness > 0.0 && glass > 0.0) {
             // Group nearby panes into rooms using the facade's coordinates.
             vec3 wall = abs(vLocalNormal.x) > abs(vLocalNormal.z) ? vLocal.zyx : vLocal.xyz;
             vec2 room = floor(vec2(wall.x / 2.8, wall.y / 3.2));
             float choice = hash12(floor(vOrigin.xz * 0.37) + room * vec2(17.13, 31.7) + vec2(wall.z > 0.0 ? 11.0 : 0.0));
-            float lit_ = step(choice, uWindowShare);
+            float lit_ = (uStation || uCathedral) ? 1.0 : step(choice, uWindowShare);
             vec3 lamp = mix(vec3(1.0, 0.65, 0.29), vec3(0.94, 0.91, 0.77), hash12(room + 2.7));
+            if (uCathedral) {
+                // Small jewel-coloured pieces inside the actual glass mask.
+                // Local facade coordinates keep the pattern fixed as the eye moves.
+                vec2 pane = vec2(wall.x + wall.y * 0.45, wall.y - wall.x * 0.45) * vec2(0.95, 0.85);
+                vec2 cell = floor(pane);
+                float jewel = fract(cell.x * 0.23 + cell.y * 0.37);
+                // The Paris atlas also contains three rose windows. Follow
+                // their concentric rings and petals instead of a square grid.
+                if (uNotreDame) {
+                    vec3 roses[3] = vec3[3](vec3(0.871, 0.071, 0.057), vec3(0.769, 0.130, 0.037), vec3(0.054, 0.734, 0.034));
+                    for (int i = 0; i < 3; ++i) {
+                        vec2 rose = (fract(uv) - roses[i].xy) / roses[i].z;
+                        if (length(rose) > 1.0) continue;
+                        pane = vec2((atan(rose.y, rose.x) + 3.141593) * 12.0 / 6.283185, length(rose) * 4.0);
+                        float petal = floor(pane.x);
+                        jewel = fract(abs(petal - 5.5) * 0.28 + floor(pane.y) * 0.37);
+                    }
+                }
+                lamp = jewel < 0.25 ? vec3(0.92, 0.055, 0.13) :
+                       jewel < 0.52 ? vec3(0.46, 0.10, 0.85) : vec3(0.09, 0.26, 0.95);
+                vec2 edge = min(fract(pane), 1.0 - fract(pane));
+                vec2 aa = max(fwidth(pane), vec2(0.002));
+                float lead = smoothstep(0.025, 0.025 + aa.x, edge.x) * smoothstep(0.025, 0.025 + aa.y, edge.y);
+                lamp *= 0.25 + 1.35 * lead;
+            }
             // Retain the texture's frame and shading instead of painting solid squares.
             float detail = 0.72 + 0.85 * dot(texel.rgb, vec3(0.299, 0.587, 0.114));
             lit += lamp * glass * lit_ * uDarkness * detail;
@@ -406,19 +545,20 @@ void main() {
             float frontOn = mod(vLights, 2.0), rearOn = mod(floor(vLights * 0.5), 2.0);
             lit += uDarkness * low * side * (vec3(0.95, 0.85, 0.63) * whiteLens * front * frontOn + vec3(0.80, 0.035, 0.015) * redLens * rear * rearOn);
         }
-        if (uCabinFallback && vLights > 0.0) {
+        if (uCabinFallback && mod(floor(vLights / 4.0), 2.0) > 0.5) {
             // The native specular maps distinguish window glass from the
             // painted sides on the public transport models, including DLCs.
             vec3 p = (vLocal - uVehicleMin) / max(uVehicleMax - uVehicleMin, vec3(0.01));
             vec3 spec = texture(uSpecular, uv).rgb;
-            float sides = smoothstep(0.25, 0.65, abs(vLocalNormal.x));
-            float passengerArea = smoothstep(0.08, 0.20, p.z) * (1.0 - smoothstep(0.88, 0.98, p.z));
-            float glass = smoothstep(0.58, 0.84, min(spec.r, min(spec.g, spec.b))) *
-                          smoothstep(0.32, 0.50, p.y) * sides * passengerArea *
-                          (1.0 - smoothstep(0.25, 0.65, abs(vLocalNormal.y)));
-            // Passenger compartments are illuminated, while the driver's
-            // windscreen stays dark to preserve visibility of the road.
-            lit += vec3(0.88, 0.77, 0.56) * glass * uDarkness * (0.22 + 0.80 * dot(texel.rgb, vec3(0.299, 0.587, 0.114)));
+            float sides = uCabinKind == 1 ? 1.0 : smoothstep(0.25, 0.65, uCabinKind == 2 ? max(abs(vLocalNormal.x), abs(vLocalNormal.z)) : abs(vLocalNormal.x));
+            float passengerArea = uCabinKind == 2 ? 1.0 : smoothstep(0.08, 0.20, p.z) * (1.0 - smoothstep(0.88, 0.98, p.z));
+            float specularGlass = smoothstep(uCabinKind == 1 ? 0.68 : 0.35, uCabinKind == 1 ? 0.88 : 0.55, min(spec.r, min(spec.g, spec.b)));
+            float cabinHeight = uCabinKind == 1 ? smoothstep(0.08, 0.20, p.y) : smoothstep(0.25, 0.40, p.y);
+            float glass = specularGlass * cabinHeight * sides * passengerArea *
+                          (uCabinKind == 1 ? 1.0 : (1.0 - smoothstep(0.25, 0.65, abs(vLocalNormal.y))));
+            // Warm passenger compartments, with land-vehicle windscreens
+            // excluded by the side and passenger-area masks above.
+            lit += vec3(1.0, 0.83, 0.57) * glass * uDarkness * (0.65 + 0.65 * dot(texel.rgb, vec3(0.299, 0.587, 0.114)));
         }
         if (uStation && uDarkness > 0.0) {
             float material = dot(texel.rgb, vec3(0.299, 0.587, 0.114));
@@ -431,7 +571,8 @@ void main() {
             float vertical = vLocal.y - uStationLamp.y;
             float pool = 1.0 - smoothstep(2.0, 9.5, length(vec3(span, lateral, vertical)));
             float belowLamp = 1.0 - smoothstep(-0.15, 1.0, vertical);
-            float lighting = 0.20 + (0.25 + 2.0 * pool) * belowLamp;
+            float platform = 1.0 - smoothstep(uStationLamp.y + 0.2, uStationLamp.y + 1.2, vLocal.y);
+            float lighting = pool * belowLamp * platform * (0.25 + 1.25 * max(flatNormal.y, 0.0));
             lit += vec3(1.0, 0.88, 0.66) * material * lighting * uDarkness;
         }
         if (uMonument && uDarkness > 0.0 && vLocal.y > 0.4) {
@@ -440,30 +581,29 @@ void main() {
             float uplight = 0.35 + 0.65 * exp(-max(vLocal.y, 0.0) * 0.045);
             lit += vec3(1.0, 0.82, 0.58) * material * facade * uplight * uDarkness * 1.25;
         }
-        if (uEiffel && uDarkness > 0.0 && vLocal.y > 2.5) { // the ground of its square stays dark
-            float h = clamp(vLocal.y / max(uLandmarkTop, 1.0), 0.0, 1.0);
-            float luminance = dot(texel.rgb, vec3(0.299, 0.587, 0.114));
-            vec3 cell = floor(vLocal / vec3(5.0, 7.0, 5.0));
-            vec3 offset = fract(vLocal / vec3(5.0, 7.0, 5.0)) - 0.5;
-            float fixture = 1.0 - smoothstep(0.06, 0.19, length(offset));
-            float pool = (1.0 - smoothstep(0.12, 0.80, length(offset))) * (0.35 + 0.65 * abs(vLocalNormal.y));
-            float platforms = exp(-abs(h - 0.28) * 75.0) + exp(-abs(h - 0.56) * 85.0);
+        if (uEiffel && uDarkness > 0.0) {
+            vec3 localNormal = normalize(gl_FrontFacing ? vLocalNormal : -vLocalNormal);
+            float occlusion = texture(uOcclusion, uSwapUv ? vUv : vUv2).r;
+            vec3 lux = eiffelFloodlights(vLocal, localNormal);
             float strength = uLandmarkLight == 2 ? 1.0 : 0.55;
-            lit += vec3(1.0, 0.66, 0.24) * (0.18 + luminance) * (pool * 1.4 + platforms * 0.65) * strength * uDarkness;
-            lit += vec3(1.0, 0.78, 0.42) * fixture * 2.5 * uDarkness;
-            if (uSparkle > 0.0) {
-                float seed = hash12(cell.xz + vec2(cell.y * 17.31, cell.y * 3.7));
-                float flash = hash12(vec2(seed * 91.7, floor(uTime * 8.0 + seed * 8.0)));
-                lit += vec3(1.0, 0.98, 0.92) * fixture * step(0.84, flash) * 5.0 * uSparkle * uDarkness;
-            }
-            if (uLandmarkBeacon && h > 0.955) {
-                // The beacon's four beams turn once a minute: bright when one faces the eye.
-                vec2 toEye = normalize((uEye - vPosition).xz);
-                float angle = atan(toEye.y, toEye.x) - uTime * 6.283185 / 60.0;
-                float facing = pow(max(0.0, cos(angle * 4.0)), 24.0);
-                lit += vec3(1.0, 0.96, 0.85) * (0.6 + 9.0 * facing) * uDarkness;
-            }
+            // Brown painted iron reflects the projectors' light. Dark beams
+            // and shadowed recesses keep their original texture and depth.
+            vec3 reflected = color.rgb * lux * (0.22 + 0.78 * occlusion) * strength;
+            // Compress bright projector hotspots gently instead of clipping
+            // the texture and lattice edges to flat yellow or magenta.
+            lit += (reflected / (vec3(1.0) + reflected)) * uDarkness;
         }
+        if (uProjectorCount > 0 && uDarkness > 0.0) {
+            float occlusion = texture(uOcclusion, uSwapUv ? vUv : vUv2).r;
+            vec3 lux = londonFloodlights(vLocal, localNormal);
+            float strength = uLandmarkLight == 2 ? 1.0 : 0.55;
+            vec3 reflected = color.rgb * lux * (0.18 + 0.82 * occlusion) * strength;
+            // A shared exposure preserves hue and detail in white stone;
+            // per-channel compression would bleach coloured light to white.
+            float peak = max(reflected.r, max(reflected.g, reflected.b));
+            lit += reflected / (1.0 + peak) * uDarkness;
+        }
+
         if (uAmusement && uDarkness > 0.0) {
             vec3 bulbCell = floor(vLocal * 2.0);
             vec3 bulbOffset = fract(vLocal * 2.0) - 0.5;
@@ -473,7 +613,9 @@ void main() {
         }
         if (uStreetFixture) {
             // Light up the lantern itself at the bulb, not the whole pole.
-            float nearBulb = 1.0 - smoothstep(0.22, 0.65, length(vLocal - uLampAnchor));
+            float bulbDistance = length(vLocal - uLampAnchor);
+            if (uDoubleLamp) bulbDistance = min(bulbDistance, length(vLocal - uLampAnchorSecond));
+            float nearBulb = 1.0 - smoothstep(0.22, 0.65, bulbDistance);
             vec3 lamp = uLampRadius > 0.0 ? vec3(1.0, 0.72, 0.40) : vec3(1.0, 0.91, 0.74);
             lit += lamp * nearBulb * uDarkness * (0.55 + 0.85 * max(texel.r, max(texel.g, texel.b)));
         }
@@ -482,6 +624,15 @@ void main() {
     lit = mix(lit, vOverlay.rgb, vOverlay.a); // a data mode's colour (FUN_100ec350)
     oColor = vec4(uGlow ? lit : applyFog(lit, vPosition), color.a * uOpacity);
 }
+)";
+
+constexpr const char* kProjectorVertex = R"(
+layout(location = 0) in vec3 aPosition;
+uniform mat4 uViewProjection;
+void main() { gl_Position = uViewProjection * vec4(aPosition, 1.0); }
+)";
+constexpr const char* kProjectorFragment = R"(
+void main() {}
 )";
 
 constexpr const char* kShadowFragment = R"(
@@ -510,19 +661,16 @@ layout(location = 0) in vec2 aCell;
 uniform isampler2D uHeight;
 uniform vec2 uChunk;
 uniform float uCellSize;
-uniform float uDrop;
 out vec3 vPosition;
 out vec3 vNormal;
-out vec3 vStreetLight;
 float heightAt(ivec2 c) {
     return float(texelFetch(uHeight, clamp(c, ivec2(0), textureSize(uHeight, 0) - 1), 0).r) * (3.0 / 256.0);
 }
 void main() {
     ivec2 c = min(ivec2(uChunk + aCell), textureSize(uHeight, 0));
-    vPosition = vec3(float(c.x) * uCellSize, heightAt(c) - uDrop, float(c.y) * uCellSize);
+    vPosition = vec3(float(c.x) * uCellSize, heightAt(c), float(c.y) * uCellSize);
     vNormal = vec3(heightAt(c - ivec2(1, 0)) - heightAt(c + ivec2(1, 0)), 2.0 * uCellSize,
                    heightAt(c - ivec2(0, 1)) - heightAt(c + ivec2(0, 1)));
-    vStreetLight = streetLighting(vPosition, normalize(vNormal));
     gl_Position = uViewProjection * vec4(vPosition, 1.0);
 }
 )";
@@ -530,13 +678,13 @@ void main() {
 constexpr const char* kTerrainFragment = R"(
 in vec3 vPosition;
 in vec3 vNormal;
-in vec3 vStreetLight;
 out vec4 oColor;
 uniform usampler2D uAttributes; // r: cell attributes, g: paved triangles
-uniform sampler2D uGround[14];
+uniform sampler2DArray uGround;
+uniform sampler2D uFoundationTexture;
 uniform float uCellSize;
-uniform bool uLower;
 uniform bool uUnderground;
+uniform bool uFoundation;
 
 float wear(ivec2 c) {
     uint a = texelFetch(uAttributes, clamp(c, ivec2(0), textureSize(uAttributes, 0) - 1), 0).r;
@@ -557,21 +705,22 @@ float snowBank(ivec2 cell, vec2 withinCell) {
 }
 vec3 yard(uint kind, vec2 uv) {
     switch (kind) {
-    case 0u: return texture(uGround[6], uv).rgb;
-    case 1u: return texture(uGround[7], uv).rgb;
-    case 2u: return texture(uGround[8], uv).rgb;
-    case 3u: return texture(uGround[9], uv).rgb;
-    case 4u: return texture(uGround[10], uv).rgb;
-    case 5u: return texture(uGround[11], uv).rgb;
-    case 6u: return texture(uGround[12], uv).rgb;
+    case 0u: return texture(uGround, vec3(uv, 6.0)).rgb;
+    case 1u: return texture(uGround, vec3(uv, 7.0)).rgb;
+    case 2u: return texture(uGround, vec3(uv, 8.0)).rgb;
+    case 3u: return texture(uGround, vec3(uv, 9.0)).rgb;
+    case 4u: return texture(uGround, vec3(uv, 10.0)).rgb;
+    case 5u: return texture(uGround, vec3(uv, 11.0)).rgb;
+    case 6u: return texture(uGround, vec3(uv, 12.0)).rgb;
     }
-    return texture(uGround[13], uv).rgb;
+    return texture(uGround, vec3(uv, 13.0)).rgb;
 }
 void main() {
     vec2 grid = vPosition.xz / uCellSize;
     ivec2 cell = min(ivec2(grid), textureSize(uAttributes, 0) - 1);
     uvec2 info = texelFetch(uAttributes, cell, 0).rg;
     uint attributes = info.r;
+    vec3 faceNormal = normalize(cross(dFdx(vPosition), dFdy(vPosition)));
     if (uUnderground && (info.g & 0x100u) != 0u) discard;
 
     // Which of the cell's four triangles is this? 0: -z, 1: +x, 2: +z, 3: -x.
@@ -579,16 +728,26 @@ void main() {
     int quarter = abs(f.x) > abs(f.y) ? (f.x > 0.0 ? 1 : 3) : (f.y > 0.0 ? 2 : 0);
     bool covered = ((attributes >> (8 + quarter)) & 1u) != 0u;
     bool paved = ((info.g >> quarter) & 1u) != 0u;
-    // Covered ground sinks slightly, so that roads can show their own surface.
-    if (uLower != (covered && !paved)) discard;
+    // Covered triangles are replaced by the object's mesh: lowering them
+    // still seals tunnel portals and puts grass across retaining walls.
+    // Paved buildings use the ground itself for their yard surface.
+    if (covered && !paved) discard;
 
     vec3 normal = normalize(vNormal);
+    // Paved platforms on a bank retain the ground below them. Their steep
+    // faces use the engine's base material, not the grass of the cell.
+    bool foundation = covered && paved && abs(faceNormal.y) < 0.75;
+    if (uFoundation != foundation) discard;
     vec2 uv = vPosition.xz / 24.0;
     vec3 color;
-    if ((attributes & 0x20u) != 0u) {
+    if (foundation) {
+        normal = dot(faceNormal, normal) < 0.0 ? -faceNormal : faceNormal;
+        vec2 wallUv = vec2(abs(normal.x) > abs(normal.z) ? vPosition.z : vPosition.x, vPosition.y) / 6.0;
+        color = texture(uFoundationTexture, wallUv).rgb;
+    } else if ((attributes & 0x20u) != 0u) {
         uint kind = attributes & 3u;
         vec2 fieldUv = (kind & 1u) != 0u ? uv.yx : uv;
-        color = kind < 2u ? texture(uGround[4], fieldUv).rgb : texture(uGround[5], fieldUv).rgb;
+        color = kind < 2u ? texture(uGround, vec3(fieldUv, 4.0)).rgb : texture(uGround, vec3(fieldUv, 5.0)).rgb;
     } else if ((attributes & 0x08u) != 0u) {
         color = yard(attributes & 7u, vPosition.xz / 6.0);
     } else {
@@ -596,8 +755,8 @@ void main() {
         ivec2 c = ivec2(floor(p));
         vec2 w = fract(p);
         float worn = mix(mix(wear(c), wear(c + ivec2(1, 0)), w.x), mix(wear(c + ivec2(0, 1)), wear(c + ivec2(1, 1)), w.x), w.y);
-        color = mix(texture(uGround[0], uv).rgb, texture(uGround[1], uv).rgb, worn);
-        color = mix(color, texture(uGround[2], uv).rgb, clamp(-vPosition.y - 3.0, 0.0, 1.0));
+        color = mix(texture(uGround, vec3(uv, 0.0)).rgb, texture(uGround, vec3(uv, 1.0)).rgb, worn);
+        color = mix(color, texture(uGround, vec3(uv, 2.0)).rgb, clamp(-vPosition.y - 3.0, 0.0, 1.0));
     }
     if ((attributes & 0x28u) == 0u && !covered) {
         // The grass through the year: fresh in spring, straw when dry or in winter.
@@ -605,8 +764,10 @@ void main() {
         vec3 straw = vec3(dot(color, vec3(0.45, 0.45, 0.1))) * vec3(1.25, 1.05, 0.62);
         color = mix(color, straw, grass * max(uSeason.w, uSeason.y * 0.35) * 0.75);
         color = mix(color, color * vec3(1.0, 1.12, 0.85), grass * uSeason.x * 0.5);
-        color = mix(color, texture(uGround[3], uv).rgb, smoothstep(0.75, 0.55, normal.y));
+        color = mix(color, texture(uGround, vec3(uv, 3.0)).rgb, smoothstep(0.75, 0.55, normal.y));
     }
+    // The map editor's brush under the pointer (attribute 0x4000).
+    if ((attributes & 0x4000u) != 0u) color = mix(color, vec3(1.0, 1.0, 0.55), 0.35);
     float snow = 0.0;
     if (!uUnderground && uSnowCover > 0.0) {
         float retention = 1.15;
@@ -619,7 +780,7 @@ void main() {
     vec3 base = wetLook(color, normal, wet);
     color = snow > 0.0 ? mix(base, snowMaterial(color, vPosition), snow) : base;
     vec3 surfaceNormal = snow > 0.0 ? normalize(mix(normal, snowNormal(normal, vPosition), snow)) : normal;
-    vec3 lit = shade(color, surfaceNormal, 1.0, sunlight(vPosition, normal)) + color * vStreetLight + wetShine(vPosition, normal, wet) * (1.0 - snow);
+    vec3 lit = shade(color, surfaceNormal, 1.0, sunlight(vPosition, normal)) + color * streetLighting(vPosition, surfaceNormal) + wetShine(vPosition, normal, wet) * (1.0 - snow);
     lit += (color * 0.8 + vec3(0.12)) * emergencyLighting(vPosition, normal);
     oColor = vec4(applyFog(lit, vPosition), 1.0);
 }
@@ -747,6 +908,236 @@ void main() {
 }
 )";
 
+// Camera-facing glow around each bulb, depth-tested against the city.
+// The centre stays at the real source; the soft halo has no polygon edge.
+constexpr const char* kLampHaloVertex = R"(
+layout(location = 4) in vec4 iPositionYaw;
+layout(location = 5) in vec3 iScalePitch;
+uniform vec3 uLampAnchor;
+uniform vec3 uRight, uUp;
+out vec2 vCorner;
+out vec3 vPosition;
+void main() {
+    vec2 corners[4] = vec2[4](vec2(-1.0, -1.0), vec2(1.0, -1.0), vec2(-1.0, 1.0), vec2(1.0, 1.0));
+    vCorner = corners[gl_VertexID];
+    float c = cos(iPositionYaw.w), s = sin(iPositionYaw.w);
+    vec3 local = uLampAnchor * vec3(iScalePitch.x, 1.0, iScalePitch.y);
+    vPosition = iPositionYaw.xyz + vec3(c * local.x + s * local.z, local.y, -s * local.x + c * local.z);
+    // Move only a few centimetres toward the eye to clear the bulb's housing.
+    vec3 centre = vPosition + normalize(uEye - vPosition) * 0.18;
+    float radius = 1.25;
+    gl_Position = uViewProjection * vec4(centre + (uRight * vCorner.x + uUp * vCorner.y) * radius, 1.0);
+}
+)";
+constexpr const char* kLampHaloFragment = R"(
+in vec2 vCorner;
+in vec3 vPosition;
+out vec4 oColor;
+uniform float uLampRadius;
+void main() {
+    float r2 = dot(vCorner, vCorner);
+    float edge = 1.0 - smoothstep(0.35, 1.0, r2);
+    float halo = exp(-r2 * 7.0) * 0.20 + exp(-r2 * 75.0) * 0.85;
+    vec3 colour = uLampRadius > 0.0 ? vec3(1.0, 0.66, 0.32) : vec3(1.0, 0.88, 0.68);
+    oColor = vec4(colour, halo * edge * uDarkness * (1.0 - fogFactor(vPosition)));
+}
+)";
+
+// White xenon flashes fixed to the actual ironwork. A separate point pass
+// keeps the flash core and its small optical halo visible at normal city zoom.
+constexpr const char* kSparkleVertex = R"(
+layout(location = 0) in vec3 aPosition;
+layout(location = 1) in vec3 aNormal;
+layout(location = 2) in vec2 aUv;
+layout(location = 4) in vec4 iPositionYaw;
+layout(location = 5) in vec3 iScalePitch;
+uniform float uTime, uLandmarkTop, uPixelHeight;
+out vec3 vPosition;
+out vec2 vUv;
+flat out float vFlash;
+void main() {
+    float c = cos(iPositionYaw.w), s = sin(iPositionYaw.w);
+    mat3 turn = mat3(c, 0.0, -s, 0.0, 1.0, 0.0, s, 0.0, c);
+    vec3 normal = turn * aNormal;
+    vPosition = turn * (aPosition * vec3(iScalePitch.x, 1.0, iScalePitch.y)) + iPositionYaw.xyz;
+    // A small offset prevents the points z-fighting with their own metal.
+    vec3 towardsEye = normalize(uEye - vPosition);
+    gl_Position = uViewProjection * vec4(vPosition + normal * 0.06 + towardsEye * 0.08, 1.0);
+    gl_PointSize = clamp(uPixelHeight * 1.5 / max(gl_Position.w, 1.0), 2.5, 7.0);
+    vUv = aUv;
+    float seed = hash12(floor(aPosition.xz * 2.0) + vec2(floor(aPosition.y * 2.0) * 19.31));
+    float cycle = uTime * (0.55 + seed * 0.7) + seed * 79.0;
+    float event = hash12(vec2(seed * 317.0, floor(cycle)));
+    float phase = fract(cycle);
+    float pulse = smoothstep(0.0, 0.018, phase) * (1.0 - smoothstep(0.045, 0.13, phase));
+    float facade = smoothstep(-0.05, 0.30, dot(normal, towardsEye));
+    float onTower = step(4.5, aPosition.y) * (1.0 - smoothstep(0.92, 0.97, aPosition.y / uLandmarkTop));
+    vFlash = pulse * step(0.40, event) * facade * onTower;
+}
+)";
+constexpr const char* kSparkleFragment = R"(
+in vec3 vPosition;
+in vec2 vUv;
+flat in float vFlash;
+uniform sampler2D uDiffuse;
+uniform bool uAlphaTest;
+uniform float uSparkle;
+out vec4 oColor;
+void main() {
+    if (vFlash < 0.001 || (uAlphaTest && texture(uDiffuse, vUv).a < 0.5)) discard;
+    vec2 p = gl_PointCoord * 2.0 - 1.0;
+    float r2 = dot(p, p);
+    float core = exp(-r2 * 24.0);
+    float halo = exp(-r2 * 4.5) * 0.28;
+    float star = (exp(-abs(p.x) * 32.0 - abs(p.y) * 5.0) + exp(-abs(p.y) * 32.0 - abs(p.x) * 5.0)) * 0.15;
+    float edge = 1.0 - smoothstep(0.65, 1.0, r2);
+    oColor = vec4(vec3(0.88, 0.94, 1.0), (core + halo + star) * 2.2 * edge * vFlash * uSparkle * uDarkness * (1.0 - fogFactor(vPosition)));
+}
+)";
+
+// Four narrow, feathered shafts turn together around the summit. Their
+// camera-facing cross section approximates light scattered in the night air;
+// depth testing hides each shaft behind buildings and the tower itself.
+constexpr const char* kBeaconVertex = R"(
+layout(location = 4) in vec4 iPositionYaw;
+layout(location = 5) in vec3 iScalePitch;
+uniform vec3 uBeaconSource;
+uniform float uTime, uBeamLength;
+uniform int uBeamIndex;
+out vec2 vBeam;
+out vec3 vPosition;
+flat out float vFacing;
+void main() {
+    vec2 corners[4] = vec2[4](vec2(0.0, -1.0), vec2(1.0, -1.0), vec2(0.0, 1.0), vec2(1.0, 1.0));
+    vBeam = corners[gl_VertexID];
+    float c = cos(iPositionYaw.w), s = sin(iPositionYaw.w);
+    vec3 local = uBeaconSource * vec3(iScalePitch.x, 1.0, iScalePitch.y);
+    vec3 origin = iPositionYaw.xyz + vec3(c * local.x + s * local.z, local.y, -s * local.x + c * local.z);
+    float angle = uTime * 6.283185 / 60.0 + float(uBeamIndex) * 1.570796 + 0.35;
+    vec3 direction = vec3(cos(angle), 0.008, sin(angle));
+    vec3 toEye = normalize(uEye - origin);
+    vec3 crossSection = normalize(cross(direction, toEye));
+    float along = vBeam.x * uBeamLength;
+    float width = 0.65 + along * 0.020;
+    vPosition = origin + direction * along + crossSection * (vBeam.y * width);
+    vFacing = pow(abs(dot(direction, toEye)), 8.0);
+    gl_Position = uViewProjection * vec4(vPosition, 1.0);
+}
+)";
+constexpr const char* kBeaconFragment = R"(
+in vec2 vBeam;
+in vec3 vPosition;
+flat in float vFacing;
+uniform float uMist;
+out vec4 oColor;
+void main() {
+    float edge = 1.0 - smoothstep(0.15, 1.0, abs(vBeam.y));
+    float core = exp(-vBeam.y * vBeam.y * 22.0);
+    float end = 1.0 - smoothstep(0.35, 1.0, vBeam.x);
+    float range = exp(-vBeam.x * 3.0);
+    float scatter = 0.24 + uMist * 0.20 + vFacing * 0.18;
+    float alpha = (core * 0.55 + edge * 0.45) * end * range * scatter * uDarkness;
+    oColor = vec4(vec3(0.78, 0.86, 1.0), alpha * (1.0 - fogFactor(vPosition) * 0.75));
+}
+)";
+
+// Ballistic shells around the tower. Each spark has a few trailing samples;
+// all positions are derived from time, so no particles or buffers accumulate.
+constexpr const char* kFireworksVertex = R"(
+layout(location = 4) in vec4 iPositionYaw;
+uniform float uTime, uLandmarkTop, uPixelHeight;
+uniform vec3 uFireworkOrigin;
+uniform vec2 uLaunchRadius;
+out vec3 vPosition;
+flat out vec3 vColour;
+flat out float vAlpha;
+void main() {
+    const int particles = 96, trails = 4;
+    int trail = gl_VertexID % trails;
+    int particle = (gl_VertexID / trails) % particles;
+    int shell = gl_VertexID / (particles * trails);
+    float seed = hash12(vec2(float(shell), 13.71) + iPositionYaw.xz * 0.013);
+    float cycle = floor((uTime + seed * 7.0) / 7.0);
+    float age = mod(uTime + seed * 7.0, 7.0) - float(trail) * 0.055;
+    float random = hash12(vec2(float(shell), cycle + 17.0));
+    float angle = seed * 6.283185 + cycle * 0.37;
+    vec3 localLaunch = uFireworkOrigin + vec3(cos(angle) * uLaunchRadius.x, uLandmarkTop * 0.06, sin(angle) * uLaunchRadius.y) * (1.0 + random * 0.88);
+    float c = cos(iPositionYaw.w), s = sin(iPositionYaw.w);
+    vec3 launch = iPositionYaw.xyz + vec3(localLaunch.x * c + localLaunch.z * s, localLaunch.y, -localLaunch.x * s + localLaunch.z * c);
+    float launchTime = 1.25;
+    float upSpeed = uLandmarkTop * (0.64 + random * 0.28);
+    vec3 burst = launch + vec3(0.0, upSpeed * launchTime - 10.0 * launchTime * launchTime, 0.0);
+    float burstAge = age - launchTime;
+    float life = 1.0 - smoothstep(2.0, 3.5, burstAge);
+    float y = 1.0 - 2.0 * (float(particle) + 0.5) / float(particles);
+    float phi = float(particle) * 2.399963 + seed * 6.283185;
+    vec3 direction = vec3(cos(phi) * sqrt(1.0 - y * y), y, sin(phi) * sqrt(1.0 - y * y));
+    float spread = uLandmarkTop * (0.10 + random * 0.065);
+    float drag = (1.0 - exp(-max(burstAge, 0.0) * 0.65)) / 0.65;
+    vPosition = burst + direction * spread * drag - vec3(0.0, 7.0 * burstAge * burstAge, 0.0);
+    vAlpha = step(0.0, burstAge) * life * exp(-max(burstAge, 0.0) * 0.45) * pow(0.63, float(trail));
+    float flicker = hash12(vec2(float(particle) + seed * 91.0, floor(uTime * 14.0)));
+    vAlpha *= 0.65 + 0.35 * flicker;
+    vColour = random < 0.38 ? vec3(1.0, 0.18, 0.49) : random < 0.78 ? vec3(0.64, 0.32, 1.0) : vec3(1.0, 0.82, 0.48);
+    if (age >= 0.0 && age < launchTime && particle == 0) {
+        vPosition = launch + vec3(0.0, upSpeed * age - 10.0 * age * age, 0.0);
+        vColour = vec3(1.0, 0.76, 0.40);
+        vAlpha = pow(0.65, float(trail));
+    }
+    gl_Position = uViewProjection * vec4(vPosition, 1.0);
+    gl_PointSize = clamp(uPixelHeight * 1.8 / max(gl_Position.w, 1.0), 2.0, 6.0);
+}
+)";
+constexpr const char* kFireworksFragment = R"(
+in vec3 vPosition;
+flat in vec3 vColour;
+flat in float vAlpha;
+out vec4 oColor;
+void main() {
+    if (vAlpha < 0.005) discard;
+    vec2 p = gl_PointCoord * 2.0 - 1.0;
+    float r2 = dot(p, p);
+    float glow = exp(-r2 * 18.0) + exp(-r2 * 3.5) * 0.22;
+    float edge = 1.0 - smoothstep(0.7, 1.0, r2);
+    oColor = vec4(mix(vColour, vec3(1.0), exp(-r2 * 25.0) * 0.55), glow * edge * vAlpha * 2.0 * (1.0 - fogFactor(vPosition)));
+}
+)";
+
+// Optical bloom from the actual rendered highlights: it follows the lit
+// lattice and white flash points, including their occlusion by buildings.
+constexpr const char* kLandmarkGlowVertex = R"(
+out vec2 vUv;
+void main() {
+    vUv = vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2));
+    gl_Position = vec4(vUv * 2.0 - 1.0, 0.0, 1.0);
+}
+)";
+constexpr const char* kLandmarkGlowFragment = R"(
+in vec2 vUv;
+out vec4 oColor;
+uniform sampler2D uScene;
+uniform float uStrength;
+vec3 highlight(vec2 uv) {
+    vec3 colour = texture(uScene, uv).rgb;
+    float peak = max(colour.r, max(colour.g, colour.b));
+    return colour * smoothstep(0.32, 0.85, peak);
+}
+void main() {
+    vec4 base = texture(uScene, vUv);
+    vec2 pixel = 1.0 / vec2(textureSize(uScene, 0));
+    vec3 glow = vec3(0.0);
+    for (int ring = 0; ring < 3; ++ring) {
+        float radius = ring == 0 ? 2.0 : ring == 1 ? 5.0 : 11.0;
+        float weight = ring == 0 ? 0.50 : ring == 1 ? 0.33 : 0.17;
+        for (int tap = 0; tap < 8; ++tap) {
+            float angle = float(tap) * 0.785398 + float(ring) * 0.23;
+            glow += highlight(vUv + vec2(cos(angle), sin(angle)) * pixel * radius) * (weight / 8.0);
+        }
+    }
+    oColor = vec4(base.rgb + glow * uStrength, base.a);
+}
+)";
+
 // Rain and snow: drops in a box that follows the camera. Each has a place
 // of its own in the world, which falls and comes round at the bottom.
 constexpr const char* kFallVertex = R"(
@@ -831,8 +1222,9 @@ void bindTexture(int unit, GLuint id) {
 }
 
 constexpr const char* kLightSuffix = "#light"; // of the lighter meshes in meshes_
+constexpr int kProjectorUnit = 14;
 constexpr int kShadowUnit = 15; // last one that every fragment shader may use
-constexpr int kStreetLightUnit = 17; // terrain uses it only in the vertex stage
+constexpr int kStreetLightUnit = 17; // shared by terrain and object fragments
 /// Where the original engine goes over to its lighter meshes and stops drawing
 /// GRID_ITEM_HIDE_LOD items (GSystem.dll, FUN_100d6ab0 and FUN_100eb5a0).
 constexpr float kLightDistance = 300;
@@ -849,7 +1241,10 @@ const void* bufferOffset(std::size_t n) { return reinterpret_cast<const void*>(n
 CityRenderer::CityRenderer(const Vfs& vfs, TextureCache& textures)
     : vfs_(vfs), textures_(textures), objectShader_(kCommon, kObjectVertex, kObjectFragment),
       terrainShader_(kCommon, kTerrainVertex, kTerrainFragment), waterShader_(kCommon, kWaterVertex, kWaterFragment), shadowShader_(kCommon, kObjectVertex, kShadowFragment),
-      earthShader_(kCommon, kEarthVertex, kEarthFragment), skyShader_(kCommon, kSkyVertex, kSkyFragment), fallShader_(kCommon, kFallVertex, kFallFragment) {
+      earthShader_(kCommon, kEarthVertex, kEarthFragment), skyShader_(kCommon, kSkyVertex, kSkyFragment), fallShader_(kCommon, kFallVertex, kFallFragment),
+      lampHaloShader_(kCommon, kLampHaloVertex, kLampHaloFragment),
+      sparkleShader_(kCommon, kSparkleVertex, kSparkleFragment), beaconShader_(kCommon, kBeaconVertex, kBeaconFragment), fireworksShader_(kCommon, kFireworksVertex, kFireworksFragment),
+      landmarkGlowShader_("", kLandmarkGlowVertex, kLandmarkGlowFragment), projectorShadowShader_("", kProjectorVertex, kProjectorFragment) {
     gl::GenBuffers(1, &instanceBuffer_);
     gl::GenVertexArrays(1, &emptyVao_);
 
@@ -911,10 +1306,13 @@ CityRenderer::CityRenderer(const Vfs& vfs, TextureCache& textures)
 
 CityRenderer::~CityRenderer() {
     clear();
+    if (projectorFallback_) glDeleteTextures(1, &projectorFallback_);
     gl::DeleteBuffers(1, &instanceBuffer_);
     gl::DeleteBuffers(1, &fallBuffer_);
     gl::DeleteVertexArrays(1, &fallVao_);
     gl::DeleteVertexArrays(1, &emptyVao_);
+    if (glowTarget_) gl::DeleteFramebuffers(1, &glowTarget_);
+    if (glowTexture_) glDeleteTextures(1, &glowTexture_);
     gl::DeleteBuffers(1, &terrainVertices_);
     gl::DeleteBuffers(1, &terrainIndices_);
     gl::DeleteVertexArrays(1, &terrainVao_);
@@ -1003,6 +1401,8 @@ void CityRenderer::resizeTarget(int width, int height, int samples) {
 }
 
 void CityRenderer::clear() {
+    for (auto& rig : projectorRigs_) if (rig.shadows) glDeleteTextures(1, &rig.shadows);
+    projectorRigs_.clear();
     for (auto& [path, m] : meshes_) {
         gl::DeleteBuffers(1, &m.vertices);
         gl::DeleteBuffers(1, &m.indices);
@@ -1206,6 +1606,12 @@ std::vector<CityRenderer::Part> CityRenderer::loadParts(const GpuMesh& mesh, con
         part.first = s.firstIndex;
         part.count = static_cast<GLsizei>(s.indexCount);
         part.diffuse = part.occlusion = textures_.white().id;
+        if (s.material == "#foundation") {
+            part.diffuse = baseTexture_;
+            part.snowRetention = 0;
+            parts.push_back(part);
+            continue;
+        }
 
         std::string folder = parentPath(meshPath);
         const std::string path = folder + "/" + s.material + ".material";
@@ -1226,14 +1632,16 @@ std::vector<CityRenderer::Part> CityRenderer::loadParts(const GpuMesh& mesh, con
         // A missing file gives white, which means nothing in these maps.
         for (GLuint* map : {&part.normal, &part.specular, &part.illumination})
             if (*map == textures_.white().id) *map = 0;
-        if (def && (kindOf(def) == Batch::Kind::Building || def->stop) && part.specular) {
+        if (def && (kindOf(def) == Batch::Kind::Building || def->stop || stationModel(*def)) && part.specular) {
             // The specular maps of monuments, machinery and outdoor leisure
             // objects also contain bright metal. Infer windows only on indoor
             // building categories, or where a native light map confirms them.
             const std::string& category = def->category;
-            if (part.illumination || def->stop || category == "residential" || category == "blockhouses" ||
-                category == "commercial" || category == "workplace" || category == "government")
+            if (part.illumination || def->stop || stationModel(*def) || cathedralModel(toLower(meshPath)) || category == "residential" || category == "blockhouses" ||
+                category == "commercial" || category == "workplace" || category == "government" || landmarkModel(*def) == LandmarkModel::Buckingham)
                 part.windowSpecular = folder + "/" + m.specular;
+            if (landmarkModel(*def) == LandmarkModel::Buckingham) part.windowThreshold = 210;
+            if (stationModel(*def) || cathedralModel(toLower(meshPath))) part.windowThreshold = 120;
         }
         part.tinted = (tint || (def && !def->colorMap.empty())) && m.alpha != Material::Alpha::None;
         // The spruce models retain their needles; other trees may also use the
@@ -1284,23 +1692,195 @@ std::vector<CityRenderer::Part> CityRenderer::loadParts(const GpuMesh& mesh, con
     return parts;
 }
 
+void CityRenderer::configureLandmarkProjectors(Batch& b) {
+    for (std::size_t i = 0; i < projectorRigs_.size(); ++i) {
+        if (projectorRigs_[i].mesh == b.mesh) { b.projectorRig = i + 1; return; }
+    }
+    ProjectorRig rig;
+    rig.mesh = b.mesh;
+    const Vec3 warm{4.0f, 3.36f, 2.52f}, white{3.5f, 3.40f, 3.12f}, blue{0.55f, 1.55f, 3.2f};
+    const Vec3 pink{4.1f, 0.24f, 1.24f}, violet{1.65f, 0.34f, 4.1f};
+    const auto spot = [&](Vec3 from, Vec3 at, float fov, float aspect, float range, Vec3 colour, Vec3 festive) {
+        Projector p;
+        p.position = from;
+        p.colour = colour;
+        p.festive = festive;
+        p.range = range;
+        p.matrix = Mat4::perspective(fov * kPi / 180, aspect, 0.5f, range) * Mat4::lookAt(from, at, {0, 1, 0});
+        rig.lamps.push_back(p);
+    };
+    if (b.landmark == LandmarkModel::TowerBridge) {
+        // The model is one tower, its approach arch and half of the suspended
+        // span. Its bounds include the long span: they are not facade bounds.
+        for (float x : {-1.0f, 1.0f}) for (float z : {-1.0f, 1.0f}) {
+            spot({x * 11, 2, z * 9}, {x * 5, 23, z * 4}, 58, 0.70f, 55, white, white);
+            // Smaller fixtures on the cornice pick out the upper turrets.
+            spot({x * 8, 27, z * 6.5f}, {x * 5, 38, z * 3.5f}, 48, 0.75f, 24, warm * 0.8f, warm);
+        }
+        for (const Vec3& side : {Vec3{1, 0, 0}, Vec3{-1, 0, 0}, Vec3{0, 0, 1}, Vec3{0, 0, -1}})
+            spot(side * 13 + Vec3{0, 2, 0}, side * 5 + Vec3{0, 20, 0}, 60, 0.9f, 48, white * 0.65f, white);
+        for (float x : {-1.0f, 1.0f}) {
+            spot({x * 9, 26, 10}, {x * 6, 29, 22}, 42, 0.65f, 24, blue, blue);
+            spot({x * 12, 0.8f, -52}, {x * 5, 8, -51}, 62, 0.9f, 24, warm, warm);
+            spot({x * 10, 1, -30}, {x * 6, 9, -16}, 44, 0.5f, 36, blue, blue);
+        }
+    } else if (b.mesh->boundsMax.x - b.mesh->boundsMin.x < 30) {
+        // Big Ben is a separate narrow tower, not the palace's 120 m facade.
+        for (float x : {-1.0f, 1.0f}) for (float z : {-1.0f, 1.0f}) {
+            spot({x * 13, 1, z * 13}, {x * 5, 43, z * 5}, 42, 0.7f, 112, warm, x == z ? pink : violet);
+            spot({x * 10, 60, z * 10}, {x * 5, 83, z * 5}, 48, 0.85f, 43, warm * 0.65f, violet);
+        }
+    } else {
+        // Palace wall projectors stop at the roofline. The tall Victoria Tower
+        // and central spire have their own fixtures above the adjoining roofs.
+        for (int side = 0; side < 4; ++side) {
+            const Vec3 out = side == 0 ? Vec3{1, 0, 0} : side == 1 ? Vec3{-1, 0, 0} : side == 2 ? Vec3{0, 0, 1} : Vec3{0, 0, -1};
+            const Vec3 along{-out.z, 0, out.x};
+            for (int lamp = 0; lamp < 4; ++lamp) {
+                const Vec3 wall = out * 59 + along * (-45.0f + lamp * 30.0f);
+                spot(wall + out * 9 + Vec3{0, 1, 0}, wall + Vec3{0, 21, 0}, 66, 0.85f, 48, warm * 0.9f, lamp % 2 ? violet : pink);
+            }
+        }
+        for (float x : {-1.0f, 1.0f}) for (float z : {-1.0f, 1.0f}) {
+            const Vec3 tower{47.3f, 0, 24.5f};
+            spot(tower + Vec3{x * 20, 29, z * 20}, tower + Vec3{x * 10, 73, z * 10}, 43, 0.75f, 90, warm, x == z ? pink : violet);
+            spot(tower + Vec3{x * 17, 71, z * 17}, tower + Vec3{x * 10, 93, z * 10}, 54, 0.8f, 43, warm * 0.65f, violet);
+        }
+        for (float x : {-1.0f, 1.0f})
+            spot({x * 12, 27, 4.5f}, {x * 2, 53, 4.5f}, 48, 0.7f, 48, warm * 0.6f, violet);
+    }
+    // One atlas per mesh, reused by every placement and by its distant model.
+    // The static geometry is rendered only here, never once per game frame.
+    constexpr int tile = 256, width = tile * 8, height = tile * 4;
+    GLint drawTarget, readTarget, viewport[4], program, vao, active, texture, arrayBuffer, polygonMode[2];
+    GLboolean depthMask;
+    glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &drawTarget);
+    glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &readTarget);
+    glGetIntegerv(GL_VIEWPORT, viewport);
+    glGetIntegerv(GL_CURRENT_PROGRAM, &program);
+    glGetIntegerv(GL_VERTEX_ARRAY_BINDING, &vao);
+    glGetIntegerv(GL_ACTIVE_TEXTURE, &active);
+    glGetIntegerv(GL_ARRAY_BUFFER_BINDING, &arrayBuffer);
+    glGetIntegerv(GL_POLYGON_MODE, polygonMode);
+    gl::ActiveTexture(GL_TEXTURE0);
+    glGetIntegerv(GL_TEXTURE_BINDING_2D, &texture);
+    glGetBooleanv(GL_DEPTH_WRITEMASK, &depthMask);
+    const bool depth = glIsEnabled(GL_DEPTH_TEST), cull = glIsEnabled(GL_CULL_FACE), scissor = glIsEnabled(GL_SCISSOR_TEST);
+    glGenTextures(1, &rig.shadows);
+    glBindTexture(GL_TEXTURE_2D, rig.shadows);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_DEPTH_COMPONENT24, width, height, 0, GL_DEPTH_COMPONENT, GL_UNSIGNED_INT, nullptr);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_COMPARE_MODE, GL_COMPARE_REF_TO_TEXTURE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_COMPARE_FUNC, GL_LEQUAL);
+    GLuint target, shadowVao;
+    // The main VAO's instance attributes have no buffer until the first
+    // culling pass. A position-only VAO also works during initial map loading.
+    gl::GenVertexArrays(1, &shadowVao);
+    gl::BindVertexArray(shadowVao);
+    gl::BindBuffer(GL_ARRAY_BUFFER, b.mesh->vertices);
+    gl::EnableVertexAttribArray(0);
+    gl::VertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, sizeof(Vertex), bufferOffset(offsetof(Vertex, position)));
+    gl::BindBuffer(GL_ELEMENT_ARRAY_BUFFER, b.mesh->indices);
+    gl::GenFramebuffers(1, &target);
+    gl::BindFramebuffer(GL_FRAMEBUFFER, target);
+    gl::FramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, rig.shadows, 0);
+    glDrawBuffer(GL_NONE);
+    glReadBuffer(GL_NONE);
+    if (gl::CheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE) {
+        glEnable(GL_DEPTH_TEST);
+        glDisable(GL_CULL_FACE);
+        glDisable(GL_SCISSOR_TEST);
+        glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
+        glDepthMask(GL_TRUE);
+        glClear(GL_DEPTH_BUFFER_BIT);
+        projectorShadowShader_.use();
+        for (std::size_t i = 0; i < rig.lamps.size(); ++i) {
+            glViewport(static_cast<GLint>(i % 8) * tile, static_cast<GLint>(i / 8) * tile, tile, tile);
+            projectorShadowShader_.set("uViewProjection", rig.lamps[i].matrix);
+            for (const Part& part : b.parts) {
+                if (part.pass != Part::Pass::Opaque) continue;
+                glDrawElements(GL_TRIANGLES, part.count, GL_UNSIGNED_INT, bufferOffset(std::size_t(part.first) * 4));
+            }
+        }
+    } else {
+        log::warning("landmark projector shadows unavailable on this graphics driver");
+        glDeleteTextures(1, &rig.shadows);
+        rig.shadows = 0;
+    }
+    gl::BindFramebuffer(GL_DRAW_FRAMEBUFFER, static_cast<GLuint>(drawTarget));
+    gl::BindFramebuffer(GL_READ_FRAMEBUFFER, static_cast<GLuint>(readTarget));
+    gl::DeleteFramebuffers(1, &target);
+    gl::DeleteVertexArrays(1, &shadowVao);
+    glViewport(viewport[0], viewport[1], viewport[2], viewport[3]);
+    glDepthMask(depthMask);
+    if (!depth) glDisable(GL_DEPTH_TEST);
+    if (cull) glEnable(GL_CULL_FACE);
+    if (scissor) glEnable(GL_SCISSOR_TEST);
+    glPolygonMode(GL_FRONT_AND_BACK, static_cast<GLenum>(polygonMode[0]));
+    gl::UseProgram(static_cast<GLuint>(program));
+    gl::BindVertexArray(static_cast<GLuint>(vao));
+    gl::BindBuffer(GL_ARRAY_BUFFER, static_cast<GLuint>(arrayBuffer));
+    glBindTexture(GL_TEXTURE_2D, static_cast<GLuint>(texture));
+    gl::ActiveTexture(static_cast<GLenum>(active));
+    projectorRigs_.push_back(std::move(rig));
+    b.projectorRig = projectorRigs_.size();
+}
+
+void CityRenderer::setLandmarkProjectors(const Batch& b, bool enabled) {
+    const ProjectorRig* rig = enabled && b.projectorRig ? &projectorRigs_[b.projectorRig - 1] : nullptr;
+    const int count = rig && rig->shadows ? static_cast<int>(rig->lamps.size()) : 0;
+    objectShader_.set("uProjectorCount", count);
+    objectShader_.set("uProjectorShadows", kProjectorUnit);
+    if (!count) {
+        // Keep the shadow sampler complete even on buildings without a rig.
+        bindTexture(kProjectorUnit, projectorFallback_);
+        if (!projectorFallback_) {
+            const float farDepth = 1.0f;
+            projectorFallback_ = mapTexture(GL_DEPTH_COMPONENT24, GL_DEPTH_COMPONENT, GL_FLOAT, 1, 1, &farDepth);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_COMPARE_MODE, GL_COMPARE_REF_TO_TEXTURE);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_COMPARE_FUNC, GL_LEQUAL);
+        }
+        return;
+    }
+    bindTexture(kProjectorUnit, rig->shadows);
+    for (int i = 0; i < count; ++i) {
+        const Projector& lamp = rig->lamps[static_cast<std::size_t>(i)];
+        const std::string index = "[" + std::to_string(i) + "]";
+        objectShader_.set(("uProjectorPosition" + index).c_str(), lamp.position.x, lamp.position.y, lamp.position.z, lamp.range);
+        objectShader_.set(("uProjectorColour" + index).c_str(), lamp.colour);
+        objectShader_.set(("uProjectorFestive" + index).c_str(), lamp.festive);
+        objectShader_.set(("uProjectorMatrix" + index).c_str(), lamp.matrix);
+    }
+}
+
 void CityRenderer::configureStreetLamp(Batch& b, const ObjectDef* def) {
     if (!def || !b.mesh) return;
     const std::string& path = def->meshPath;
     const std::string identity = toLower(def->name + " " + path);
-    b.eiffel = identity.find("eiffel") != std::string::npos;
+    b.landmark = landmarkModel(*def);
+    if (b.landmark == LandmarkModel::Westminster || b.landmark == LandmarkModel::TowerBridge)
+        configureLandmarkProjectors(b);
     b.amusement = identity.find("amusement-park") != std::string::npos || identity.find("merry-go-round") != std::string::npos || identity.find("ferris-wheel") != std::string::npos;
-    b.station = (identity.find("station") != std::string::npos || identity.find("platform") != std::string::npos ||
-        identity.find("metrou_stairs") != std::string::npos) &&
-        (identity.find("metro") != std::string::npos || def->stop || def->tunnel);
-    b.monument = !b.eiffel && (identity.find("notre") != std::string::npos ||
+    b.station = stationModel(*def);
+    b.cathedral = cathedralModel(identity);
+    b.notreDame = identity.find("notre") != std::string::npos;
+    if (b.landmark == LandmarkModel::Eiffel) {
+        const float radius = (b.mesh->boundsMax.x - b.mesh->boundsMin.x) * 0.44f;
+        for (int corner = 0; corner < 4; ++corner)
+            b.lampAnchors.push_back({(corner & 1) ? radius : -radius, 4.0f, (corner & 2) ? radius : -radius});
+        b.lampRadius = 22.0f;
+    }
+    b.monument = b.landmark == LandmarkModel::None && (identity.find("notre") != std::string::npos ||
         identity.find("louvre") != std::string::npos || identity.find("arc_of_triumph") != std::string::npos ||
         identity.find("arc_de_triomphe") != std::string::npos ||
         def->category == "monument" || def->category == "landmark");
     if (path.find("street-light") == std::string::npos && path.find("streetlight") == std::string::npos &&
         path.find("streetlamp") == std::string::npos && path.find("platformlamp") == std::string::npos &&
         path.find("railyardlamp") == std::string::npos && path.find("lightingtower") == std::string::npos &&
-        path.find("apronlamp") == std::string::npos) return;
+        path.find("apronlamp") == std::string::npos && path.find("avenue-lights") == std::string::npos) return;
     // Get the housing bounds without New York's large decorative glow mesh.
     const ObjectMesh object = ObjectMesh::parse(vfs_.read(path));
     const float inf = std::numeric_limits<float>::max();
@@ -1328,6 +1908,13 @@ void CityRenderer::configureStreetLamp(Batch& b, const ObjectDef* def) {
     }
     const bool historic = path.find("old") != std::string::npos || path.find("street-light01") != std::string::npos;
     b.lampRadius = std::clamp(b.lampAnchor.y * 2.5f, 10.0f, 26.0f) * (historic ? 1.0f : -1.0f);
+    b.lampAnchors.push_back(b.lampAnchor);
+    // Avenue lights have two arms either side of the pole, in every city.
+    if (path.find("avenue-lights") != std::string::npos && low.x < -1.5f && high.x > 1.5f) {
+        b.lampAnchors[0].x = low.x + 0.23f;
+        b.lampAnchors.push_back({high.x - 0.23f, b.lampAnchor.y, b.lampAnchor.z});
+        b.lampAnchor = b.lampAnchors.front();
+    }
     b.streetLamp = true;
 }
 
@@ -1336,18 +1923,18 @@ void CityRenderer::updateStreetLights() {
     streetLightsDirty_ = false;
     streetLightCell_ = cellSize_ * 2;
     const int w = static_cast<int>((mapWidth_ + 1) / 2), h = static_cast<int>((mapDepth_ + 1) / 2);
-    const int stride = w * 2;
+    const int stride = w * 4;
     using Light = std::array<float, 4>;
     std::vector<Light> field(static_cast<std::size_t>(stride) * h);
     std::vector<float> nearest(field.size(), std::numeric_limits<float>::max());
     std::size_t lamps = 0;
     for (const Batch& b : batches_) {
-        if (!b.streetLamp || b.light) continue;
-        for (const Instance& instance : b.instances) {
+        if ((!b.streetLamp && b.landmark != LandmarkModel::Eiffel) || b.light) continue;
+        for (const Instance& instance : b.instances) for (const Vec3& anchor : b.lampAnchors) {
             if (instance.y < -1000) continue;
             const float c = std::cos(instance.yaw), s = std::sin(instance.yaw);
-            const float lx = b.lampAnchor.x * instance.scaleX, lz = b.lampAnchor.z * instance.scaleZ;
-            const Vec3 p{instance.x + lx * c + lz * s, instance.y + b.lampAnchor.y, instance.z - lx * s + lz * c};
+            const float lx = anchor.x * instance.scaleX, lz = anchor.z * instance.scaleZ;
+            const Vec3 p{instance.x + lx * c + lz * s, instance.y + anchor.y, instance.z - lx * s + lz * c};
             const float radius = std::abs(b.lampRadius);
             const Light lamp{p.x, p.y, p.z, b.lampRadius};
             ++lamps;
@@ -1359,17 +1946,19 @@ void CityRenderer::updateStreetLights() {
                 for (int x = x0; x <= x1; ++x) {
                     const float dx = (x + 0.5f) * streetLightCell_ - p.x, dz = (z + 0.5f) * streetLightCell_ - p.z;
                     const float distance = (dx * dx + dz * dz) / (radius * radius);
-                    if (distance >= 1) continue;
+                    const float reach = 1.0f + streetLightCell_ * 0.707107f / radius;
+                    if (distance >= reach * reach) continue;
                     const std::size_t i = static_cast<std::size_t>(z) * stride + x;
-                    const std::size_t second = i + w;
-                    if (distance < nearest[i]) {
-                        nearest[second] = nearest[i];
-                        field[second] = field[i];
-                        nearest[i] = distance;
-                        field[i] = lamp;
-                    } else if (distance < nearest[second]) {
-                        nearest[second] = distance;
-                        field[second] = lamp;
+                    for (int slot = 0; slot < 4; ++slot) {
+                        const std::size_t at = i + slot * w;
+                        if (distance >= nearest[at]) continue;
+                        for (int move = 3; move > slot; --move) {
+                            nearest[i + move * w] = nearest[i + (move - 1) * w];
+                            field[i + move * w] = field[i + (move - 1) * w];
+                        }
+                        nearest[at] = distance;
+                        field[at] = lamp;
+                        break;
                     }
                 }
             }
@@ -1402,8 +1991,10 @@ void CityRenderer::setCity(const City& city) {
     blocksZ_ = (map.depth + (1u << kBlockShift) - 1) >> kBlockShift;
     dug_.assign(std::size_t(blocksX_) * blocksZ_, 0);
     earthTexture_ = textures_.get("metro/graphics/earth.dds").id;
-    for (std::size_t i = 0; i < groundTextures_.size(); ++i)
-        groundTextures_[i] = textures_.get("metro/graphics/" + std::string(kGroundTextures[i]) + ".dds").id;
+    baseTexture_ = textures_.get("metro/graphics/base.dds").id;
+    std::vector<std::string> groundPaths;
+    for (const char* name : kGroundTextures) groundPaths.push_back("metro/graphics/" + std::string(name) + ".dds");
+    groundTextureArray_ = textures_.array(groundPaths);
     waterTexture_ = textures_.get("metro/graphics/water-n.dds").id;
 
     for (std::uint32_t z = 0; z < map.depth; z += kChunkCells)
@@ -1420,17 +2011,89 @@ void CityRenderer::setCity(const City& city) {
             c.z = z;
             c.center = {static_cast<float>(x) * cellSize_ + half, static_cast<float>(low) * GridMap::kHeightUnit + rise, static_cast<float>(z) * cellSize_ + half};
             c.radius = std::sqrt(2 * half * half + rise * rise);
+            c.relief = rise * 2 > cellSize_ * 0.5f;
             chunks_.push_back(c);
         }
 
     std::map<std::pair<const ObjectDef*, unsigned>, std::size_t> index;
+    std::map<const ObjectDef*, ObjectMesh> decks;
+    std::map<std::string, unsigned> foundationProfiles;
     std::vector<std::pair<std::uint32_t, std::pair<std::size_t, std::size_t>>> where; // item, batch before the erase, instance
     for (const Placement& p : city.placements) {
         const unsigned variation = p.variation && !p.def->variationMaterials[p.variation - 1].empty() ? p.variation : 0;
-        const auto [it, added] = index.try_emplace({p.def, variation}, batches_.size());
+        // The map builds flights out of raised city-stairs pieces. Their
+        // authored side faces end at local y=0; extend that edge to the quay.
+        unsigned support = 0;
+        if (p.def->meshPath.ends_with("/citystairs.object")) {
+            float ground = p.position.y;
+            const float c = std::cos(p.yaw), s = std::sin(p.yaw);
+            for (const float x : {-1.5f, 1.5f}) for (const float z : {-1.5f, 1.5f})
+                ground = std::min(ground, city.groundHeight(p.position.x + x * c + z * s, p.position.z - x * s + z * c));
+            support = static_cast<unsigned>(std::lround((p.position.y - ground) / GridMap::kHeightUnit));
+        }
+        Mesh foundation;
+        std::string foundationKey;
+        unsigned model = variation + support * 4;
+        if (p.def->covers && p.def->paved && !p.def->bridge && !p.def->tunnel) {
+            auto [deck, fresh] = decks.try_emplace(p.def);
+            if (fresh) {
+                try { deck->second = ObjectMesh::parse(vfs_.read(p.def->meshPath)); }
+                catch (const std::exception&) { /* loadMesh reports a missing mesh below */ }
+            }
+            const float c = std::cos(p.yaw), s = std::sin(p.yaw);
+            foundation = platformFoundation(deck->second.mesh, cellSize_, [&](float x, float z) {
+                x *= p.def->scaleX;
+                z *= p.def->scaleZ;
+                const float below = city.groundHeight(p.position.x + x * c + z * s, p.position.z - x * s + z * c) - p.position.y;
+                // Bury the bottom on native half-cell levels. Tiny variations
+                // in buried terrain must not create a mesh for every tile.
+                const float level = cellSize_ * 0.5f;
+                return below > -0.01f ? 0.0f : std::floor((below + 0.001f) / level) * level;
+            });
+            if (!foundation.indices.empty()) {
+                // Share a mesh between platforms with the same local terrain
+                // profile, while retaining each item's demolition/selection.
+                foundationKey = p.def->meshPath + "#foundation";
+                for (const Vertex& vertex : foundation.vertices)
+                    for (const float coordinate : {vertex.position.x, vertex.position.y, vertex.position.z})
+                        foundationKey += ":" + std::to_string(std::lround(coordinate * 1000));
+                const auto profile = foundationProfiles.try_emplace(foundationKey, 0x100000u + static_cast<unsigned>(foundationProfiles.size()) * 4);
+                model = profile.first->second + variation;
+            }
+        }
+        const auto [it, added] = index.try_emplace({p.def, model}, batches_.size());
         if (added) {
             Batch b;
             b.mesh = loadMesh(p.def->meshPath);
+            if (b.mesh && !foundationKey.empty()) {
+                GpuMesh& mesh = meshes_[foundationKey];
+                if (!mesh.vao) {
+                    ObjectMesh object = decks.at(p.def);
+                    const auto firstVertex = static_cast<std::uint32_t>(object.mesh.vertices.size());
+                    const auto firstIndex = static_cast<std::uint32_t>(object.mesh.indices.size());
+                    object.mesh.vertices.insert(object.mesh.vertices.end(), foundation.vertices.begin(), foundation.vertices.end());
+                    for (const std::uint32_t i : foundation.indices) object.mesh.indices.push_back(firstVertex + i);
+                    SubMesh part = foundation.subMeshes.front();
+                    part.firstVertex = firstVertex;
+                    part.firstIndex = firstIndex;
+                    object.mesh.subMeshes.push_back(part);
+                    for (const Vertex& v : foundation.vertices) object.boundsMin.y = std::min(object.boundsMin.y, v.position.y);
+                    upload(mesh, object, object.mesh, object.mesh.vertices);
+                }
+                b.mesh = &mesh;
+            } else if (b.mesh && support) {
+                const std::string key = p.def->meshPath + "#base" + std::to_string(support);
+                GpuMesh& mesh = meshes_[key];
+                if (!mesh.vao) {
+                    ObjectMesh object = ObjectMesh::parse(vfs_.read(p.def->meshPath));
+                    const float depth = static_cast<float>(support) * GridMap::kHeightUnit;
+                    for (Vertex& vertex : object.mesh.vertices)
+                        if (vertex.position.y < 0.001f) vertex.position.y -= depth;
+                    object.boundsMin.y -= depth;
+                    upload(mesh, object, object.mesh, object.mesh.vertices);
+                }
+                b.mesh = &mesh;
+            }
             if (b.mesh) b.parts = loadParts(*b.mesh, p.def->meshPath, p.def, variation);
             b.hiddenFar = p.def->hiddenFar;
             b.tunnel = p.def->tunnel;
@@ -1488,6 +2151,7 @@ void CityRenderer::setCity(const City& city) {
 
     // The lighter versions, after all the others: the places kept in itemInstance_ stay right.
     for (const auto& [key, before] : index) {
+        if (key.second >= 4) continue; // supported stairs keep their generated base
         const auto light = meshes_.find(key.first->meshPath + kLightSuffix);
         if (light == meshes_.end()) continue;
         Batch b;
@@ -1497,9 +2161,13 @@ void CityRenderer::setCity(const City& city) {
         b.kind = kindOf(key.first);
         const Batch& original = batches_[kept[before]];
         b.streetLamp = original.streetLamp;
-        b.eiffel = original.eiffel;
+        b.landmark = original.landmark;
+        b.projectorRig = original.projectorRig;
         b.amusement = original.amusement;
         b.station = original.station;
+        b.cathedral = original.cathedral;
+        b.notreDame = original.notreDame;
+        b.lampAnchors = original.lampAnchors;
         b.monument = original.monument;
         b.lampAnchor = original.lampAnchor;
         b.lampRadius = original.lampRadius;
@@ -1540,6 +2208,35 @@ void CityRenderer::updateGround(const City& city, const std::array<std::uint32_t
     glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
     glTexSubImage2D(GL_TEXTURE_2D, 0, static_cast<GLint>(c[0]), static_cast<GLint>(c[1]), static_cast<GLsizei>(w), static_cast<GLsizei>(h), GL_RG_INTEGER,
                     GL_UNSIGNED_SHORT, attributes.data());
+
+    // The editor's ground tools move the corners too.
+    bool moved = false;
+    std::vector<std::int16_t> heights;
+    heights.reserve(std::size_t(w) * h);
+    for (std::uint32_t z = c[1]; z < c[3]; ++z)
+        for (std::uint32_t x = c[0]; x < c[2]; ++x) {
+            const std::size_t i = std::size_t(z) * city.map.width + x;
+            moved |= heights_[i] != city.map.cells[i].height;
+            heights_[i] = city.map.cells[i].height;
+            heights.push_back(heights_[i]);
+        }
+    if (!moved) return;
+    bindTexture(0, heightTexture_);
+    glTexSubImage2D(GL_TEXTURE_2D, 0, static_cast<GLint>(c[0]), static_cast<GLint>(c[1]), static_cast<GLsizei>(w), static_cast<GLsizei>(h), GL_RED_INTEGER,
+                    GL_SHORT, heights.data());
+    for (Chunk& chunk : chunks_) {
+        if (chunk.x > c[2] || chunk.z > c[3] || chunk.x + kChunkCells < c[0] || chunk.z + kChunkCells < c[1]) continue;
+        std::int16_t low = heights_[std::size_t(chunk.z) * mapWidth_ + chunk.x], high = low;
+        for (std::uint32_t j = chunk.z; j <= std::min(chunk.z + kChunkCells, mapDepth_ - 1); ++j)
+            for (std::uint32_t i = chunk.x; i <= std::min(chunk.x + kChunkCells, mapWidth_ - 1); ++i) {
+                low = std::min(low, heights_[std::size_t(j) * mapWidth_ + i]);
+                high = std::max(high, heights_[std::size_t(j) * mapWidth_ + i]);
+            }
+        const float half = kChunkCells * cellSize_ / 2, rise = static_cast<float>(high - low) * GridMap::kHeightUnit / 2;
+        chunk.center.y = static_cast<float>(low) * GridMap::kHeightUnit + rise;
+        chunk.radius = std::sqrt(2 * half * half + rise * rise);
+        chunk.relief = rise * 2 > cellSize_ * 0.5f;
+    }
 }
 
 void CityRenderer::markItems(const std::vector<std::uint32_t>& items) {
@@ -1572,7 +2269,7 @@ void CityRenderer::hideItem(std::uint32_t item) {
     if (const auto it = itemInstance_.find(item); it != itemInstance_.end() && it->second.first < batches_.size()) {
         Batch& b = batches_[it->second.first];
         b.instances[it->second.second].y = -1e6f;
-        if (b.streetLamp) streetLightsDirty_ = true;
+        if (b.streetLamp || b.landmark == LandmarkModel::Eiffel) streetLightsDirty_ = true;
     }
     shadowsValid_ = false;
 }
@@ -1594,10 +2291,13 @@ void CityRenderer::setAgentKinds(const std::vector<AgentKind>& kinds) {
             const bool land = (type >= 0 && type <= 2) || type == 7 ||
                 (kind.def->frontOffset > 0 && (path.find("/bus") != std::string::npos ||
                  path.find("/tram") != std::string::npos || path.find("/metro") != std::string::npos));
-            b.roadVehicle = b.kind == Batch::Kind::Vehicle && (kind.def->name.starts_with("era") || land);
+            b.roadVehicle = b.kind == Batch::Kind::Vehicle && ((kind.def->name.starts_with("era") && !worldCabinModel(path)) || land);
             b.emergencyVehicle = b.roadVehicle && (kind.def->name.ends_with("-ambulance") ||
                 kind.def->name.ends_with("-fire-engine") || kind.def->name.ends_with("-police-car"));
-            b.publicVehicle = b.kind == Batch::Kind::Vehicle && !kind.def->name.starts_with("era") && (land || type == 3);
+            b.cabinKind = path.find("aircraft") != std::string::npos || type == 4 ? 1 :
+                          path.find("ship") != std::string::npos || path.find("boat") != std::string::npos || type == 3 ? 2 : 0;
+            b.publicVehicle = b.kind == Batch::Kind::Vehicle && (worldCabinModel(path) ||
+                (!kind.def->name.starts_with("era") && (land || type == 3 || type == 4)));
             b.reach = std::hypot(static_cast<float>(kind.def->width), static_cast<float>(kind.def->length)) * cellSize_ / 2;
             if (kind.walk) {
                 GpuMesh& g = meshes_[path + "#" + std::to_string(frame)];
@@ -1643,14 +2343,22 @@ float CityRenderer::setSingleObject(const std::string& meshPath, bool emergencyP
     if (!mesh) return 0;
     Batch b;
     b.mesh = mesh;
-    b.parts = loadParts(*mesh, meshPath, nullptr, 0);
+    ObjectDef preview;
+    preview.name = meshPath;
+    preview.meshPath = meshPath;
+    preview.type = "GRID_ITEM_BUILDING";
+    b.parts = loadParts(*mesh, meshPath, &preview, 0);
+    configureStreetLamp(b, &preview);
+    b.kind = Batch::Kind::Building;
     const bool vehicle = meshPath.find("/vehicles/") != std::string::npos || meshPath.find("/vehiclepack") != std::string::npos;
     if (vehicle) {
         const bool land = meshPath.find("/bus") != std::string::npos || meshPath.find("/tram") != std::string::npos ||
                           meshPath.find("/metro") != std::string::npos;
         b.kind = Batch::Kind::Vehicle;
-        b.roadVehicle = land || meshPath.find("/era") != std::string::npos;
-        b.publicVehicle = land || meshPath.find("/waterbus") != std::string::npos;
+        b.roadVehicle = land || (meshPath.find("/era") != std::string::npos && !worldCabinModel(meshPath));
+        b.cabinKind = meshPath.find("aircraft") != std::string::npos ? 1 :
+                      meshPath.find("ship") != std::string::npos || meshPath.find("boat") != std::string::npos ? 2 : 0;
+        b.publicVehicle = land || meshPath.find("/waterbus") != std::string::npos || worldCabinModel(meshPath);
         b.emergencyVehicle = meshPath.find("/ambulance/") != std::string::npos || meshPath.find("/fire-engine/") != std::string::npos || meshPath.find("/police") != std::string::npos;
         if (b.emergencyVehicle) configureEmergencyVehicle(b, meshPath);
     }
@@ -1777,27 +2485,29 @@ void CityRenderer::setCommon(const Shader& shader, const Mat4& viewProjection, c
 }
 
 void CityRenderer::drawTerrain(const Camera& camera, const Frustum& frustum, RenderStats& stats) {
-    // OpenGL 4.1 guarantees 16 units per stage: these and the shadow map fill
-    // the fragment stage. The height map is only read by the vertex stage.
+    // One sampler for all ground materials leaves room for per-fragment
+    // street lighting within OpenGL 4.1's sixteen-sampler guarantee.
     bindTexture(0, attributeTexture_);
     terrainShader_.set("uAttributes", 0);
-    for (int i = 0; i < kGroundTextureCount; ++i) {
-        bindTexture(1 + i, groundTextures_[static_cast<std::size_t>(i)]);
-        terrainShader_.set(("uGround[" + std::to_string(i) + "]").c_str(), 1 + i);
-    }
+    gl::ActiveTexture(GL_TEXTURE1);
+    glBindTexture(GL_TEXTURE_2D_ARRAY, groundTextureArray_);
+    terrainShader_.set("uGround", 1);
+    bindTexture(2, baseTexture_);
+    terrainShader_.set("uFoundationTexture", 2);
     bindTexture(kShadowUnit + 1, heightTexture_);
     terrainShader_.set("uHeight", kShadowUnit + 1);
     terrainShader_.set("uCellSize", cellSize_);
     gl::BindVertexArray(terrainVao_);
     glEnable(GL_POLYGON_OFFSET_FILL); // objects win over ground at the same height
     glPolygonOffset(1, 1);
-    for (const bool lower : {false, true}) {
-        terrainShader_.set("uLower", lower ? 1 : 0);
-        terrainShader_.set("uDrop", lower ? 0.25f : 0.0f);
+    for (const bool foundation : {false, true}) {
+        terrainShader_.set("uFoundation", foundation ? 1 : 0);
         for (const Chunk& c : chunks_) {
             if (!frustum.sphereVisible(c.center, c.radius)) continue;
             const float distance = length(c.center - camera.eye()) - c.radius;
-            const TerrainLod& lod = terrainLods_[distance < 700 ? 0 : distance < 1600 ? 1 : 2];
+            // Coarse triangles bridge across the narrow quay and smear its
+            // retaining wall into the water. Keep relief at cell resolution.
+            const TerrainLod& lod = terrainLods_[c.relief || distance < 700 ? 0 : distance < 1600 ? 1 : 2];
             terrainShader_.set("uChunk", Vec2{static_cast<float>(c.x), static_cast<float>(c.z)});
             glDrawElements(GL_TRIANGLES, lod.count, GL_UNSIGNED_SHORT, bufferOffset(static_cast<std::size_t>(lod.offset) * 2));
             ++stats.drawCalls;
@@ -2109,12 +2819,15 @@ void CityRenderer::drawObjects(bool translucent, const RenderOptions& options, R
         const Atmosphere& a = options.atmosphere;
         using Kind = Batch::Kind;
         objectShader_.set("uSway", b.kind == Kind::Tree ? a.wind : 0.0f);
-        const bool windows = a.windows && (b.kind == Kind::Building || b.station);
+        const bool windows = a.windows && (b.kind == Kind::Building || b.station || b.cathedral);
         const bool road = a.headlights && b.roadVehicle;
         const bool nativeLamps = std::any_of(b.parts.begin(), b.parts.end(), [](const Part& p) { return p.illumination != 0; });
         const bool fixture = a.windows && b.streetLamp && !nativeLamps &&
                              std::none_of(b.parts.begin(), b.parts.end(), [](const Part& p) { return p.pass == Pass::Additive; });
         objectShader_.set("uStreetFixture", fixture ? 1 : 0);
+        objectShader_.set("uCathedral", a.windows && b.cathedral ? 1 : 0);
+        objectShader_.set("uNotreDame", b.notreDame ? 1 : 0);
+        objectShader_.set("uCabinKind", b.cabinKind);
         objectShader_.set("uStation", a.windows && b.station ? 1 : 0);
         if (a.windows && b.station) {
             const Vec3 extent = b.mesh->boundsMax - b.mesh->boundsMin;
@@ -2125,23 +2838,27 @@ void CityRenderer::drawObjects(bool translucent, const RenderOptions& options, R
         }
         objectShader_.set("uMonument", a.windows && b.monument ? 1 : 0);
         objectShader_.set("uAmusement", a.windows && b.amusement ? 1 : 0);
-        objectShader_.set("uEiffel", b.eiffel && a.landmarkLight > 0 ? 1 : 0);
-        if (b.eiffel) {
+        objectShader_.set("uEiffel", b.landmark == LandmarkModel::Eiffel && a.landmarkLight > 0 ? 1 : 0);
+        objectShader_.set("uLandmark", a.landmarkLight > 0 ? static_cast<int>(b.landmark) : 0);
+        if (b.landmark != LandmarkModel::None) {
             objectShader_.set("uLandmarkLight", a.landmarkLight);
-            objectShader_.set("uLandmarkBeacon", a.landmarkBeacon ? 1 : 0);
-            objectShader_.set("uSparkle", a.sparkle);
+            objectShader_.set("uNewYear", a.newYear ? 1 : 0);
             objectShader_.set("uLandmarkTop", b.mesh->boundsMax.y);
         }
-        objectShader_.set("uWindowShare", a.windowShare);
+        setLandmarkProjectors(b, a.landmarkLight > 0 && options.light.darkness > 0.0f);
+        objectShader_.set("uWindowShare", b.landmark == LandmarkModel::Buckingham ? std::min(a.windowShare, 0.72f) : a.windowShare);
         if (fixture) {
             objectShader_.set("uLampAnchor", b.lampAnchor);
+            objectShader_.set("uDoubleLamp", b.lampAnchors.size() > 1 ? 1 : 0);
+            objectShader_.set("uLampAnchorSecond", b.lampAnchors.back());
             objectShader_.set("uLampRadius", b.lampRadius);
         }
         objectShader_.set("uRoadVehicle", road ? 1 : 0);
+        objectShader_.set("uVehicleSurface", b.kind == Kind::Vehicle ? 1 : 0);
         objectShader_.set("uEmergencyVehicle", b.emergencyVehicle ? 1 : 0);
         objectShader_.set("uBeaconRotating", b.rotatingBeacon ? 1 : 0);
         objectShader_.set("uEmissionScale", a.windows || a.headlights ? options.light.darkness : 1.0f);
-        if (b.emergencyVehicle || ((road || (a.headlights && b.publicVehicle)) && !nativeLamps)) {
+        if (b.emergencyVehicle || road || (a.headlights && b.publicVehicle)) {
             objectShader_.set("uVehicleMin", b.mesh->boundsMin);
             objectShader_.set("uVehicleMax", b.mesh->boundsMax);
         }
@@ -2158,7 +2875,8 @@ void CityRenderer::drawObjects(bool translucent, const RenderOptions& options, R
             objectShader_.set("uSnowy", b.kind == Kind::Person || b.kind == Kind::Vehicle ? 0.0f : part.snowRetention);
             if (windows && !part.windowSpecular.empty()) {
                 if (!part.windows) {
-                    part.windows = textures_.buildingWindows(part.windowSpecular);
+                    gl::ActiveTexture(GL_TEXTURE0);
+                    part.windows = textures_.buildingWindows(part.windowSpecular, part.windowThreshold);
                     bound.fill(std::numeric_limits<GLuint>::max());
                 }
                 part.windowSpecular.clear(); // a failed analysis must not be retried every frame
@@ -2181,7 +2899,7 @@ void CityRenderer::drawObjects(bool translucent, const RenderOptions& options, R
             const bool glass = windows && part.windows != 0;
             if (glass) bind(5, part.windows);
             const bool vehicleFallback = road && !nativeLamps && part.specular && options.light.darkness > 0;
-            const bool cabinFallback = a.headlights && b.publicVehicle && !nativeLamps && part.specular && options.light.darkness > 0;
+            const bool cabinFallback = a.headlights && b.publicVehicle && !part.illumination && part.specular && options.light.darkness > 0;
             if (vehicleFallback || cabinFallback) bind(3, part.specular);
             objectShader_.set("uWindows", glass ? 1 : 0);
             objectShader_.set("uVehicleFallback", vehicleFallback ? 1 : 0);
@@ -2256,7 +2974,12 @@ void CityRenderer::drawScene(const Camera& camera, float aspect, float seconds, 
         objectShader_.use();
         drawObjects(true, options, stats);
     }
+    if (things) {
+        drawLampHalos(camera, vp, options, stats);
+        drawLandmarkEffects(camera, vp, seconds, options, stats);
+    }
     if (!options.underground) drawPrecipitation(camera, vp, seconds, options, stats);
+    applyLandmarkGlow(options, stats);
     glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
     gl::BindVertexArray(0);
     gl::ActiveTexture(GL_TEXTURE0);
@@ -2317,6 +3040,150 @@ void CityRenderer::drawSky(const Camera& camera, float aspect, float seconds, co
     gl::BindVertexArray(0);
     glDepthMask(GL_TRUE);
     glEnable(GL_DEPTH_TEST);
+}
+
+void CityRenderer::applyLandmarkGlow(const RenderOptions& options, RenderStats& stats) {
+    if (options.atmosphere.landmarkLight <= 0 || options.light.darkness <= 0.0f || options.underground || options.wireframe) return;
+    if (std::none_of(batches_.begin(), batches_.end(), [](const Batch& b) { return b.landmark != LandmarkModel::None && b.visible; })) return;
+    GLint viewport[4], target;
+    glGetIntegerv(GL_VIEWPORT, viewport);
+    glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &target);
+    const int w = viewport[2], h = viewport[3];
+    if (w != glowWidth_ || h != glowHeight_) {
+        glowWidth_ = w;
+        glowHeight_ = h;
+        if (glowTarget_) gl::DeleteFramebuffers(1, &glowTarget_);
+        if (glowTexture_) glDeleteTextures(1, &glowTexture_);
+        glGenTextures(1, &glowTexture_);
+        bindTexture(0, glowTexture_);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        gl::GenFramebuffers(1, &glowTarget_);
+        gl::BindFramebuffer(GL_FRAMEBUFFER, glowTarget_);
+        gl::FramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, glowTexture_, 0);
+        if (gl::CheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
+            log::warning("landmark glow is unavailable on this graphics driver");
+            gl::DeleteFramebuffers(1, &glowTarget_);
+            glowTarget_ = 0;
+        }
+        gl::BindFramebuffer(GL_FRAMEBUFFER, static_cast<GLuint>(target));
+    }
+    if (!glowTarget_) return;
+    // Resolves multisampling too; the effect therefore also works in UI
+    // viewports and secondary render targets without changing their storage.
+    gl::BindFramebuffer(GL_READ_FRAMEBUFFER, static_cast<GLuint>(target));
+    gl::BindFramebuffer(GL_DRAW_FRAMEBUFFER, glowTarget_);
+    gl::BlitFramebuffer(viewport[0], viewport[1], viewport[0] + w, viewport[1] + h, 0, 0, w, h, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+    gl::BindFramebuffer(GL_FRAMEBUFFER, static_cast<GLuint>(target));
+    landmarkGlowShader_.use();
+    landmarkGlowShader_.set("uScene", 0);
+    landmarkGlowShader_.set("uStrength", options.light.darkness * (0.65f + options.atmosphere.mist * 0.35f));
+    bindTexture(0, glowTexture_);
+    glDisable(GL_DEPTH_TEST);
+    glDepthMask(GL_FALSE);
+    glDisable(GL_BLEND);
+    gl::BindVertexArray(emptyVao_);
+    glDrawArrays(GL_TRIANGLES, 0, 3);
+    ++stats.drawCalls;
+    glDepthMask(GL_TRUE);
+    glEnable(GL_DEPTH_TEST);
+}
+
+void CityRenderer::drawLandmarkEffects(const Camera& camera, const Mat4& viewProjection, float seconds, const RenderOptions& options, RenderStats& stats) {
+    const Atmosphere& a = options.atmosphere;
+    if (a.landmarkLight <= 0 || options.light.darkness <= 0.0f || options.underground || options.wireframe) return;
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE);
+    glDepthMask(GL_FALSE);
+    glEnable(GL_PROGRAM_POINT_SIZE);
+    GLint viewport[4];
+    glGetIntegerv(GL_VIEWPORT, viewport);
+    for (const Batch& b : batches_) {
+        if (b.landmark == LandmarkModel::None || !b.visible) continue;
+        bindInstances(b);
+        if (b.landmark == LandmarkModel::Eiffel && a.sparkle > 0.0f) {
+            setCommon(sparkleShader_, viewProjection, camera, options, false);
+            sparkleShader_.set("uTime", seconds);
+            sparkleShader_.set("uLandmarkTop", b.mesh->boundsMax.y);
+            sparkleShader_.set("uPixelHeight", static_cast<float>(viewport[3]));
+            sparkleShader_.set("uSparkle", a.sparkle);
+            sparkleShader_.set("uDiffuse", 0);
+            for (const Part& part : b.parts) {
+                // Use each material's own vertex range so a multi-material
+                // tower does not draw all its flash points several times.
+                bindTexture(0, part.diffuse);
+                sparkleShader_.set("uAlphaTest", part.alphaTest ? 1 : 0);
+                const auto sub = std::find_if(b.mesh->subMeshes.begin(), b.mesh->subMeshes.end(), [&](const SubMesh& m) { return m.firstIndex == part.first; });
+                if (sub == b.mesh->subMeshes.end()) continue;
+                gl::DrawArraysInstanced(GL_POINTS, static_cast<GLint>(sub->firstVertex), static_cast<GLsizei>(sub->vertexCount), static_cast<GLsizei>(b.visible));
+                ++stats.drawCalls;
+            }
+        }
+        if (a.newYear) {
+            setCommon(fireworksShader_, viewProjection, camera, options, false);
+            fireworksShader_.set("uTime", seconds);
+            const Vec3 extent = b.mesh->boundsMax - b.mesh->boundsMin;
+            // Smaller London landmarks need enough launch speed to clear
+            // their roofs under the same ballistic gravity as the Eiffel show.
+            const float height = b.landmark == LandmarkModel::Eiffel ? b.mesh->boundsMax.y : std::max(90.0f, extent.y);
+            fireworksShader_.set("uLandmarkTop", height);
+            fireworksShader_.set("uFireworkOrigin", Vec3{b.mesh->center.x, std::max(0.0f, b.mesh->boundsMin.y), b.mesh->center.z});
+            fireworksShader_.set("uLaunchRadius", Vec2{std::max(height * 0.36f, extent.x * 0.55f), std::max(height * 0.36f, extent.z * 0.55f)});
+            fireworksShader_.set("uPixelHeight", static_cast<float>(viewport[3]));
+            gl::DrawArraysInstanced(GL_POINTS, 0, 12 * 96 * 4, static_cast<GLsizei>(b.visible));
+            ++stats.drawCalls;
+        }
+        if (b.landmark == LandmarkModel::Eiffel && a.landmarkBeacon) {
+            const Vec3 source{b.mesh->center.x, b.mesh->boundsMax.y * 0.902f, b.mesh->center.z};
+            setCommon(beaconShader_, viewProjection, camera, options, false);
+            beaconShader_.set("uBeaconSource", source);
+            beaconShader_.set("uTime", seconds);
+            beaconShader_.set("uBeamLength", std::max(600.0f, b.mesh->boundsMax.y * 5.0f));
+            beaconShader_.set("uMist", std::clamp(a.mist + a.rain * 0.3f, 0.0f, 1.0f));
+            for (int beam = 0; beam < 4; ++beam) {
+                beaconShader_.set("uBeamIndex", beam);
+                gl::DrawArraysInstanced(GL_TRIANGLE_STRIP, 0, 4, static_cast<GLsizei>(b.visible));
+                ++stats.drawCalls;
+            }
+            const Axes axes = axesOf(camera);
+            setCommon(lampHaloShader_, viewProjection, camera, options, false);
+            lampHaloShader_.set("uRight", axes.right);
+            lampHaloShader_.set("uUp", axes.up);
+            lampHaloShader_.set("uLampAnchor", source);
+            lampHaloShader_.set("uLampRadius", -1.0f);
+            gl::DrawArraysInstanced(GL_TRIANGLE_STRIP, 0, 4, static_cast<GLsizei>(b.visible));
+            ++stats.drawCalls;
+        }
+    }
+    glDisable(GL_PROGRAM_POINT_SIZE);
+    glDepthMask(GL_TRUE);
+    glDisable(GL_BLEND);
+}
+
+void CityRenderer::drawLampHalos(const Camera& camera, const Mat4& viewProjection, const RenderOptions& options, RenderStats& stats) {
+    if (!options.atmosphere.windows || options.light.darkness <= 0.0f || options.underground || options.wireframe) return;
+    const Axes axes = axesOf(camera);
+    setCommon(lampHaloShader_, viewProjection, camera, options, false);
+    lampHaloShader_.set("uRight", axes.right);
+    lampHaloShader_.set("uUp", axes.up);
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE);
+    glDepthMask(GL_FALSE);
+    for (const Batch& b : batches_) {
+        if (!b.streetLamp || !b.visible) continue;
+        bindInstances(b);
+        lampHaloShader_.set("uLampRadius", b.lampRadius);
+        for (const Vec3& anchor : b.lampAnchors) {
+            lampHaloShader_.set("uLampAnchor", anchor);
+            gl::DrawArraysInstanced(GL_TRIANGLE_STRIP, 0, 4, static_cast<GLsizei>(b.visible));
+            ++stats.drawCalls;
+        }
+    }
+    glDepthMask(GL_TRUE);
+    glDisable(GL_BLEND);
 }
 
 void CityRenderer::drawPrecipitation(const Camera& camera, const Mat4& viewProjection, float seconds, const RenderOptions& options, RenderStats& stats) {

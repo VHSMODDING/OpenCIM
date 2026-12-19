@@ -56,6 +56,12 @@ struct ObjectDef {
     /// Roads and rails: the ways out, 8 bits per kind (small, large, avenue from the
     /// lowest byte), one bit per direction 45 degrees apart.
     std::uint32_t connections = 0;
+    /// this.connections2: the ways out that cross the map's edge (port pieces) or,
+    /// on bridges and tunnels, those of their ends; the model's second key.
+    std::uint32_t connections2 = 0;
+    /// The flags the engine finds a model by (FUN_100ba260, flags & 0xcf0f0):
+    /// slopes, GRID_ITEM_CROSS_TRACK, _STOP, _BRIDGE, _TUNNEL, _SPECIAL0 and 1.
+    std::uint32_t keyFlags = 0;
     bool covers = false;           ///< hides the terrain below (GRID_ITEM_COVER)
     bool paved = false;            ///< gets a paved base (GRID_ITEM_ENABLE_BASE)
     bool stop = false;             ///< where a line stops, such as a metro platform (GRID_ITEM_STOP)
@@ -161,6 +167,7 @@ public:
     /// Names of the pedestrians, such as "era3-student-male".
     const std::vector<std::string>& pedestrians() const { return pedestrians_; }
     std::size_t size() const { return defs_.size(); }
+    const std::unordered_map<std::string, ObjectDef>& all() const { return defs_; }
     const std::string& location() const { return location_; }
 
 private:

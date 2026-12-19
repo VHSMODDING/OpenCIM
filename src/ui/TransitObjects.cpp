@@ -528,19 +528,24 @@ bool GridCar::call(Interpreter& in, const std::string& name, const Args& a, Valu
 }
 
 const Pedestrians::Person* GridCharacter::person() const {
-    if (!sim()) return nullptr;
+    if (!sim() || (serial & kWaiting)) return nullptr;
     const auto& people = sim()->pedestrians().people();
     const auto found = std::find_if(people.begin(), people.end(), [&](const auto& p) { return p.serial == serial; });
     return found == people.end() ? nullptr : &*found;
 }
 
 std::optional<Vec3> GridCharacter::place() const {
+    if (serial & kWaiting) {
+        const auto w = sim() ? sim()->waiting(citizen) : std::nullopt;
+        return w ? std::optional<Vec3>(w->position) : std::nullopt;
+    }
     const auto* p = person();
     if (!p) return std::nullopt;
     return Vec3{p->position.x, grid()->city()->groundHeight(p->position.x, p->position.z), p->position.z};
 }
 
 std::string GridCharacter::model() const {
+    if (serial & kWaiting) return sim() ? sim()->personModel(citizen) : std::string();
     const auto* p = person();
     return p ? sim()->walkerModel(p->model) : std::string();
 }
@@ -573,7 +578,7 @@ std::shared_ptr<GridThing> GridCitizen::carrier() {
     for (const auto& line : sim()->transit().lines())
         for (const auto& v : line.vehicles)
             if (std::any_of(v.aboard.begin(), v.aboard.end(), [&](const auto& p) { return p.citizen == id; })) return grid()->vehicle(v.id);
-    return nullptr;
+    return grid()->waiterOf(id);
 }
 
 void GridCitizen::report() {
@@ -632,7 +637,15 @@ bool GridCitizen::call(Interpreter& in, const std::string& name, const Args& a, 
                     return true;
                 }
     } else if (name == "getCharacter") {
-        result = object(grid()->walkerOf(id));
+        std::shared_ptr<GridCharacter> character = grid()->walkerOf(id);
+        if (!character) character = grid()->waiterOf(id);
+        result = object(character);
+    } else if (name == "getMood") {
+        // GSystem.dll (citizen methods): 3, 2 or 1 by the citizen's mood flags, else 0.
+        int mood = 0;
+        if (info.angry) mood = 3;
+        else if (const auto w = s->waiting(id)) mood = w->mood;
+        result = whole(mood);
     } else if (name == "usedTransport") {
         const unsigned used = ride ? ride->used : 0;
         result = a.empty() ? count(static_cast<std::size_t>(std::popcount(used))) : Value((used >> arg(a, 0).toInt() & 1u) != 0);

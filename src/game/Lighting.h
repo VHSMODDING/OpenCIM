@@ -5,6 +5,14 @@
 
 namespace ocim {
 
+struct ObjectDef;
+/// Models that receive platform lighting at night.
+bool stationModel(const ObjectDef& def);
+
+/// Architectural lighting profiles; values are shared with the object shader.
+enum class LandmarkModel { None, Eiffel, Westminster, Buckingham, TowerBridge };
+LandmarkModel landmarkModel(const ObjectDef& def);
+
 /// Light of a scene, ready for the renderer.
 struct Lighting {
     Vec3 toSun{0.49f, 0.78f, 0.38f}; ///< unit vector; the moon at night
@@ -18,5 +26,14 @@ struct Lighting {
 Lighting classicLighting(const Location& location);
 /// Light at an hour of the day, for the extended mode. Not in the original.
 Lighting lightingAt(const Location& location, float hour, int dayOfYear = 79);
+
+struct LandmarkShow {
+    float sparkle = 0;
+    bool newYear = false;
+};
+/// Hourly five-minute show, with a readable duration under time compression.
+/// Never occupies more than 40% of an hour. The New Year event follows the
+/// calendar exactly: 1 January, 00:00 inclusive to 01:00 exclusive.
+LandmarkShow landmarkShowAt(float hour, int dayOfYear, float realSecondsPerDay = 1440);
 
 } // namespace ocim

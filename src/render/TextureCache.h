@@ -5,6 +5,7 @@
 
 #include <string>
 #include <unordered_map>
+#include <vector>
 
 namespace ocim {
 
@@ -14,6 +15,7 @@ public:
     struct Texture {
         GLuint id = 0;
         int width = 0, height = 0;
+        GLenum target = GL_TEXTURE_2D;
     };
 
     explicit TextureCache(const Vfs& vfs);
@@ -29,7 +31,9 @@ public:
     GLuint vehiclePaint(const std::string& diffuse, const std::string& specular, bool infer = true);
     /// Bright glass islands in a building's specular map, with a stable seed
     /// shared by each connected pane. The result is cached, or zero on failure.
-    GLuint buildingWindows(const std::string& specular);
+    GLuint buildingWindows(const std::string& specular, int threshold = 155);
+    /// Shared sampler for terrain materials; preserves mipmaps and anisotropy.
+    GLuint array(const std::vector<std::string>& paths);
     const Texture& white() const { return white_; }
     /// A picture made in memory (RGBA bytes), uploaded again when `revision` changes.
     const Texture& pixels(const std::string& key, int width, int height, const std::uint32_t* rgba, unsigned revision);

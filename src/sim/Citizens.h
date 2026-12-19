@@ -131,6 +131,7 @@ public:
         State state = State::Idle;
         int car = -1; ///< model in Traffic
         std::uint32_t home = kNowhere, work = kNowhere, start = kNowhere, target = kNowhere;
+        bool angry = false; ///< walking away from a stop after waiting too long
     };
     Info info(std::uint32_t citizen) const;
     /// How much the people of a building, by its index in the city's
@@ -183,6 +184,7 @@ private:
         Stop going = Stop::Home; ///< realistic time: what the trip under way is for
         Visit duty = Visit::None;
         State state = State::Idle;
+        bool angry = false; ///< walking away from a stop after waiting too long
         std::array<Stop, kMaxPlan> plan{}; ///< next stop last
     };
 

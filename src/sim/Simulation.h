@@ -14,6 +14,7 @@
 #include "sim/RoadNetwork.h"
 #include "sim/Traffic.h"
 #include "sim/Transit.h"
+#include "sim/WorldVehicles.h"
 
 #include <array>
 #include <map>
@@ -67,6 +68,13 @@ public:
     /// Moving objects, as of the last update.
     const std::vector<Agent>& agents() const { return agents_; }
     const RoadNetwork& network() const { return *network_; }
+    /// The city's own trains and planes ($grid.vehicles).
+    WorldVehicles& world() { return *world_; }
+    const WorldVehicles& world() const { return *world_; }
+    /// game.script's setPassengerTrains and the others: the models of each
+    /// composition by name, "!" before a unit turned round. Unknown names are
+    /// left out. Returns the compositions kept.
+    std::size_t setWorldVehicles(WorldVehicles::Kind kind, const std::vector<std::vector<std::string>>& compositions);
     const Traffic& traffic() const { return *traffic_; }
     const Citizens& citizens() const { return *citizens_; }
     void setModelMask(unsigned mask) {
@@ -102,6 +110,13 @@ public:
     std::uint32_t stopItem(std::uint32_t site) const;
     /// Names of the models of a citizen and of a car, or "".
     std::string personModel(std::uint32_t citizen) const;
+    /// Where a citizen waits for a line, and the mood of the wait (0 calm,
+    /// 1 from half the patience, 2 from three quarters); none if not waiting.
+    struct Waiting {
+        Vec3 position;
+        int mood = 0;
+    };
+    std::optional<Waiting> waiting(std::uint32_t citizen) const;
     std::string carModel(int model) const;
     /// Name of the model a walker has (Pedestrians::Person::model).
     std::string walkerModel(std::uint16_t model) const;
@@ -200,6 +215,9 @@ public:
     /// A station or the ramp between the tunnel and the ground, centred on a
     /// point. Also a dock ("dock", with its stairs and platform) or a heliport.
     MetroLayout::Plan planStation(const std::string& name, Vec3 centre, int rotation, int level = MetroLayout::kDefaultLevel) const;
+    /// The map editor's roads, alleys, railways, bridges and tunnels (sim/Roads.cpp); laid with buildMetro.
+    MetroLayout::Plan planRoad(Vec3 from, Vec3 to, const MetroLayout::RoadTool& tool) const { return named(metro_->planRoad(from, to, tool)); }
+    const MetroLayout& layout() const { return *metro_; }
     Placement placeOf(const MetroLayout::Piece& piece) const { return metro_->place(piece); }
     /// What a plan costs today: each new item at its price after inflation,
     /// less the items it replaces (hoverinfo.script, onHoverConstruct).
@@ -265,6 +283,8 @@ public:
     Surroundings surroundings(Vec3 point, float radius) const;
 
 private:
+    /// The k-th place of a stop's queue, and which way people look there.
+    std::pair<Vec3, float> queueSpot(std::uint32_t stop, std::size_t k) const;
     bool realistic_ = false;
     void step(float seconds);
     void createTransit(std::uint64_t seed, bool allDoors);
@@ -279,6 +299,8 @@ private:
     Palettes palettes_;
     std::vector<Kind> kinds_;
     std::unique_ptr<RoadNetwork> network_;
+    std::unique_ptr<WorldVehicles> world_;
+    std::unordered_map<const ObjectDef*, std::uint16_t> worldKinds_;
     CitizenRules rules_;
     std::unique_ptr<Traffic> traffic_;
     std::unique_ptr<Citizens> citizens_;

@@ -63,6 +63,9 @@ public:
     /// The grid of the game being played (new_grid), or null.
     std::shared_ptr<class Grid> grid() const { return grid_.lock(); }
     void setGrid(const std::shared_ptr<class Grid>& g) { grid_ = g; }
+    /// The view the player builds with: keys of its own reach it (";" and ":"
+    /// turn the object being placed).
+    void setPlayer(const std::shared_ptr<class GridPlayer>& p) { player_ = p; }
     const Vfs& vfs() const { return vfs_; }
     std::shared_ptr<Window> window() const { return window_; }
     /// The script asked to quit (quit()).
@@ -163,6 +166,7 @@ private:
     std::shared_ptr<script::Object> main_;
     std::shared_ptr<Window> window_;
     std::weak_ptr<class Grid> grid_;
+    std::weak_ptr<class GridPlayer> player_;
     std::map<std::string, std::string> memory_;
     std::map<std::string, std::pair<int, int>> textureSizes_;
     std::weak_ptr<Control> hovered_, pressed_, active_;

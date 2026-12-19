@@ -126,6 +126,24 @@ void UiRenderer::quad(GLuint texture, bool repeat, float x0, float y0, float x1,
     batch_.push_back({x0, y1, u0, v1, c});
 }
 
+void UiRenderer::turnedQuad(GLuint texture, float x0, float y0, float x1, float y1, float u0, float v0, float u1, float v1, std::uint32_t argb,
+                            float opacity, float angle) {
+    // Turned round its middle (a tracer with `rotate`).
+    const std::uint32_t c = rgba(argb, opacity);
+    if ((c >> 24) == 0) return;
+    if (texture != batchTexture_ || batchRepeat_ || mask_ != batchMask_) {
+        flush();
+        batchTexture_ = texture;
+        batchRepeat_ = false;
+        batchMask_ = mask_;
+    }
+    const float cx = (x0 + x1) / 2, cy = (y0 + y1) / 2, hx = (x1 - x0) / 2, hy = (y1 - y0) / 2;
+    const float cs = std::cos(angle), sn = std::sin(angle);
+    const auto at = [&](float dx, float dy, float u, float v) { return Vertex{cx + dx * cs - dy * sn, cy + dx * sn + dy * cs, u, v, c}; };
+    const Vertex a = at(-hx, -hy, u0, v0), b = at(hx, -hy, u1, v0), d = at(hx, hy, u1, v1), e = at(-hx, hy, u0, v1);
+    for (const Vertex& v : {a, b, d, a, d, e}) batch_.push_back(v);
+}
+
 void UiRenderer::line(float x0, float y0, float x1, float y1, std::uint32_t argb, float opacity, float width) {
     // One point wide by default: the middle of the pixels it crosses.
     const std::uint32_t c = rgba(argb, opacity);
@@ -200,10 +218,6 @@ void UiRenderer::control(ui::UiEngine& engine, const std::shared_ptr<ui::Control
     const GLuint white = textures_.white().id;
     const auto viewport = std::dynamic_pointer_cast<ui::Viewport>(c);
     c->syncImage();
-    // The original direction sprite requires rotation support in its tracer.
-    // The projected track arrows below provide the actual direction instead.
-    if (c->image.find("stop-direction.dds") != std::string::npos) return;
-
     bool scene = false;
     if (viewport && sceneDrawer_) {
         // Its scene goes where it is in the order of the controls: over those
@@ -217,61 +231,6 @@ void UiRenderer::control(ui::UiEngine& engine, const std::shared_ptr<ui::Control
         if (scene) {
             begin();
             setClip(clip_);
-        }
-    }
-
-    if (const auto player = std::dynamic_pointer_cast<ui::GridPlayer>(c); player && player->showsStopDirections()) {
-        if (const auto grid = engine.grid(); grid && grid->simulation()) {
-            const auto& sim = *grid->simulation();
-            const auto& transit = sim.transit();
-            const auto view = grid->view();
-            const int transport = player->stopTransport();
-            const auto drawDirection = [&](std::uint32_t i) {
-                if (i >= transit.sites().size()) return;
-                const auto& site = transit.sites()[i];
-                if (site.removed || transport < 0 || site.way != transport) return;
-                if (view && Transit::distance(site.position, view->target) > std::max(120.0f, view->distance * 2.0f)) return;
-                if (site.segment >= sim.network().segments().size()) return;
-                const bool below = site.position.y < grid->city()->groundHeight(site.position.x, site.position.z) - 3;
-                if (below != grid->underground()) return;
-                const auto a = grid->project(site.position + Vec3{0, 2, 0});
-                if (!a || a->first < 0 || a->first > width_ || a->second < 0 || a->second > height_) return;
-                const Vec3 direction = sim.network().direction(site.segment, site.halt);
-                const auto b = grid->project(site.position + Vec3{0, 2, 0} + direction * 5);
-                if (!b) return;
-                const float dx = b->first - a->first, dy = b->second - a->second;
-                const float length = std::hypot(dx, dy);
-                if (length < 0.1f) return;
-                const float ux = dx / length, uy = dy / length;
-                const float x = a->first, y = a->second;
-                const auto color = transit.stops()[i].built ? 0xFF80FF9A : 0xDDFED45B;
-                const auto arrow = [&](float sign) {
-                    const float ex = x + sign * ux * 12, ey = y + sign * uy * 12;
-                    line(x, y, ex, ey, color, opacity, 3);
-                    line(ex, ey, ex - sign * ux * 6 - uy * 5, ey - sign * uy * 6 + ux * 5, color, opacity, 3);
-                    line(ex, ey, ex - sign * ux * 6 + uy * 5, ey - sign * uy * 6 - ux * 5, color, opacity, 3);
-                };
-                arrow(1);
-                if (site.alternative != RoadNetwork::kNone) arrow(-1);
-            };
-            const std::uint32_t planned = player->plannedStopSite();
-            for (const auto& stop : grid->stops())
-                if (stop->site != planned) drawDirection(stop->site);
-            if (!player->addingStops()) {
-                drawDirection(planned);
-                if (grid->catchmentPreview) {
-                    const auto& [centre, radius] = *grid->catchmentPreview;
-                    std::optional<std::pair<float, float>> previous;
-                    for (int i = 0; i <= 64; ++i) {
-                        const float angle = static_cast<float>(i) * 2.0f * kPi / 64.0f;
-                        Vec3 point = centre + Vec3{std::cos(angle) * radius, 0, std::sin(angle) * radius};
-                        point.y = grid->city()->groundHeight(point.x, point.z) + 1;
-                        const auto current = grid->project(point);
-                        if (previous && current) line(previous->first, previous->second, current->first, current->second, 0xCC90E060, opacity, 2);
-                        previous = current;
-                    }
-                }
-            }
         }
     }
 
@@ -302,7 +261,9 @@ void UiRenderer::control(ui::UiEngine& engine, const std::shared_ptr<ui::Control
             const float u0 = c->cropLeft, v0 = c->cropTop;
             const float u1 = u0 + c->cropWidth * c->tileX, v1 = v0 + c->cropHeight * c->tileY;
             const bool repeat = std::min(u0, u1) < -0.001f || std::max(u0, u1) > 1.001f || std::min(v0, v1) < -0.001f || std::max(v0, v1) > 1.001f;
-            if (picture) quad(picture, repeat, x0, y0, x1, y1, u0, v0, u1, v1, back ? back : 0xFFFFFFFF, opacity);
+            const auto tracer = std::dynamic_pointer_cast<ui::TracerControl>(c);
+            if (picture && tracer && tracer->turn()) turnedQuad(picture, x0, y0, x1, y1, u0, v0, u1, v1, back ? back : 0xFFFFFFFF, opacity, *tracer->turn());
+            else if (picture) quad(picture, repeat, x0, y0, x1, y1, u0, v0, u1, v1, back ? back : 0xFFFFFFFF, opacity);
             mask_ = 0;
         } else if (back >> 24) {
             quad(white, false, x0, y0, x1, y1, 0, 0, 1, 1, back, opacity);

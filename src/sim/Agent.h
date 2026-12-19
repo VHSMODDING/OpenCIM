@@ -3,6 +3,7 @@
 #include "core/Math.h"
 
 #include <cstdint>
+#include <vector>
 
 namespace ocim {
 
@@ -19,6 +20,17 @@ struct Agent {
     /// 8 emergency warning lights, 16 a dedicated emergency service vehicle.
     std::uint8_t lights = 0;
     float front = 0, rear = 0;
+    bool backwards = false; ///< a vehicle unit facing against its way (the engine's unit flag 0x7c & 2)
+};
+
+/// The way of a line between two of its stops, as linepanel.script shows it
+/// (pathMaterial): a ribbon 2 m wide along the vehicles' way, a band of
+/// path.dds every 4 m that moves on with the line (metro/shaders/path).
+struct LinePath {
+    std::vector<Vec3> left, right; ///< the edges, point by point
+    std::vector<float> v;          ///< how far along, in repeats of the texture
+    std::uint32_t color = 0;       ///< 0xAARRGGBB, the material's diffuse
+    float pulse = 0;               ///< custom0.x: 1 flashes it towards white (the selected line)
 };
 
 /// Small deterministic generator, so that a seed always gives the same city.

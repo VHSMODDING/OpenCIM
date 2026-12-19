@@ -83,7 +83,7 @@ Download the file for your system from the [latest release](https://github.com/V
 
 ### First launch
 
-OpenCiM looks for the Steam installation of the game and asks for its folder when it cannot find it. Choose *City > Original interface* to play in the game's own interface: start a sandbox game, a scenario or the campaign, or open the map editor from its menus. OpenCiM's own viewer lets you explore any city directly from its *City* menu.
+OpenCiM looks for the Steam installation of the game and asks for its folder when it cannot find it. The game's own interface opens automatically: start a sandbox game, a scenario or the campaign, or open the map editor from its menus.
 
 In the original interface, *Settings > General* offers, in three sections, the language and the optional free camera (Interface), day and night cycle, seasons and weather (World), and realistic capacities, boarding by every door, services traffic, the realistic city and realistic time, where a sandbox day follows hours, weekdays and holidays (Simulation). These additions are disabled by default and work with the installed Collection cities and vehicle packs.
 

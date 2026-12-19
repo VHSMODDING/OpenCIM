@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 #include "formats/ObjectMesh.h"
+#include "formats/Skeleton.h"
 #include "game/City.h"
 #include "game/Lighting.h"
+#include "game/VehicleAnimation.h"
 #include "game/WalkCycle.h"
 #include "render/Camera.h"
 #include "render/Shader.h"
@@ -81,10 +83,13 @@ public:
         const ObjectDef* def = nullptr;
         const WalkCycle* walk = nullptr;
         bool fixed = false; ///< stands still like the map's objects (rails, tracks, stops): culled as they are
+        const VehicleAnimation* motion = nullptr; ///< poses of a vehicle's doors or loop, Agent::frame from 1
     };
     /// Call after setCity(). What the kinds point to is only read here.
     void setAgentKinds(const std::vector<AgentKind>& kinds);
     void setAgents(const std::vector<Agent>& agents);
+    /// The ways of the lines shown, drawn over the city (metro/shaders/path).
+    void setLinePaths(const std::vector<LinePath>& paths);
     /// The ground changed in these cells: first x and z, then those after the last.
     void updateGround(const City& city, const std::array<std::uint32_t, 4>& cells);
     /// Stops drawing an object of the map, by its index in GridMap::items.
@@ -151,6 +156,10 @@ private:
         std::uint32_t first = 0;
         GLuint diffuse = 0, occlusion = 0;
         GLuint normal = 0, specular = 0, illumination = 0; ///< 0: none
+        /// Where colorize paints, when the diffuse map's alpha only cuts holes
+        /// (DXT1): the alpha of the normal map, made from the model's colour
+        /// mask (the materials' "_c.png" or "_colormask.png" source).
+        GLuint paintMask = 0;
         std::string windowSpecular; ///< source for Remastered window masks
         GLuint windows = 0;
         GLuint signMask = 0;
@@ -193,8 +202,15 @@ private:
         int cabinKind = 0; ///< 0 land, 1 aircraft, 2 boat
         bool publicVehicle = false; ///< passenger cabin can be lit in Remastered
         bool streetLamp = false;
-        std::vector<const GpuMesh*> animation;
-        float animationSeconds = 1;
+        struct RideAnimation {
+            Mesh mesh;
+            Skeleton skeleton;
+            Animation animation;
+            std::vector<Mat4> restMatrices;
+            GpuMesh* gpu = nullptr;
+            float speed = 1;
+        };
+        std::shared_ptr<RideAnimation> ride;
         bool amusement = false;
         bool station = false;
         bool cathedral = false;
@@ -260,6 +276,7 @@ private:
     void applyLandmarkGlow(const RenderOptions& options, RenderStats& stats);
     void drawLandmarkEffects(const Camera& camera, const Mat4& viewProjection, float seconds, const RenderOptions& options, RenderStats& stats);
     void drawLampHalos(const Camera& camera, const Mat4& viewProjection, const RenderOptions& options, RenderStats& stats);
+    void drawLinePaths(const Camera& camera, const Mat4& viewProjection, float seconds, const RenderOptions& options, RenderStats& stats);
     void drawPrecipitation(const Camera& camera, const Mat4& viewProjection, float seconds, const RenderOptions& options, RenderStats& stats);
     static Batch::Kind kindOf(const ObjectDef* def);
     /// The kind a batch is culled as: kindOf, with tram rails and metro tracks
@@ -268,6 +285,15 @@ private:
 
     const Vfs& vfs_;
     TextureCache& textures_;
+    Shader pathShader_;
+    struct PathDraw {
+        GLint first = 0;
+        GLsizei count = 0;
+        std::uint32_t color = 0;
+        float pulse = 0;
+    };
+    std::vector<PathDraw> paths_;
+    GLuint pathVao_ = 0, pathBuffer_ = 0;
     Shader objectShader_, terrainShader_, waterShader_, shadowShader_, earthShader_, skyShader_, fallShader_, lampHaloShader_, sparkleShader_, beaconShader_, fireworksShader_, landmarkGlowShader_, projectorShadowShader_;
     struct Projector {
         Vec3 position, colour, festive;

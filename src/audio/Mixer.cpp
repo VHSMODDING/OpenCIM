@@ -67,6 +67,7 @@ std::uint32_t Mixer::start(std::shared_ptr<const Bytes> sound, float volume, boo
 
 void Mixer::stop(std::uint32_t id) {
     free_.erase(std::remove_if(free_.begin(), free_.end(), [id](const Free& f) { return f.id == id; }), free_.end());
+    placed_.erase(std::remove_if(placed_.begin(), placed_.end(), [id](const Placed& p) { return p.id == id; }), placed_.end());
 }
 
 void Mixer::setVoiceVolume(std::uint32_t id, float volume) {
@@ -75,7 +76,50 @@ void Mixer::setVoiceVolume(std::uint32_t id, float volume) {
 }
 
 bool Mixer::playing(std::uint32_t id) const {
-    return std::any_of(free_.begin(), free_.end(), [id](const Free& f) { return f.id == id; });
+    return std::any_of(free_.begin(), free_.end(), [id](const Free& f) { return f.id == id; }) ||
+           std::any_of(placed_.begin(), placed_.end(), [id](const Placed& p) { return p.id == id; });
+}
+
+std::shared_ptr<const Mixer::Pcm> Mixer::decode(const Bytes& sound) {
+    if (sound.empty()) return nullptr;
+    const ma_decoder_config config = ma_decoder_config_init(ma_format_f32, kChannels, kRate);
+    ma_decoder decoder;
+    if (ma_decoder_init_memory(sound.data(), sound.size(), &config, &decoder) != MA_SUCCESS) return nullptr;
+    auto pcm = std::make_shared<Pcm>();
+    std::vector<float> chunk(4096 * kChannels);
+    for (;;) {
+        ma_uint64 read = 0;
+        ma_decoder_read_pcm_frames(&decoder, chunk.data(), 4096, &read);
+        pcm->samples.insert(pcm->samples.end(), chunk.begin(), chunk.begin() + static_cast<std::ptrdiff_t>(read * kChannels));
+        if (read < 4096) break;
+    }
+    ma_decoder_uninit(&decoder);
+    pcm->frames = pcm->samples.size() / kChannels;
+    if (pcm->frames < 2) return nullptr;
+    return pcm;
+}
+
+std::uint32_t Mixer::play3d(std::shared_ptr<const Pcm> sound, bool loop, float left, float right, float pitch) {
+    if (!sound || sound->frames < 2) return 0;
+    const std::uint32_t id = nextId_++;
+    Placed p;
+    p.id = id;
+    p.sound = std::move(sound);
+    p.loop = loop;
+    p.left = left;
+    p.right = right;
+    p.pitch = pitch;
+    placed_.push_back(std::move(p));
+    return id;
+}
+
+void Mixer::set3d(std::uint32_t id, float left, float right, float pitch) {
+    for (Placed& p : placed_)
+        if (p.id == id) {
+            p.left = left;
+            p.right = right;
+            p.pitch = pitch;
+        }
 }
 
 void Mixer::setVolume(std::size_t channel, float volume) {
@@ -129,6 +173,46 @@ void Mixer::render(float* out, std::size_t frames) {
             }
         }
         if (done < frames) free_.erase(free_.begin() + static_cast<std::ptrdiff_t>(i));
+        else ++i;
+    }
+    // Voices in the world: gains and speed glide over the buffer, so that
+    // nothing clicks when they change from one frame to the next.
+    for (std::size_t i = 0; i < placed_.size();) {
+        Placed& p = placed_[i];
+        if (p.nowLeft < 0) {
+            p.nowLeft = p.left;
+            p.nowRight = p.right;
+            p.nowPitch = p.pitch;
+        }
+        const float n = static_cast<float>(std::max<std::size_t>(frames, 1));
+        const float dl = (p.left - p.nowLeft) / n, dr = (p.right - p.nowRight) / n, dp = (p.pitch - p.nowPitch) / n;
+        const float* data = p.sound->samples.data();
+        const double length = static_cast<double>(p.sound->frames);
+        bool ended = false;
+        for (std::size_t f = 0; f < frames; ++f) {
+            if (p.position >= length - 1) {
+                if (!p.loop) {
+                    ended = true;
+                    break;
+                }
+                p.position -= length - 1;
+            }
+            const auto k = static_cast<std::size_t>(p.position);
+            const float t = static_cast<float>(p.position - static_cast<double>(k));
+            const float l = data[k * 2] + (data[k * 2 + 2] - data[k * 2]) * t;
+            const float r = data[k * 2 + 1] + (data[k * 2 + 3] - data[k * 2 + 1]) * t;
+            const float mono = (l + r) * 0.5f; // placed by its gains, as one point
+            out[f * 2] += mono * p.nowLeft * voicesVolume;
+            out[f * 2 + 1] += mono * p.nowRight * voicesVolume;
+            p.nowLeft += dl;
+            p.nowRight += dr;
+            p.nowPitch += dp;
+            p.position += static_cast<double>(std::max(0.05f, p.nowPitch));
+        }
+        p.nowLeft = p.left;
+        p.nowRight = p.right;
+        p.nowPitch = p.pitch;
+        if (ended) placed_.erase(placed_.begin() + static_cast<std::ptrdiff_t>(i));
         else ++i;
     }
     for (std::size_t i = 0; i < frames * kChannels; ++i) out[i] = std::clamp(out[i], -1.0f, 1.0f);

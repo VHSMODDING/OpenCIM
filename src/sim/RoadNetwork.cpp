@@ -798,6 +798,12 @@ bool RoadNetwork::stationTurn(std::uint32_t from, std::uint32_t to) const {
     return it != turns_.end() && it->second == to;
 }
 
+bool RoadNetwork::trackTurn(std::uint32_t from, std::uint32_t to) const {
+    if (from >= segments_.size() || segments_[from].way != Metro) return false;
+    const auto it = turns_.find(from);
+    return it != turns_.end() && it->second == to;
+}
+
 Vec3 RoadNetwork::position(std::uint32_t segment, float distance) const {
     const Segment& s = segments_[segment];
     return hermite(s, std::clamp(distance / s.length, 0.0f, 1.0f));

@@ -96,6 +96,8 @@ std::string keyName(SDL_Keycode key) {
     case SDLK_KP_PERIOD: return "Decimal";
     case SDLK_PERIOD: return "Period";
     case SDLK_COMMA: return "Comma";
+    case SDLK_SEMICOLON: return "Semicolon"; // OpenCiM: turn the object being placed
+    case SDLK_COLON: return "Colon";
     case SDLK_MINUS: return "Minus";
     case SDLK_PLUS: case SDLK_EQUALS: return "Plus";
     case SDLK_CAPSLOCK: return "CapsLock";
@@ -328,7 +330,7 @@ void App::openMap(const std::string& path) {
         simulation_ = std::make_unique<Simulation>(*vfs_, *city_, options);
         hiddenItems_ = changedCells_ = 0;
         std::vector<CityRenderer::AgentKind> kinds;
-        for (const Simulation::Kind& k : simulation_->kinds()) kinds.push_back({k.def, k.walk ? &*k.walk : nullptr, k.fixed});
+        for (const Simulation::Kind& k : simulation_->kinds()) kinds.push_back({k.def, k.walk ? &*k.walk : nullptr, k.fixed, k.motion.get()});
         renderer_->setAgentKinds(kinds);
         lines_.reset();
         showAgents();
@@ -600,6 +602,7 @@ void App::measureFrames(int count, int w, int h) {
 
 bool App::drawUiScene(int pixelsW, int pixelsH, float seconds) {
     uiCityDrawn_ = false;
+    const float sinceLast = std::clamp(seconds - uiSeconds_, 0.0f, 0.1f);
     uiSeconds_ = seconds;
     const auto grid = ui_ ? ui_->grid() : nullptr;
     if (!grid || !grid->city() || !renderer_) return false;
@@ -613,19 +616,14 @@ bool App::drawUiScene(int pixelsW, int pixelsH, float seconds) {
     }
     if (newCity || uiKinds_ != grid->simulation()->kinds().size()) {
         std::vector<CityRenderer::AgentKind> kinds;
-        for (const Simulation::Kind& k : grid->simulation()->kinds()) kinds.push_back({k.def, k.walk ? &*k.walk : nullptr, k.fixed});
+        for (const Simulation::Kind& k : grid->simulation()->kinds()) kinds.push_back({k.def, k.walk ? &*k.walk : nullptr, k.fixed, k.motion.get()});
         renderer_->setAgentKinds(kinds);
         uiKinds_ = kinds.size();
     }
     showChanges(*grid->city(), *grid->simulation());
     renderer_->markItems(grid->marked);
-    auto overlay = grid->dataOverlay();
-    for (const auto& item : grid->catchmentOverlay) {
-        const auto found = std::find_if(overlay.begin(), overlay.end(), [&](const auto& existing) { return existing.first == item.first; });
-        if (found == overlay.end()) overlay.push_back(item);
-        else found->second = item.second;
-    }
-    renderer_->overlayItems(overlay);
+    renderer_->overlayItems(grid->dataOverlay());
+    renderer_->setLinePaths(grid->linePaths());
     if (!grid->preview.empty()) {
         std::vector<Agent> agents = grid->preview; // first: they win over the same model at the same place
         agents.insert(agents.end(), grid->simulation()->agents().begin(), grid->simulation()->agents().end());
@@ -651,6 +649,9 @@ bool App::drawUiScene(int pixelsW, int pixelsH, float seconds) {
     stats_ = renderer_->draw(camera, pixelsW, pixelsH, seconds, render_);
     render_.underground = false;
     uiCityDrawn_ = true;
+    if (sound_)
+        sound_->hearVehicles(grid->timeSpeed() > 0 ? grid->simulation() : nullptr, camera.eye(), camera.yaw, camera.distance,
+                             sinceLast * static_cast<float>(grid->timeSpeed()), grid->underground());
     return true;
 }
 
@@ -969,6 +970,7 @@ void App::useFolder(const std::filesystem::path& folder) {
     title_.clear();
     problem_.clear();
     openGame(install);
+    if (vfs_ && options_.originalUi) startOriginalUi();
 }
 
 void App::drawInstallScreen() {
@@ -1352,7 +1354,10 @@ int App::run() {
         }
         if (simulation_) showAgents(); // also while paused: the player may build
         updateLight(elapsed);
-        if (sound_) sound_->update(city_ ? &*city_ : nullptr, speed_ > 0 ? simulation_.get() : nullptr, camera_.target, camera_.yaw, camera_.distance);
+        if (sound_) {
+            sound_->update(city_ ? &*city_ : nullptr, speed_ > 0 ? simulation_.get() : nullptr, camera_.target, camera_.yaw, camera_.distance);
+            sound_->hearVehicles(speed_ > 0 ? simulation_.get() : nullptr, camera_.eye(), camera_.yaw, camera_.distance, elapsed * static_cast<float>(speed_), render_.underground);
+        }
 
         ImGui_ImplOpenGL3_NewFrame();
         ImGui_ImplSDL3_NewFrame();

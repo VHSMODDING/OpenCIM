@@ -130,6 +130,13 @@ Value Stub::get(Interpreter& in, const std::string& name) {
 
 bool Stub::call(Interpreter& in, const std::string& name, const Args& a, Value& result) {
     if (Module::call(in, name, a, result)) return true;
+    if (name == "setShaderParams" && a.size() >= 2) {
+        // A material's custom parameters, kept for what draws it (the lines'
+        // path: linepanel.script sets custom0 to quat(1, 0, 0, 0) on the selected line).
+        props["shaderParams" + std::to_string(a[0].toInt())] = a[1];
+        result = Value();
+        return true;
+    }
     engine.stub(className() + "." + name + "()");
     // Another stand-in, so that chains (`.getYardMaterial(0).flags |= ...`) go on.
     auto child = std::make_shared<Stub>(engine, name);

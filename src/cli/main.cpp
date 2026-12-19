@@ -56,6 +56,7 @@ Usage: opencim-cli [--game DIR] [--verbose] COMMAND
   maps               list the available maps
   city MAP           load a map and report what could be placed
   near MAP X Z R     list the objects within R metres of a point
+  stations MAP...    place the saved games' metro stations again with the place tool's checks
   vehicles MAP       list the vehicles on sale on a map: units, length, places
                      (and with the realistic capacities option), doors
   buildings MAP      list the buildings of a map with homes and jobs: lot, mesh
@@ -455,6 +456,38 @@ int metroStudy(const Vfs& vfs, const std::vector<std::string>& maps) {
     std::printf("track pieces: %d of %d picked as saved\n", same, total);
     std::printf("station parts: %d of %d placed as saved\n", kidsSame, kidsTotal);
     return same == total && kidsSame == kidsTotal ? 0 : 1;
+}
+
+// The stations of saved games, placed by the original: taken off the map and
+// placed again with the checks of the place tool. Each refusal is a rule
+// stricter than the engine's.
+int stationStudy(const Vfs& vfs, const std::vector<std::string>& maps) {
+    int placed = 0, total = 0;
+    for (const std::string& path : maps) {
+        const City saved = City::load(vfs, path);
+        const auto& items = saved.map.items;
+        for (std::size_t i = 0; i < items.size(); ++i) {
+            const ObjectDef* def = saved.catalog.find(saved.map.names[items[i].name]);
+            if (!def || def->type != "GRID_ITEM_METRO_STATION" || items[i].parent) continue;
+            City city = City::load(vfs, path);
+            // The station and what hangs on it go.
+            const auto none = static_cast<std::uint16_t>(city.map.names.size());
+            city.map.names.push_back("-");
+            std::vector<bool> gone(items.size());
+            gone[i] = true;
+            for (std::size_t j = i + 1; j < items.size(); ++j)
+                if (items[j].parent && gone[items[j].parent - 1]) gone[j] = true;
+            for (std::size_t j = 0; j < items.size(); ++j)
+                if (gone[j]) city.map.items[j].name = none;
+            const MetroLayout layout(city);
+            const auto plan = layout.planStation(*def, items[i].x, items[i].z, items[i].rotation, items[i].height / MetroLayout::kLevel, true);
+            ++total;
+            if (plan.refusal.empty()) ++placed;
+            else std::printf("  %s %s at %d,%d h%d turn %d: %s\n", path.c_str(), def->name.c_str(), items[i].x, items[i].z, items[i].height, items[i].rotation, plan.refusal.c_str());
+        }
+    }
+    std::printf("stations placed again: %d of %d\n", placed, total);
+    return placed == total ? 0 : 1;
 }
 
 int roadStudy(const Vfs& vfs, const std::vector<std::string>& maps) {
@@ -1042,6 +1075,7 @@ int run(std::vector<std::string> args) {
     if (command == "walks" && args.size() > 1) return walkStudy(vfs, {args.begin() + 1, args.end()});
     if (command == "world" && args.size() > 1) return worldStudy(vfs, {args.begin() + 1, args.end()});
     if (command == "metro" && args.size() > 1) return metroStudy(vfs, {args.begin() + 1, args.end()});
+    if (command == "stations" && args.size() > 1) return stationStudy(vfs, {args.begin() + 1, args.end()});
     if (command == "near" && args.size() == 5)
         return near(vfs, args[1], std::stof(args[2]), std::stof(args[3]), std::stof(args[4]));
     if (command == "cat" || command == "extract") {

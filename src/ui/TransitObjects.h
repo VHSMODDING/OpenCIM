@@ -56,6 +56,9 @@ public:
     const Transit::Line* line() const;
     std::uint32_t id;
     bool tentative = false; ///< a stop is only tried on it (the add stop tool)
+    /// Where that stop went in the line's stops (the stop count: it closes
+    /// the line); the ways to and from it show in tempPathMaterial.
+    std::size_t tried = 0;
 };
 
 /// A vehicle of a line.

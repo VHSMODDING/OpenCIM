@@ -4,6 +4,8 @@
 #include "core/Paths.h"
 #include "core/Text.h"
 #include "formats/ObjectMesh.h"
+#include "formats/Skeleton.h"
+#include "game/WalkCycle.h"
 #include "game/City.h"
 #include "game/IntegrityCheck.h"
 #include "game/Terrain.h"
@@ -68,6 +70,29 @@ double coveredRoadShare(const City& city) {
 } // namespace
 
 TEST_SUITE("installation") {
+
+TEST_CASE("amusement rides contain continuously animated geometry") {
+    const Vfs* vfs = game();
+    if (!vfs) return;
+    for (const std::string name : {"ferris-wheel", "merry-go-round", "roller-coaster"}) {
+        const std::string folder = "addons/tokyo/buildings/amusement-park/" + (name == "merry-go-round" ? "" : name + "/");
+        const std::string meshPath = folder + name + ".object";
+        if (!vfs->exists(meshPath)) continue;
+        const ObjectMesh object = ObjectMesh::parse(vfs->read(meshPath));
+        const Skeleton skeleton = Skeleton::parse(vfs->read(folder + name + "_scene.skeleton"));
+        const Animation animation = Animation::parse(vfs->read(folder + name + (name == "merry-go-round" ? ".animation" : "_anim.animation")));
+        REQUIRE(animation.duration > 0);
+        std::vector<Pose> rest;
+        for (const auto& bone : skeleton.bones) rest.push_back(bone.rest);
+        const auto matrices = skeleton.worldMatrices(rest);
+        const auto a = skinVertices(object.mesh, matrices, skeleton.worldMatrices(animation.sample(skeleton, 0)));
+        const auto b = skinVertices(object.mesh, matrices, skeleton.worldMatrices(animation.sample(skeleton, animation.duration * 0.37f)));
+        bool moved = false;
+        for (std::size_t i = 0; i < a.size(); ++i)
+            if (length(a[i].position - b[i].position) > 0.01f) { moved = true; break; }
+        CHECK_MESSAGE(moved, name);
+    }
+}
 
 TEST_CASE("realistic time lets visible pedestrians finish long walks") {
     const Vfs* vfs = game();
@@ -368,6 +393,55 @@ TEST_CASE("bus lines of the saved games run again") {
         CHECK(simulation.citizens().tripsByLine() > 30);
         for (const auto& l : transit.lines()) CHECK(l.carried >= 5); // every line is of use
     }
+}
+
+TEST_CASE("passengers walk through the doors of the vehicles and the stations' entrances") {
+    const Vfs* vfs = game();
+    if (!vfs) return;
+    const City city = City::load(*vfs, "metro/maps/scenario01/map.grid");
+    // The doors' paths of the models: from the kerb into the bus, and back.
+    const ObjectDef* bus = city.catalog.find("bus01");
+    REQUIRE(bus);
+    REQUIRE_FALSE(bus->doorPaths.empty());
+    for (const ObjectDef::DoorPath& d : bus->doorPaths) CHECK(std::abs(d.from.x - d.to.x) > 1); // across the side
+    Simulation simulation(*vfs, city);
+    std::size_t most = 0, beside = 0;
+    for (int i = 0; i < 200; ++i) {
+        simulation.update(1);
+        most = std::max(most, simulation.throughDoors());
+        if (!simulation.throughDoors()) continue;
+        // Someone on foot right beside a bus of a line.
+        for (const Agent& a : simulation.agents()) {
+            if (!simulation.kinds()[a.kind].walk) continue;
+            for (const auto& l : simulation.transit().lines())
+                for (const auto& v : l.vehicles)
+                    if (const Traffic::Car* car = simulation.traffic().find(v.car); car && v.standing) {
+                        std::vector<Agent> units;
+                        simulation.traffic().appendAgents(*car, units);
+                        for (const Agent& u : units) beside += Transit::distance(u.position, a.position) < 7;
+                    }
+        }
+    }
+    MESSAGE(most << " at most through the doors at once, " << beside << " seen beside a bus");
+    CHECK(most > 0);
+    CHECK(beside > 0);
+
+    // Under the ground, people walk to the platform from an entrance of the station.
+    const City metro = City::load(*vfs, "metro/maps/scenario04/map.grid");
+    Simulation underground(*vfs, metro);
+    std::size_t platforms = 0, entered = 0;
+    for (std::uint32_t i = 0; i < underground.transit().sites().size(); ++i) {
+        const RoadNetwork::StopSite& site = underground.transit().sites()[i];
+        if (site.way != RoadNetwork::Metro) continue;
+        ++platforms;
+        const Vec3 p = underground.transit().walkPoint(i, site.position + Vec3{500, 0, 0});
+        if (Transit::distance(p, site.position) > 1) {
+            ++entered;
+            CHECK(Transit::distance(p, site.position) < 75);
+        }
+    }
+    MESSAGE(platforms << " platforms, " << entered << " reached by an entrance");
+    CHECK(entered > 0);
 }
 
 TEST_CASE("running costs are those of the saved companies") {
@@ -1637,6 +1711,13 @@ TEST_CASE("the query tool picks people and cars and the secondary view follows t
             MESSAGE("followed the car over " << length(*carTo - carFrom) << " m, the view " << distanceToCar() << " m from it");
             CHECK(distanceToCar() < 15);
         }
+        // Dragging with the right button turns the view and keeps following.
+        engine.mouseMove(400, 300);
+        engine.mouseButton(2, true);
+        engine.mouseMove(460, 320);
+        engine.mouseButton(2, false);
+        CHECK(eval("MAIN.$gameUI.$followThread != null").truthy());
+        // A right click without moving lets go.
         engine.mouseButton(2, true);
         engine.mouseButton(2, false);
         CHECK(eval("MAIN.$gameUI.$followThread == null").truthy());
@@ -2370,13 +2451,32 @@ TEST_CASE("existing stop labels and shelters can be clicked to extend a line") {
         eval("MAIN.$toolbar.selectTool(GRIDMODE_CREATE_STOP, 0, 0)");
         const auto player = std::dynamic_pointer_cast<ui::GridPlayer>(eval("MAIN.$player").object());
         REQUIRE(player);
-        CHECK(player->showsStopDirections());
         const auto placement = grid->project(transit.sites()[first].position);
         REQUIRE(placement);
         engine.mouseMove(placement->first, placement->second);
         run(0.3);
         REQUIRE_FALSE(grid->preview.empty());
-        CHECK(player->plannedStopSite() == first);
+        // ui.script shows the planned stop's direction: the game's arrow,
+        // turned along the way its vehicles go (a tracer with rotate).
+        {
+            const auto hud = std::dynamic_pointer_cast<ui::Control>(eval("MAIN.$frontHud").object());
+            REQUIRE(hud);
+            std::shared_ptr<ui::TracerControl> arrow;
+            for (const auto& m : hud->children)
+                if (const auto t = std::dynamic_pointer_cast<ui::TracerControl>(m); t && !t->destroyed && t->image.find("stop-direction.dds") != std::string::npos)
+                    arrow = t;
+            REQUIRE(arrow);
+            REQUIRE(arrow->turn());
+            const Vec3 at = transit.sites()[first].position;
+            const Vec3 way = grid->simulation()->network().direction(transit.sites()[first].segment, transit.sites()[first].halt);
+            const auto a = grid->project(at), b = grid->project(at + way * 5.0f);
+            REQUIRE(a);
+            REQUIRE(b);
+            // Its downward side points along the way.
+            const float ex = -std::sin(*arrow->turn()), ey = std::cos(*arrow->turn());
+            const float dx = b->first - a->first, dy = b->second - a->second;
+            CHECK((ex * dx + ey * dy) / std::hypot(dx, dy) > 0.99f);
+        }
         engine.mouseButton(0, true);
         run(0.1);
         engine.mouseButton(0, false);
@@ -2413,6 +2513,36 @@ TEST_CASE("existing stop labels and shelters can be clicked to extend a line") {
         REQUIRE(line->line()->stops.size() == 2);
         CHECK(line->line()->stops.back() == second);
         CHECK_FALSE(line->tentative);
+        // The line's way shows from the first stop to the second (not back:
+        // the line is open), in its path colour, flashing as it is selected.
+        {
+            const auto paths = grid->linePaths();
+            REQUIRE(paths.size() == 1);
+            const LinePath& p = paths.front();
+            CHECK(p.pulse == doctest::Approx(1));
+            CHECK((p.color >> 24) == 0xC0);
+            const auto& net = grid->simulation()->network();
+            const auto& a = transit.sites()[first];
+            const auto& b = transit.sites()[second];
+            const Vec3 start = (p.left.front() + p.right.front()) * 0.5f, end = (p.left.back() + p.right.back()) * 0.5f;
+            CHECK(length(start - net.position(a.segment, a.halt)) < 0.5f);
+            CHECK(length(end - net.position(b.segment, b.halt)) < 0.5f);
+            CHECK(length(p.left.front() - p.right.front()) == doctest::Approx(2).epsilon(0.01));
+            CHECK(p.v.back() * 4 == doctest::Approx(line->line()->hops.front().length).epsilon(0.2));
+            for (std::size_t i = 1; i < p.v.size(); ++i) CHECK(p.v[i] >= p.v[i - 1]);
+        }
+        // Pointing at the first stop again tries to close the line: the way
+        // back shows in the temporary colour.
+        focus(first);
+        engine.mouseMove(label->screenLeft() + label->width / 2, label->screenTop() + label->height / 2);
+        run(0.3);
+        CHECK(line->tentative);
+        if (line->tentative) {
+            const auto paths = grid->linePaths();
+            REQUIRE(paths.size() == 2);
+            CHECK((paths[0].color >> 24) == 0xC0);
+            CHECK((paths[1].color >> 24) == 0x60);
+        }
         for (const auto& error : engine.interpreter().errors()) FAIL_CHECK(error);
     }
     std::filesystem::remove_all(user);
@@ -2872,6 +3002,62 @@ TEST_CASE("two monorail stations joined by a monorail track carry a line of mono
     MESSAGE(made->carried << " passengers, " << made->vehicles[0].metres << " m");
 }
 
+TEST_CASE("the saved lines show their paths in the city, and the eye hides them") {
+    Vfs* vfs = game();
+    if (!vfs) return;
+    const auto user = std::filesystem::temp_directory_path() / "opencim-test-paths";
+    std::filesystem::remove_all(user);
+    std::filesystem::create_directories(user);
+    std::string file = GraphicsSettings{}.writeTo(vfs->readText("metro/defaults/settings.script"));
+    file.replace(file.find("$language = \"\""), 14, "$language = \"en_US\"");
+    std::ofstream(user / "settings.script", std::ios::binary) << file;
+    ui::UiEngine engine(*vfs, user);
+    engine.start(1440, 900);
+    const auto run = [&](double seconds) {
+        for (double t = 0; t < seconds; t += 1.0 / 30) engine.update(1.0 / 30);
+    };
+    int evaluated = 0;
+    const auto eval = [&](const std::string& e) {
+        return engine.interpreter().evaluate("return (" + e + ");", "test#paths" + std::to_string(++evaluated), nullptr);
+    };
+    run(12);
+    REQUIRE(engine.act("click:New game"));
+    run(2);
+    REQUIRE(engine.act("click:Scenarios"));
+    run(3);
+    REQUIRE(engine.act("click:Berlin Foundations"));
+    REQUIRE(engine.act("click:START"));
+    bool briefing = false;
+    for (int i = 0; i < 120 && !briefing; ++i) {
+        run(1);
+        briefing = engine.act("click:Play");
+    }
+    REQUIRE(briefing);
+    run(3);
+    REQUIRE(engine.act("click:START"));
+    run(3);
+    const auto grid = engine.grid();
+    REQUIRE(grid);
+    const std::size_t lines = grid->simulation()->transit().lines().size();
+    MESSAGE(lines << " lines, " << grid->linePaths().size() << " paths");
+    // The colours of linepanel.script ($pathColors), for a bus line.
+    CHECK(grid->linePaths()[0].color == 0xC040A0FFu);
+    CHECK(lines > 0);
+    const std::size_t shown = grid->linePaths().size();
+    CHECK(shown > 0);
+    // The line panel, from its button of the bar on the left; its eye for
+    // all the lines of the kind hides them (linepanel.script, toggleShowLine).
+    eval("MAIN.$linepanel.show()");
+    run(1);
+    REQUIRE(engine.act("click:#linepanel/eye"));
+    run(0.5);
+    MESSAGE(grid->linePaths().size() << " paths after the eye");
+    CHECK(grid->linePaths().empty());
+    REQUIRE(engine.act("click:#linepanel/eye"));
+    run(0.5);
+    CHECK(grid->linePaths().size() == shown);
+}
+
 TEST_CASE("people waiting at stops show their mood and those who give up walk away angry") {
     Vfs* vfs = game();
     if (!vfs) return;
@@ -3279,4 +3465,124 @@ TEST_CASE("vehicles do not run through each other") {
         CHECK(water <= 12);
     }
 }
+}
+
+TEST_CASE("vehicles open their doors at stops, make their sounds and keep their units coupled") {
+    const Vfs* vfs = game();
+    if (!vfs) return;
+    // What the scripts give: the bogies, the end cab turned round, the doors' times and the sounds.
+    const City metroCity = City::load(*vfs, "metro/maps/scenario04/map.grid");
+    const ObjectDef* metro = metroCity.catalog.find("metro-01");
+    REQUIRE(metro);
+    CHECK(metro->frontAnchor == doctest::Approx(5.5f));
+    CHECK(metro->rearAnchor == doctest::Approx(5.5f));
+    REQUIRE(metro->trailers.size() == 3);
+    REQUIRE(metro->trailerTurned.size() == 3);
+    CHECK_FALSE(metro->trailerTurned[0]);
+    CHECK(metro->trailerTurned[2]);
+    CHECK(metro->doorTimes.openStart == doctest::Approx(70.0f / 30.0f));
+    CHECK(metro->doorTimes2.closeStart == doctest::Approx(35.0f / 30.0f));
+    CHECK(metro->moveTunnelSound.path == "metro/sounds/4. Subway train run1 - tunnel (pitch2).wav");
+    CHECK(metro->moveSound.maxDistance == doctest::Approx(450.0f));
+    CHECK(metro->skeleton == "metro/objects/vehicles/metro-01/metro01_scene.skeleton");
+    for (const ObjectDef::Sound* s : {&metro->doorOpenSound, &metro->doorCloseSound, &metro->bellSound, &metro->moveSound})
+        CHECK(vfs->exists(s->path));
+    // The metro's poses: the right doors (+x) move with the second set, the left ones with the first.
+    const auto motion = VehicleAnimation::load(*vfs, *metro);
+    REQUIRE(motion);
+    CHECK(motion->sets == 2);
+    CHECK(motion->side[0] == -1);
+    CHECK(motion->side[1] == 1);
+
+    const City city = City::load(*vfs, "metro/maps/scenario01/map.grid");
+    const ObjectDef* bus = city.catalog.find("bus01");
+    REQUIRE(bus);
+    CHECK(bus->engineSound.any());
+    CHECK(bus->hornSound.volume == doctest::Approx(1.0f));
+    CHECK(bus->engineSound.volume == doctest::Approx(0.25f));
+    Simulation simulation(*vfs, city);
+    std::size_t opened = 0, closed = 0, posed = 0, heard = 0, engines = 0;
+    for (int i = 0; i < 300; ++i) {
+        simulation.update(0.5f);
+        for (const Simulation::SoundEvent& e : simulation.takeSoundEvents()) {
+            opened += e.kind == Simulation::SoundEvent::Kind::DoorOpen;
+            closed += e.kind == Simulation::SoundEvent::Kind::DoorClose;
+            CHECK(e.def->doorOpenSound.any());
+        }
+        for (const Agent& a : simulation.agents())
+            if (simulation.kinds()[a.kind].motion && a.frame > 0) ++posed;
+        heard = std::max(heard, simulation.vehicleSounds().size());
+        for (const Simulation::VehicleSound& v : simulation.vehicleSounds()) engines += v.def->engineSound.any() && v.speed > 1;
+    }
+    MESSAGE(opened << " doors opened, " << closed << " closed, " << posed << " poses with doors moving or open, " << heard << " vehicles heard at most");
+    CHECK(opened > 5);
+    CHECK(closed > 5);
+    CHECK(posed > 20);
+    CHECK(heard > 50);
+    CHECK(engines > 0);
+
+    // A metro line: its four units hang between their bogies and touch each other.
+    Simulation underground(*vfs, metroCity);
+    std::vector<std::uint32_t> platforms;
+    for (std::uint32_t i = 0; i < underground.transit().sites().size(); ++i)
+        if (underground.transit().sites()[i].way == RoadNetwork::Metro && underground.transit().stops()[i].built) platforms.push_back(i);
+    REQUIRE(platforms.size() >= 2);
+    std::uint16_t type = 0xFFFF;
+    for (std::size_t t = 0; t < underground.transit().types().size(); ++t)
+        if (underground.transit().types()[t].name == "metro-01") type = static_cast<std::uint16_t>(t);
+    REQUIRE(type != 0xFFFF);
+    // Two platforms of different stations, joined by the tracks.
+    bool running = false;
+    for (std::size_t a = 0; a < platforms.size() && !running; ++a)
+        for (std::size_t b = a + 1; b < platforms.size() && !running; ++b) {
+            if (Transit::distance(underground.transit().sites()[platforms[a]].position, underground.transit().sites()[platforms[b]].position) < 100) continue;
+            const std::uint32_t line = underground.createLine(2);
+            underground.transit().addStop(line, platforms[a]);
+            underground.transit().addStop(line, platforms[b]);
+            const Transit::Line* l = underground.transit().line(line);
+            if (l && !l->hops.empty() && !l->hops[0].route.empty() && underground.transit().addVehicle(line, type)) running = true;
+        }
+    REQUIRE(running);
+    float worstGap = 0, curved = 0;
+    std::size_t trains = 0, turned = 0, stairs = 0;
+    // The entrances' stairs, from the street down to their foot.
+    MESSAGE(underground.stairsKnown() << " entrances with their stairs");
+    CHECK(underground.stairsKnown() == 5); // every entrance of the map
+    for (int i = 0; i < 240; ++i) {
+        underground.update(0.5f);
+        stairs = std::max(stairs, underground.onStairs());
+        for (const auto& l : underground.transit().lines())
+            for (const auto& v : l.vehicles) {
+                const Traffic::Car* car = underground.traffic().find(v.car);
+                if (!car) continue;
+                std::vector<Agent> units;
+                underground.traffic().appendAgents(*car, units);
+                if (units.size() != 4) continue;
+                ++trains;
+                const auto end = [](const Agent& u, bool front) {
+                    const Vec3 facing{-std::sin(u.yaw), 0, -std::cos(u.yaw)};
+                    return u.position + facing * (front ? u.front : -u.rear);
+                };
+                for (std::size_t k = 0; k + 1 < units.size(); ++k) {
+                    // The facing ends of two units, whichever way each is turned.
+                    float gap = 1e9f;
+                    for (bool fa : {false, true})
+                        for (bool fb : {false, true}) gap = std::min(gap, Transit::distance(end(units[k], fa), end(units[k + 1], fb)));
+                    worstGap = std::max(worstGap, gap);
+                    float turn = std::abs(units[k].yaw - units[k + 1].yaw);
+                    turn = std::min(turn, std::abs(turn - kPi));
+                    turn = std::min(turn, std::abs(turn - 2 * kPi));
+                    curved = std::max(curved, turn);
+                }
+                // The end cab faces the other way: last, or first once the train changed cab.
+                const auto flipped = [](const Agent& a, const Agent& b) { return std::abs(std::remainder(a.yaw - b.yaw, 2 * kPi)) > 2.5f; };
+                turned += car->reversed ? flipped(units[0], units[1]) && !flipped(units[2], units[3]) : flipped(units[2], units[3]) && !flipped(units[0], units[1]);
+            }
+    }
+    MESSAGE(trains << " train positions, widest gap between units " << worstGap << " m, sharpest bend between units " << curved << " rad, end cab turned in " << turned);
+    CHECK(trains > 100);
+    CHECK(worstGap < 0.6f);
+    MESSAGE(stairs << " people at most on the stairs of the entrances");
+    CHECK(stairs > 0);
+    CHECK(turned > trains * 9 / 10);
 }

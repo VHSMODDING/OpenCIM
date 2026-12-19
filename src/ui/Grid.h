@@ -89,6 +89,9 @@ public:
 
     // The objects the scripts hold; each thing always has the same one.
     std::shared_ptr<GridLine> line(std::uint32_t id) const;
+    /// The ways of the lines shown (their eye button), as the engine draws
+    /// them with the lines' path materials (FUN_101119d0).
+    std::vector<LinePath> linePaths() const;
     std::shared_ptr<GridVehicle> vehicle(std::uint32_t id);
     std::shared_ptr<GridStop> stop(std::uint32_t site);
     std::shared_ptr<GridPlace> building(std::uint32_t placement);
@@ -118,8 +121,6 @@ public:
     std::vector<Agent> preview;
     /// What the player's tool would take away of the map, to mark it in the view: indices in GridMap::items.
     std::vector<std::uint32_t> marked;
-    std::vector<std::pair<std::uint32_t, std::uint32_t>> catchmentOverlay;
-    std::optional<std::pair<Vec3, float>> catchmentPreview;
     /// In a data mode of `viewMode`, the colour laid over each object of the
     /// map that has a value: items and 0xAARRGGBB. Brought up to date once a second.
     const std::vector<std::pair<std::uint32_t, std::uint32_t>>& dataOverlay();
@@ -317,10 +318,11 @@ public:
     void pointerLeft() override;
     void pressed(int button) override;
     void released(int button) override;
-    bool showsStopDirections() const { return mode_ == kCreateStop || mode_ == kAddStop || mode_ == kPlace; }
     int stopTransport() const;
     bool addingStops() const { return mode_ == kAddStop; }
-    std::uint32_t plannedStopSite() const { return project_.site; }
+    /// Turns the object the place tool puts by a quarter turn each way, as the
+    /// right button does (OpenCiM: the keys ";" and ":").
+    void turnPlaced(int step);
 
 private:
     enum Mode : std::int64_t {
@@ -432,9 +434,13 @@ public:
     /// camera, fading in from a to b and out from c to d (ui.script, the
     /// moods over people: 0, 10, 300, 320).
     bool call(script::Interpreter& in, const std::string& name, const std::vector<Value>& args, Value& result) override;
+    /// With `rotate`, the angle its picture is turned by on the screen, in
+    /// radians: its downward side along `targetDirection` (stop-direction.dds).
+    std::optional<float> turn() const { return turn_; }
 
 private:
     std::optional<std::array<float, 4>> fade_;
+    std::optional<float> turn_;
 };
 
 /// `new_mapControl`: the small map. Its picture shows the whole city.

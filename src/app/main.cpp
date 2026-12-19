@@ -88,6 +88,9 @@ int main(int argc, char** argv) {
             return a == "--help" ? 0 : 2;
         }
     }
+    // Normal launches go straight to the game's menus. Explicit map and
+    // screenshot tools retain their existing viewer behaviour.
+    if (options.map.empty() && !options.benchmark && options.screenshot.empty()) options.originalUi = true;
     const bool quiet = options.benchmark || !options.screenshot.empty();
     ocim::log::openFile(ocim::userDataDir() / "opencim.log");
     ocim::log::info("OpenCiM " OPENCIM_VERSION);

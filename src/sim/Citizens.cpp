@@ -342,9 +342,10 @@ bool Citizens::ride(std::uint32_t id, const Transit::Journey& chosen, Pedestrian
     Citizen& c = citizens_[id];
     const Vec3 from = buildings_[c.place].position;
     const std::optional<Transit::Journey> journey = chosen;
-    const Vec3 stop = transit.sites()[journey->from()].position;
+    const Vec3 stop = transit.walkPoint(journey->from(), from);
     if (pedestrians.depart(id, c.kind, from, stop)) {
         journeys_[id] = *journey;
+        stopPoints_[id] = stop;
         c.state = State::ToStop;
         return true;
     }
@@ -565,6 +566,10 @@ void Citizens::step(float seconds, Traffic& traffic, Pedestrians& pedestrians, T
         }
         if (c.state == State::ToStop) {
             const auto journey = journeys_.find(i);
+            if (const auto point = stopPoints_.find(i); point != stopPoints_.end()) {
+                if (transit.sites()[journey->second.from()].way == RoadNetwork::Metro) descents_.push_back({i, c.kind, point->second});
+                stopPoints_.erase(point);
+            }
             transit.wait(i, c.kind, journey->second);
             journeys_.erase(journey);
             c.state = State::Riding;
@@ -582,16 +587,20 @@ void Citizens::step(float seconds, Traffic& traffic, Pedestrians& pedestrians, T
         if (!a.next.empty()) {
             // Changing lines: on foot to the other stop.
             // Without a way, the citizen waits at the other stop at once: as an arrival.
-            if (pedestrians.departSoon(a.citizen, c.kind, transit.sites()[a.stop].position, transit.sites()[a.next.from()].position)) {
+            const Vec3 next = transit.walkPoint(a.next.from(), transit.sites()[a.stop].position);
+            const Vec3 out = a.from.value_or(transit.walkPoint(a.stop, next));
+            if (pedestrians.departSoon(a.citizen, c.kind, out, next)) {
                 c.state = State::ToStop;
                 journeys_[a.citizen] = a.next;
+                stopPoints_[a.citizen] = next;
             } else {
                 transit.wait(a.citizen, c.kind, a.next);
             }
             continue;
         }
         used_[a.citizen] = a.used;
-        if (pedestrians.departSoon(a.citizen, c.kind, transit.sites()[a.stop].position, buildings_[c.target].position)) c.state = State::FromStop;
+        const Vec3 out = a.from.value_or(transit.walkPoint(a.stop, buildings_[c.target].position));
+        if (pedestrians.departSoon(a.citizen, c.kind, out, buildings_[c.target].position)) c.state = State::FromStop;
         else endRide(a.citizen);
     }
     std::unordered_map<std::uint32_t, std::uint32_t> angry; // citizen, stop
@@ -604,7 +613,7 @@ void Citizens::step(float seconds, Traffic& traffic, Pedestrians& pedestrians, T
         ++deserted_;
         // FUN_100cc990: out of patience, they walk away from the stop, angry.
         if (const auto at = angry.find(i); at != angry.end() && c.place != kNone &&
-                                           pedestrians.departSoon(i, c.kind, transit.sites()[at->second].position, buildings_[c.place].position)) {
+                                           pedestrians.departSoon(i, c.kind, transit.walkPoint(at->second, buildings_[c.place].position), buildings_[c.place].position)) {
             c.state = State::Walking;
             c.angry = true;
         }

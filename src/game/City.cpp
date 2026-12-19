@@ -36,8 +36,25 @@ std::array<std::uint32_t, 4> under(const GridMap& map, const Placement& p, auto&
 
 /// Marks the covered triangles under a paved building.
 void pave(const GridMap& map, std::vector<std::uint8_t>& mask, const Placement& p) {
+    const ObjectDef& def = *p.def;
+    const bool masked = !def.groundMask.empty() && !def.generatedDiagonal;
+    const float c = std::cos(p.yaw), s = std::sin(p.yaw);
+    constexpr float kCentroid[4][2] = {{0.5f, 0.17f}, {0.83f, 0.5f}, {0.5f, 0.83f}, {0.17f, 0.5f}};
     under(map, p, [&](std::uint32_t x, std::uint32_t z, unsigned q) {
-        if (map.cell(x, z).coverMask() >> q & 1) mask[std::size_t(z) * map.width + x] |= static_cast<std::uint8_t>(1u << q);
+        if (!(map.cell(x, z).coverMask() >> q & 1)) return;
+        if (masked) {
+            // Where the item's mask leaves the ground open, no pavement: the
+            // stairs' well shows (the mesh's own steps).
+            const float dx = static_cast<float>(x) + kCentroid[q][0] - p.position.x / map.cellSize;
+            const float dz = static_cast<float>(z) + kCentroid[q][1] - p.position.z / map.cellSize;
+            const float u = dx * c - dz * s, v = dx * s + dz * c; // the model's x and z, in cells
+            const int px = static_cast<int>((static_cast<float>(def.width) / 2 - u) / static_cast<float>(def.width) * static_cast<float>(def.groundMaskWidth));
+            const int pz = static_cast<int>((v + static_cast<float>(def.length) / 2) / static_cast<float>(def.length) * static_cast<float>(def.groundMaskHeight));
+            if (px >= 0 && pz >= 0 && px < def.groundMaskWidth && pz < def.groundMaskHeight &&
+                def.groundMask[static_cast<std::size_t>(pz * def.groundMaskWidth + px)] == 0)
+                return;
+        }
+        mask[std::size_t(z) * map.width + x] |= static_cast<std::uint8_t>(1u << q);
     });
 }
 

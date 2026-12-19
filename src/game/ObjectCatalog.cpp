@@ -3,11 +3,13 @@
 
 #include "core/Log.h"
 #include "core/Text.h"
+#include "formats/Bmp.h"
 
 #include <algorithm>
 #include <cctype>
 #include <cstdio>
 #include <cstdlib>
+#include <optional>
 
 namespace ocim {
 namespace {
@@ -141,6 +143,52 @@ void readMetadata(const Vfs& vfs, const std::string& scriptPath, ObjectDef& def)
     const auto offset = [&](const char* name) { return static_cast<float>(std::strtod(scanAssignment(src, name).c_str(), nullptr)); };
     def.frontOffset = offset("this.frontOffset");
     def.rearOffset = offset("this.rearOffset");
+    // Values that may be written as a quotient ("70.0 / 30.0"); `fallback` when absent.
+    const auto quotient = [&](const char* name, float fallback) {
+        const ScriptValue v = literal(scanAssignment(src, name));
+        const double* d = std::get_if<double>(&v);
+        return d ? static_cast<float>(*d) : fallback;
+    };
+    def.frontAnchor = quotient("this.frontAnchor", 2); // the engine's default (FUN_10105fa0)
+    def.rearAnchor = quotient("this.rearAnchor", 2);
+    def.doorTimes = {quotient("this.doorOpenStart", 0), quotient("this.doorOpenLen", 0), quotient("this.doorCloseStart", 0), quotient("this.doorCloseLen", 0)};
+    def.doorTimes2 = {quotient("this.doorOpenStart2", 0), quotient("this.doorOpenLen2", 0), quotient("this.doorCloseStart2", 0), quotient("this.doorCloseLen2", 0)};
+    {
+        const std::string folder = scriptPath.substr(0, scriptPath.rfind('/') + 1);
+        // with (this.loadSkeleton("bus01_scene.skeleton")) { .loadAnimation("default", "bus01_anim.animation", 0); }
+        if (std::size_t at = src.find("loadSkeleton(\""); at != std::string::npos) {
+            std::size_t q = at + 13;
+            def.skeleton = folder + stringLiteral(src, q);
+            if (std::size_t a = src.find("loadAnimation(\"default\"", q); a != std::string::npos)
+                if (std::size_t q2 = src.find('"', a + 24); q2 != std::string::npos) def.animation = folder + stringLiteral(src, q2);
+        }
+        // with (this.engineSound = new_sound(this)) { .load("..."); .volume = 0.25; .minDistance = 50.0; .maxDistance = 300.0; }
+        const std::pair<const char*, ObjectDef::Sound*> sounds[] = {
+            {"engineSound", &def.engineSound}, {"moveSound", &def.moveSound}, {"moveTunnelSound", &def.moveTunnelSound},
+            {"doorOpenSound", &def.doorOpenSound}, {"doorCloseSound", &def.doorCloseSound}, {"hornSound", &def.hornSound}, {"bellSound", &def.bellSound}};
+        for (const auto& [name, sound] : sounds) {
+            const std::string key = std::string("this.") + name + " = new_sound(";
+            const std::size_t at = src.find(key);
+            if (at == std::string::npos) continue;
+            const std::size_t end = src.find('}', at);
+            const std::string block = src.substr(at, end == std::string::npos ? std::string::npos : end - at);
+            std::size_t q = block.find(".load(\"");
+            if (q == std::string::npos) continue;
+            q += 6;
+            std::string path = stringLiteral(block, q);
+            if (!path.empty() && path.front() == '/') path.erase(0, 1);
+            sound->path = path;
+            const auto field = [&](const char* f, float fallback) {
+                const std::size_t i = block.find(f);
+                if (i == std::string::npos) return fallback;
+                const std::size_t eq = block.find('=', i);
+                return eq == std::string::npos ? fallback : std::strtof(block.c_str() + eq + 1, nullptr);
+            };
+            sound->volume = field(".volume", 1);
+            sound->minDistance = field(".minDistance", 50);
+            sound->maxDistance = field(".maxDistance", 300);
+        }
+    }
     if (src.find("Places(") != std::string::npos) def.places = Places::parse(src);
     def.parking = src.find("GRID_PATH_PARK") != std::string::npos;
     def.capacity = number("this.capacity", 0);
@@ -156,6 +204,28 @@ void readMetadata(const Vfs& vfs, const std::string& scriptPath, ObjectDef& def)
             const std::string door = path.substr(0, dash);
             if (std::find(doors.begin(), doors.end(), door) == doors.end()) doors.push_back(door);
             if (path.substr(dash + 1) == "enter" && std::find(entrances.begin(), entrances.end(), door) == entrances.end()) entrances.push_back(door);
+            // this.addPath(name, flags, vector(from), turn, vector(to), turn)
+            const std::string kind = path.substr(dash + 1);
+            const std::size_t close = src.find(");", end);
+            if ((kind != "enter" && kind != "exit") || close == std::string::npos) continue;
+            const std::string call = src.substr(end, close - end);
+            const auto vectorAt = [&](std::size_t& from) -> std::optional<Vec3> {
+                const std::size_t v = call.find("vector(", from);
+                if (v == std::string::npos) return std::nullopt;
+                const char* c = call.c_str() + v + 7;
+                char* e = nullptr;
+                Vec3 out;
+                out.x = std::strtof(c, &e);
+                if (*e != ',') return std::nullopt;
+                out.y = std::strtof(e + 1, &e);
+                if (*e != ',') return std::nullopt;
+                out.z = std::strtof(e + 1, &e);
+                from = static_cast<std::size_t>(e - call.c_str());
+                return out;
+            };
+            std::size_t at2 = 0;
+            const auto a = vectorAt(at2), b = vectorAt(at2);
+            if (a && b) def.doorPaths.push_back({kind == "enter", *a, *b});
         }
         def.doors = static_cast<int>(doors.size());
         def.entrances = static_cast<int>(entrances.size());
@@ -172,8 +242,13 @@ void readMetadata(const Vfs& vfs, const std::string& scriptPath, ObjectDef& def)
     const std::string display = scanAssignment(src, "this.displayName"); // MAIN.$strings.$vehicle_bus01
     if (const std::size_t dollar = display.rfind('$'); dollar != std::string::npos) def.displayName = display.substr(dollar);
     const std::string trailers = scanAssignment(src, "$trailers"); // [["bus13b", false], ["bus13c", false]]
-    for (std::size_t q = trailers.find('"'); q != std::string::npos; q = trailers.find('"', q)) def.trailers.push_back(stringLiteral(trailers, q));
-    def.hasDiagonalShape = number("this.diagonals", 0) != 0;
+    for (std::size_t q = trailers.find('"'); q != std::string::npos; q = trailers.find('"', q)) {
+        def.trailers.push_back(stringLiteral(trailers, q));
+        const std::size_t close = trailers.find(']', q);
+        def.trailerTurned.push_back(trailers.substr(q, close == std::string::npos ? std::string::npos : close - q).find("true") != std::string::npos);
+    }
+    def.diagonals = static_cast<std::uint32_t>(std::strtoul(scanAssignment(src, "this.diagonals").c_str(), nullptr, 0));
+    def.hasDiagonalShape = def.diagonals != 0;
     def.type = scanAssignment(src, "this.type");
     // 8 bits per kind of way (small, large, avenue), one per direction 45 degrees apart.
     def.connections = static_cast<std::uint32_t>(std::strtoul(scanAssignment(src, "this.connections").c_str(), nullptr, 0));
@@ -195,6 +270,7 @@ void readMetadata(const Vfs& vfs, const std::string& scriptPath, ObjectDef& def)
     def.optional = flags.find("GRID_ITEM_OPTIONAL") != std::string::npos;
     def.disableTram = flags.find("GRID_ITEM_DISABLE_TRAM") != std::string::npos;
     def.align4 = flags.find("GRID_ITEM_ALIGN_4") != std::string::npos;
+    def.concave = flags.find("GRID_ITEM_CONCAVE") != std::string::npos;
     def.height = number("this.height", 0);
     def.negHeight = number("this.negHeight", 0);
     def.children = parseChildren(src);
@@ -372,6 +448,17 @@ void ObjectCatalog::add(const Vfs& vfs, const std::string& name, const std::stri
     def.name = name;
     def.meshPath = mesh;
     readMetadata(vfs, stripExtension(mesh) + ".script", def);
+    // The stairs of a metro entrance go down through paved ground: where it is open.
+    if (def.tunnel && def.covers && def.paved)
+        if (const std::string bmp = stripExtension(mesh) + ".bmp"; vfs.exists(bmp)) try {
+                const BmpImage image = BmpImage::parse(vfs.read(bmp));
+                def.groundMaskWidth = static_cast<int>(image.width);
+                def.groundMaskHeight = static_cast<int>(image.height);
+                for (std::size_t i = 0; i + 3 < image.rgba.size(); i += 4)
+                    def.groundMask.push_back(image.rgba[i] | image.rgba[i + 1] | image.rgba[i + 2]);
+            } catch (const std::exception& e) {
+                log::warning("mask " + bmp + ": " + e.what());
+            }
     defs_[name] = std::move(def);
 }
 

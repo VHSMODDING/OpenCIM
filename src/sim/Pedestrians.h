@@ -126,6 +126,9 @@ public:
     }
     /// A citizen who waits somewhere, with the looks they have when walking.
     Agent standing(std::uint32_t citizen, std::uint8_t kind, Vec3 position, float yaw) const;
+    /// The same citizen walking, `walked` metres since setting out: the pose
+    /// of the walk at that point of its cycle.
+    Agent walking(std::uint32_t citizen, std::uint8_t kind, Vec3 position, float yaw, float walked) const;
 
 private:
     /// Model of a citizen, always the same one; -1 without any.

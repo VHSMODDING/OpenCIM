@@ -126,7 +126,8 @@ Simulation::Simulation(const Vfs& vfs, const City& city, const Options& options)
                 const auto [kind, isNew] = kindOf.try_emplace(name, static_cast<std::uint16_t>(kinds_.size()));
                 if (isNew) kinds_.push_back({def, {}});
                 const bool known_size = def->frontOffset > 0 && def->rearOffset > 0;
-                m.units.push_back({kind->second, known_size ? def->frontOffset : 2.0f, known_size ? def->rearOffset : 2.0f});
+                m.units.push_back({kind->second, known_size ? def->frontOffset : 2.0f, known_size ? def->rearOffset : 2.0f,
+                                   known_size ? def->frontAnchor : 0.0f, known_size ? def->rearAnchor : 0.0f});
                 if (m.units.size() == 1) {
                     m.speed = def->speed;
                     m.acceleration = def->acceleration * map.cellSize; // cells/s^2 in the scripts
@@ -217,6 +218,7 @@ Simulation::Simulation(const Vfs& vfs, const City& city, const Options& options)
     // The saved scenarios show about twice as many people as citizens on the
     // way somewhere. The others stand around attractions; here they stroll.
     if (walkable > 0) pedestrians_->setStrollers(citizens_->count() / 50);
+    findEntrances();
     setDrivers(suggestedDrivers_);
     // The game's presimulate.script turns events off meanwhile: nobody pays.
     if (options.presimulate) {
@@ -224,6 +226,7 @@ Simulation::Simulation(const Vfs& vfs, const City& city, const Options& options)
         for (float t = 0; t < kPresimulated; t += kCoarseStep) step(kCoarseStep);
         paying_ = true;
     }
+    animateKinds();
     collectAgents();
     log::info("simulation: " + std::to_string(network_->lanes().size()) + " lanes, " + std::to_string(static_cast<int>(network_->connectedShare() * 1000) / 10.0).substr(0, 4) +
               "% connected, " + std::to_string(citizens_->count()) + " citizens, " + std::to_string(citizens_->drivers()) + " drivers, " +
@@ -262,17 +265,18 @@ void Simulation::createTransit(std::uint64_t seed, bool allDoors) {
         type.electricity = def->electricity;
         type.reliability = def->reliability;
         type.attractiveness = def->attractiveness;
-        const auto add = [&](const ObjectDef* unit) {
+        const auto add = [&](const ObjectDef* unit, bool turned) {
             const bool known = unit->frontOffset > 0 && unit->rearOffset > 0;
-            model.units.push_back({static_cast<std::uint16_t>(kinds_.size()), known ? unit->frontOffset : 4.0f, known ? unit->rearOffset : 4.0f});
+            model.units.push_back({static_cast<std::uint16_t>(kinds_.size()), known ? unit->frontOffset : 4.0f, known ? unit->rearOffset : 4.0f,
+                                   known ? unit->frontAnchor : 0.0f, known ? unit->rearAnchor : 0.0f, turned});
             kinds_.push_back({unit, {}});
             type.capacity += unit->capacity;
             if (allDoors) type.doors += unit->doors;
         };
         if (allDoors) type.doors = 0;
-        add(def);
-        for (const std::string& trailer : def->trailers)
-            if (const ObjectDef* unit = city_.catalog.find(trailer)) add(unit);
+        add(def, false);
+        for (std::size_t t = 0; t < def->trailers.size(); ++t)
+            if (const ObjectDef* unit = city_.catalog.find(def->trailers[t])) add(unit, t < def->trailerTurned.size() && def->trailerTurned[t]);
         type.doors = std::max(type.doors, 1);
         type.model = traffic_->addModel(std::move(model));
         types.push_back(std::move(type));
@@ -858,6 +862,7 @@ void Simulation::build(const MetroLayout::Plan& plan) {
     }
     if (moved) transit_->rerouted();
     transit_->leaveRemoved(*traffic_);
+    findEntrances();
     collectAgents();
 }
 
@@ -1226,6 +1231,7 @@ void Simulation::step(float seconds) {
         citizens_->setJoblessRate(static_cast<int>(1 + hardship * hardship));
     }
     citizens_->step(seconds, *traffic_, *pedestrians_, *transit_);
+    for (const Citizens::Descent& d : citizens_->takeDescents()) walkStairs(d.citizen, d.kind, d.at, true);
     transit_->step(seconds, *traffic_);
     if (scripted_) {
         for (const Transit::Boarding& b : transit_->takeBoardings()) happened_.boardings.push_back(b);
@@ -1249,6 +1255,13 @@ void Simulation::step(float seconds) {
         if (paying_) company_.repair(company_.repairCost(transit_->types()[v.type].price, v.condition));
         transit_->repair(b, company_.repairTime());
     }
+    for (DoorWalk& w : doorWalks_) {
+        const float go = std::max(0.0f, seconds - w.delay);
+        w.delay = std::max(0.0f, w.delay - seconds);
+        w.walked += w.speed * go;
+    }
+    std::erase_if(doorWalks_, [](const DoorWalk& w) { return w.walked >= w.length; });
+    walkDoors();
     stepServices(seconds);
     world_->step(seconds);
     traffic_->step(seconds);
@@ -1272,6 +1285,7 @@ void Simulation::update(float seconds) {
     } else {
         traffic_->setLimits(150, 1e30f);
     }
+    clock_ += static_cast<double>(seconds);
     while (seconds > 1e-5f) {
         const float step = std::min(seconds, kStep);
         this->step(step);
@@ -1280,6 +1294,49 @@ void Simulation::update(float seconds) {
         seconds -= step;
     }
     collectAgents();
+    hearVehicles();
+}
+
+void Simulation::animateKinds() {
+    std::unordered_map<const ObjectDef*, std::shared_ptr<const VehicleAnimation>> loaded;
+    for (const Kind& k : kinds_)
+        if (k.motion) loaded.emplace(k.def, k.motion);
+    for (Kind& k : kinds_) {
+        if (k.motion || k.fixed || k.walk || !k.def || k.def->skeleton.empty()) continue;
+        auto [it, added] = loaded.try_emplace(k.def);
+        if (added)
+            if (auto a = VehicleAnimation::load(vfs_, *k.def)) it->second = std::make_shared<const VehicleAnimation>(std::move(*a));
+        k.motion = it->second;
+    }
+}
+
+void Simulation::hearVehicles() {
+    std::unordered_map<std::uint32_t, const VehicleSound*> byCar;
+    for (const VehicleSound& v : vehicleSounds_)
+        if (!(v.id & 0x80000000u)) byCar.emplace(v.id, &v);
+    for (const Transit::DoorEvent& e : transit_->takeDoorEvents())
+        if (const auto it = byCar.find(e.car); it != byCar.end())
+            soundEvents_.push_back({e.closing ? SoundEvent::Kind::DoorClose : SoundEvent::Kind::DoorOpen, it->second->def, it->second->position});
+    // The bell rings as a vehicle comes in to its stop: the engine rings it
+    // 8 path nodes before (FUN_101152a0), taken here as 8 cells.
+    const float bellAt = 8 * city_.map.cellSize;
+    std::unordered_set<std::uint32_t> coming;
+    for (const Transit::Line& l : transit_->lines())
+        for (const Transit::Vehicle& v : l.vehicles) {
+            if (v.car == Transit::kNone) continue;
+            if (v.standing) {
+                belled_.erase(v.car);
+                continue;
+            }
+            const Traffic::Car* car = traffic_->find(v.car);
+            const auto it = byCar.find(v.car);
+            if (!car || it == byCar.end() || !it->second->def->bellSound.any() || car->planned < car->route.size() || car->path.empty()) continue;
+            float left = car->halt - car->s;
+            for (std::size_t i = car->at; i + 1 < car->path.size(); ++i) left += network_->segments()[car->path[i]].length;
+            if (left < bellAt && belled_.insert(v.car).second) soundEvents_.push_back({SoundEvent::Kind::Bell, it->second->def, it->second->position});
+        }
+    // Keep only the last few seconds of a long pause.
+    if (soundEvents_.size() > 256) soundEvents_.erase(soundEvents_.begin(), soundEvents_.end() - 256);
 }
 
 Simulation::Happened Simulation::takeHappened() { return std::exchange(happened_, {}); }
@@ -1371,6 +1428,8 @@ std::size_t Simulation::setWorldVehicles(WorldVehicles::Kind kind, const std::ve
             u.speed = def->speed;
             u.acceleration = def->acceleration;
             u.reversed = reversed;
+            u.frontAnchor = def->frontAnchor;
+            u.rearAnchor = def->rearAnchor;
             u.height = def->height;
             c.push_back(u);
         }
@@ -1378,13 +1437,71 @@ std::size_t Simulation::setWorldVehicles(WorldVehicles::Kind kind, const std::ve
     }
     const std::size_t kept = made.size();
     world_->setCompositions(kind, std::move(made));
+    animateKinds();
     return kept;
 }
 
 void Simulation::collectAgents() {
     agents_.clear();
-    for (const auto& c : traffic_->cars()) traffic_->appendAgents(c, agents_);
-    world_->appendAgents(agents_);
+    vehicleSounds_.clear();
+    // Doors of the line vehicles standing at a stop, by car.
+    struct Standing { Transit::Doors doors; std::uint32_t stop; };
+    std::unordered_map<std::uint32_t, Standing> standing;
+    std::unordered_set<std::uint32_t> lineCars;
+    for (const Transit::Line& l : transit_->lines())
+        for (const Transit::Vehicle& v : l.vehicles) {
+            if (v.car == Transit::kNone) continue;
+            lineCars.insert(v.car);
+            if (const auto d = Transit::doors(v)) standing.emplace(v.car, Standing{*d, v.stop});
+        }
+    const auto sound = [&](std::uint32_t id, std::size_t first, float speed, float load, float waiting) {
+        if (first >= agents_.size()) return;
+        const ObjectDef* def = kinds_[agents_[first].kind].def;
+        if (!def) return;
+        Vec3 middle;
+        for (std::size_t i = first; i < agents_.size(); ++i) middle = middle + agents_[i].position;
+        middle = middle * (1.0f / static_cast<float>(agents_.size() - first));
+        const bool tunnel = middle.y < city_.groundHeight(middle.x, middle.z) - 3; // the engine reads its lane's tunnel flag
+        vehicleSounds_.push_back({id, def, middle, speed, load, waiting, tunnel});
+    };
+    for (const auto& c : traffic_->cars()) {
+        const std::size_t first = agents_.size();
+        traffic_->appendAgents(c, agents_);
+        const auto it = standing.find(c.id);
+        for (std::size_t i = first; i < agents_.size(); ++i) {
+            Agent& a = agents_[i];
+            const VehicleAnimation* motion = kinds_[a.kind].motion.get();
+            if (!motion) continue;
+            if (motion->loopFrames) {
+                if (c.speed > 0.1f) a.frame = motion->loopFrame(static_cast<float>(clock_));
+                continue;
+            }
+            if (it == standing.end()) continue;
+            const int set = openSet(c, a, motion);
+            a.frame = VehicleAnimation::doorFrame(set, it->second.doors.closing, it->second.doors.fraction);
+        }
+        sound(c.id, first, c.speed, c.load, lineCars.count(c.id) && c.halted ? 0 : c.waiting);
+    }
+    {
+        const std::size_t before = agents_.size();
+        world_->appendAgents(agents_);
+        // The city's vehicles, unit by unit in the same order.
+        std::size_t at = before;
+        for (const WorldVehicles::Vehicle& v : world_->vehicles()) {
+            const std::size_t first = at;
+            at += v.units.size();
+            if (at > agents_.size()) break;
+            for (std::size_t i = first; i < at; ++i)
+                if (const VehicleAnimation* motion = kinds_[agents_[i].kind].motion.get(); motion && motion->loopFrames && v.speed > 0.1f)
+                    agents_[i].frame = motion->loopFrame(static_cast<float>(clock_));
+            const ObjectDef* def = kinds_[agents_[first].kind].def;
+            if (!def) continue;
+            Vec3 middle;
+            for (std::size_t i = first; i < at; ++i) middle = middle + agents_[i].position;
+            middle = middle * (1.0f / static_cast<float>(at - first));
+            vehicleSounds_.push_back({0x80000000u | v.id, def, middle, v.speed, 0, 0, middle.y < city_.groundHeight(middle.x, middle.z) - 3});
+        }
+    }
     citizens_->appendParked(*traffic_, agents_);
     for (const auto& p : pedestrians_->people()) {
         Agent a = pedestrians_->agent(p);
@@ -1399,6 +1516,24 @@ void Simulation::collectAgents() {
             a.yaw = m.place.yaw;
             agents_.push_back(a);
         }
+    for (const DoorWalk& w : doorWalks_) {
+        if (w.delay > 0) continue;
+        float left = w.walked;
+        for (std::size_t i = 1; i < w.points.size(); ++i) {
+            const Vec3 a = w.points[i - 1], b = w.points[i];
+            const float d = Transit::distance(a, b);
+            if (left > d && i + 1 < w.points.size()) {
+                left -= d;
+                continue;
+            }
+            const float t = d > 0 ? std::min(1.0f, left / d) : 1.0f;
+            Vec3 p = a + (b - a) * t;
+            const float ground = city_.groundHeight(p.x, p.z);
+            if (p.y > ground - 2 && !w.stairs) p.y = std::max(p.y, ground); // on the street, not under it
+            agents_.push_back(pedestrians_->walking(w.citizen, w.kind, p, std::atan2(-(b.x - a.x), -(b.z - a.z)), w.walked));
+            break;
+        }
+    }
     for (std::uint32_t i = 0; i < transit_->stops().size(); ++i) {
         const Transit::Stop& stop = transit_->stops()[i];
         if (!stop.built) continue;
@@ -1411,7 +1546,312 @@ void Simulation::collectAgents() {
     }
 }
 
+void Simulation::walkDoors() {
+    std::vector<Agent> units;
+    for (const Transit::DoorUse& use : transit_->takeDoorUses()) {
+        const Traffic::Car* car = traffic_->find(use.car);
+        if (!car) continue;
+        units.clear();
+        traffic_->appendAgents(*car, units);
+        // The doors of the set the vehicle opens there (FUN_101152a0 picks it
+        // by the stop flag of the path it came in by), the way in or the way
+        // out: the outer end of their paths. A model without door animation
+        // uses the doors nearest to the stop.
+        struct Door { Vec3 outside, inside; };
+        std::vector<Door> doors;
+        const Vec3 site = transit_->sites()[use.stop].position;
+        float nearest = 1e30f;
+        std::vector<std::pair<Door, float>> all;
+        for (const Agent& unit : units) {
+            const ObjectDef* def = kinds_[unit.kind].def;
+            if (!def) continue;
+            const VehicleAnimation* motion = kinds_[unit.kind].motion.get();
+            const bool sided = motion && !motion->loopFrames && motion->sets > 0;
+            const int side = sided ? motion->side[static_cast<std::size_t>(openSet(*car, unit, motion))] : 0;
+            const float c = std::cos(unit.yaw), s = std::sin(unit.yaw);
+            const auto at = [&](Vec3 v) { return Vec3{v.x * c + v.z * s, v.y, v.z * c - v.x * s} + unit.position; };
+            for (const ObjectDef::DoorPath& path : def->doorPaths) {
+                if (path.enter != use.enter) continue;
+                const Vec3 outer = use.enter ? path.from : path.to;
+                if (side != 0 && std::any_of(def->doorPaths.begin(), def->doorPaths.end(), [&](const ObjectDef::DoorPath& p) {
+                        return p.enter == use.enter && ((use.enter ? p.from : p.to).x > 0 ? 1 : -1) == side;
+                    })) {
+                    if ((outer.x > 0 ? 1 : -1) != side) continue;
+                    all.push_back({use.enter ? Door{at(path.from), at(path.to)} : Door{at(path.to), at(path.from)}, 0.0f});
+                    nearest = 0;
+                    continue;
+                }
+                const Door d = use.enter ? Door{at(path.from), at(path.to)} : Door{at(path.to), at(path.from)};
+                const float far = Transit::distance(d.outside, site) - Transit::distance(d.inside, site);
+                all.push_back({d, far});
+                nearest = std::min(nearest, far);
+            }
+        }
+        for (const auto& [d, far] : all)
+            if (far < nearest + 0.5f) doors.push_back(d);
+        DoorCount& count = doorCounts_[std::min<std::size_t>(transit_->sites()[use.stop].way, 6)];
+        if (doors.empty()) {
+            ++count.doorless;
+            continue;
+        }
+        ++(use.enter ? count.on : count.off);
+        // On a metro platform only the doors alongside it: a train longer
+        // than its station has cars beyond its ends.
+        const std::optional<Platform> platform =
+            transit_->sites()[use.stop].way == RoadNetwork::Metro ? platformOf(use.stop) : std::nullopt;
+        if (platform) {
+            const Vec3 axis = platform->end - platform->start;
+            const float len2 = std::max(1e-4f, axis.x * axis.x + axis.z * axis.z);
+            std::vector<Door> beside;
+            for (const Door& d : doors) {
+                const float t = ((d.outside.x - platform->start.x) * axis.x + (d.outside.z - platform->start.z) * axis.z) / len2;
+                if (t > -0.02f && t < 1.02f) beside.push_back(d);
+            }
+            if (!beside.empty()) doors = std::move(beside);
+            const Door& d = doors.front();
+            const Vec3 out = d.outside - d.inside, mid = (platform->start + platform->end) * 0.5f - d.inside;
+            count.offPlatform += out.x * mid.x + out.z * mid.z < 0;
+        }
+        // Those getting on go to the door nearest to where they wait.
+        const Vec3 waitedAt = use.enter ? queueSpot(use.stop, use.queued).first : Vec3{};
+        const Door& door = use.enter ? *std::min_element(doors.begin(), doors.end(), [&](const Door& a, const Door& b) {
+            return Transit::distance(a.outside, waitedAt) < Transit::distance(b.outside, waitedAt);
+        }) : doors[static_cast<std::size_t>(use.door) % doors.size()];
+        DoorWalk w;
+        w.citizen = use.citizen;
+        w.kind = use.kind;
+        w.speed = pedestrians_->speedOf(use.citizen, use.kind);
+        if (use.enter) {
+            // From the queue, on the side of the doors that open.
+            Vec3 queue = waitedAt;
+            const Vec3 across = door.outside - door.inside;
+            const float beyond = (queue.x - door.inside.x) * across.x + (queue.z - door.inside.z) * across.z;
+            if (beyond < 0) {
+                const float len2 = std::max(1e-4f, across.x * across.x + across.z * across.z);
+                queue = queue - Vec3{across.x, 0, across.z} * (2 * beyond / len2);
+            }
+            w.points = {queue, door.outside, door.inside};
+        }
+        else w.points = {door.inside, door.outside};
+        for (std::size_t i = 1; i < w.points.size(); ++i) w.length += Transit::distance(w.points[i - 1], w.points[i]);
+        const float seconds = w.length / std::max(0.1f, w.speed);
+        // The vehicle waits for them (OpenCiM: the engine's own waiting time
+        // for its walkers is not known).
+        transit_->holdVehicle(use.car, seconds);
+        // Under the ground they come up by the station's entrance, otherwise
+        // they set out from the door.
+        if (!use.enter) {
+            float held = seconds;
+            if (transit_->sites()[use.stop].way == RoadNetwork::Metro) {
+                // Up the stairs of the entrance they will come out by, after
+                // the platform (OpenCiM: the walk on the platform is not shown).
+                const Citizens::Info info = citizens_->info(use.citizen);
+                const Vec3 toward = info.target < city_.placements.size() ? city_.placements[info.target].position : transit_->sites()[use.stop].position;
+                held += walkStairs(use.citizen, use.kind, transit_->walkPoint(use.stop, toward), false, seconds);
+            }
+            transit_->delayArrival(use.citizen, held, transit_->sites()[use.stop].way == RoadNetwork::Metro ? std::nullopt : std::optional(door.outside));
+        }
+        doorWalks_.push_back(std::move(w));
+    }
+}
+
+std::size_t Simulation::throughDoors() const { return doorWalks_.size(); }
+
+std::size_t Simulation::onStairs() const {
+    return static_cast<std::size_t>(std::count_if(doorWalks_.begin(), doorWalks_.end(), [](const DoorWalk& w) { return w.stairs && w.delay <= 0; }));
+}
+
+std::optional<std::pair<Vec3, Vec3>> Simulation::stairShape(const ObjectDef& def) {
+    const auto [it, added] = stairShapes_.try_emplace(&def);
+    if (!added) return it->second;
+    try {
+        const ObjectMesh o = ObjectMesh::parse(vfs_.read(def.meshPath));
+        const auto& v = o.mesh.vertices;
+        if (v.empty()) return std::nullopt;
+        // The foot of the stairs is the lowest point; the flight runs from
+        // there along the axis on which the steps near the street lie
+        // farthest, on the same side of the middle wall.
+        const Vec3 foot = std::min_element(v.begin(), v.end(), [](const Vertex& a, const Vertex& b) { return a.position.y < b.position.y; })->position;
+        if (foot.y > -1) return std::nullopt;
+        float spanX = 0, spanZ = 0;
+        for (const Vertex& x : v)
+            if (x.position.y > -0.7f && x.position.y < -0.1f) {
+                spanX = std::max(spanX, std::abs(x.position.x - foot.x));
+                spanZ = std::max(spanZ, std::abs(x.position.z - foot.z));
+            }
+        const bool alongX = spanX >= spanZ;
+        const auto across = [&](Vec3 p) { return alongX ? std::abs(p.z - foot.z) : std::abs(p.x - foot.x); };
+        Vec3 low, high;
+        float lows = 0, highs = 0;
+        for (const Vertex& x : v) {
+            if (across(x.position) > 0.8f) continue;
+            if (x.position.y < foot.y + 0.3f) low = low + x.position, ++lows;
+            else if (x.position.y > -0.7f && x.position.y < -0.1f) high = high + x.position, ++highs;
+        }
+        if (!lows || !highs) return std::nullopt;
+        low = low * (1 / lows);
+        high = high * (1 / highs);
+        // Up to the street's level, on the same slope.
+        const Vec3 top = low + (high - low) * (-low.y / std::max(0.1f, high.y - low.y));
+        it->second = std::pair{top, low};
+    } catch (const std::exception&) {
+    }
+    return it->second;
+}
+
+float Simulation::walkStairs(std::uint32_t citizen, std::uint8_t kind, Vec3 at, bool down, float delay) {
+    const Stairs* best = nullptr;
+    for (const Stairs& s : stairs_)
+        if (Transit::distance(s.position, at) < 3 && (!best || Transit::distance(s.position, at) < Transit::distance(best->position, at))) best = &s;
+    if (!best) {
+        ++doorCounts_[RoadNetwork::Metro].stairless;
+        return 0;
+    }
+    DoorWalk w;
+    w.citizen = citizen;
+    w.kind = kind;
+    w.speed = pedestrians_->speedOf(citizen, kind);
+    w.stairs = true;
+    w.delay = delay;
+    w.points = best->points;
+    if (!down) std::reverse(w.points.begin(), w.points.end());
+    for (std::size_t i = 1; i < w.points.size(); ++i) w.length += length(w.points[i] - w.points[i - 1]);
+    ++(down ? doorCounts_[RoadNetwork::Metro].down : doorCounts_[RoadNetwork::Metro].up);
+    doorWalks_.push_back(w);
+    return w.length / std::max(0.1f, w.speed);
+}
+
+int Simulation::openSet(const Traffic::Car& car, const Agent& unit, const VehicleAnimation* motion) const {
+    if (!motion || motion->sets <= 0) return 0;
+    // The flag of the path it came in by: the last flagged segment of its
+    // way up to where its front stands.
+    bool alternative = false;
+    const auto& segments = network_->segments();
+    for (std::size_t i = std::min(car.at, car.path.size() - 1) + 1; i-- > 0 && !car.path.empty();)
+        if (car.path[i] < segments.size() && segments[car.path[i]].stop) {
+            alternative = segments[car.path[i]].stop == 2;
+            break;
+        }
+    if (motion->sets < 2) return 0;
+    return alternative != unit.backwards ? 1 : 0;
+}
+
+void Simulation::findEntrances() {
+    platforms_.clear();
+    std::vector<Vec3> entrances;
+    const auto entrance = [](const ObjectDef* def) { return def && def->displayName == "$station_metroEntrance"; };
+    stairs_.clear();
+    const auto add = [&](const Placement& p) {
+        entrances.push_back(p.position);
+        if (const auto shape = stairShape(*p.def)) {
+            const float c = std::cos(p.yaw), s = std::sin(p.yaw);
+            const auto at = [&](Vec3 v) { return Vec3{v.x * c + v.z * s, v.y, v.z * c - v.x * s} + p.position; };
+            stairs_.push_back({p.position, {at(shape->first), at(shape->second)}});
+        }
+    };
+    // An elevated station's stairs (metroe_station0.script): a landing on the
+    // street (stairs_metroe0b), then a flight of pieces of one cell, each
+    // 1.5 m higher (stairs_metroe0a05), up to the platform.
+    std::vector<Vec3> landings, flights;
+    const auto elevated = [&](const Placement& p) {
+        if (!p.def) return;
+        if (p.def->name == "stairs_metroe0b") landings.push_back(p.position);
+        else if (p.def->name == "stairs_metroe0a05") flights.push_back(p.position);
+    };
+    for (const Placement& p : city_.placements)
+        if (!(p.item < itemGone_.size() && itemGone_[p.item])) {
+            if (entrance(p.def)) add(p);
+            elevated(p);
+        }
+    for (const LaidMetro& m : metroLaid_)
+        if (!m.removed) {
+            if (entrance(m.place.def)) add(m.place);
+            elevated(m.place);
+        }
+    const auto flatDistance = [](Vec3 a, Vec3 b) { return std::hypot(a.x - b.x, a.z - b.z); };
+    std::vector<bool> used(flights.size(), false);
+    for (const Vec3& landing : landings) {
+        std::vector<Vec3> chain;
+        Vec3 at = landing;
+        for (;;) {
+            std::size_t best = flights.size();
+            for (std::size_t i = 0; i < flights.size(); ++i) {
+                const float d = flatDistance(flights[i], at);
+                if (!used[i] && d < (chain.empty() ? 7.0f : 3.5f) && d > 0.5f && flights[i].y > at.y - 0.1f &&
+                    (best == flights.size() || d < flatDistance(flights[best], at)))
+                    best = i;
+            }
+            if (best == flights.size()) break;
+            used[best] = true;
+            chain.push_back(flights[best]);
+            at = flights[best];
+        }
+        if (chain.empty()) continue;
+        Vec3 way = chain.front() - landing;
+        way.y = 0;
+        way = normalize(way);
+        std::vector<Vec3> points{landing, chain.front() - way * 1.5f};
+        for (const Vec3& piece : chain) points.push_back(piece + way * 1.5f + Vec3{0, 1.5f, 0});
+        points.push_back(points.back() + way * 1.5f);
+        entrances.push_back(landing);
+        stairs_.push_back({landing, std::move(points)});
+    }
+    transit_->setEntrances(std::move(entrances));
+}
+
+std::optional<Simulation::Platform> Simulation::platformOf(std::uint32_t site) const {
+    if (const auto it = platforms_.find(site); it != platforms_.end()) return it->second;
+    const RoadNetwork::StopSite& stop = transit_->sites()[site];
+    std::optional<Platform> best;
+    float nearest = 1e30f;
+    // The stop item (GRID_ITEM_STOP) along the track, beside it: the platform
+    // whose middle line is the closest to the track.
+    const Vec3 on = network_->position(stop.segment, stop.halt);
+    const auto look = [&](const Placement& p) {
+        if (!p.def || !p.def->stop || p.def->meshPath.empty()) return;
+        auto [b, added] = meshBounds_.try_emplace(p.def);
+        if (added) try {
+                const ObjectMesh o = ObjectMesh::parse(vfs_.read(p.def->meshPath));
+                b->second = {o.boundsMin, o.boundsMax};
+            } catch (const std::exception&) {
+            }
+        const auto& [lo, hi] = b->second;
+        if (hi.x - lo.x < 10) return; // a shelter, a sign: not a platform
+        const float c = std::cos(p.yaw), s = std::sin(p.yaw);
+        const Vec3 d = on - p.position;
+        const float lx = d.x * c - d.z * s, lz = d.x * s + d.z * c; // the model's own x and z
+        if (lx < lo.x - 2 || lx > hi.x + 2 || std::abs(d.y) > 4) return;
+        const float mz = (lo.z + hi.z) / 2;
+        const float off = std::abs(lz - mz);
+        if (off > 6 || off >= nearest) return;
+        nearest = off;
+        Platform f;
+        const auto at = [&](float x, float z) { return Vec3{x * c + z * s, 0, z * c - x * s} + Vec3{p.position.x, p.position.y + hi.y, p.position.z}; };
+        f.start = at(lo.x + 1.5f, mz);
+        f.end = at(hi.x - 1.5f, mz);
+        f.across = at(lo.x + 1.5f, hi.z) - at(lo.x + 1.5f, lo.z);
+        best = f;
+    };
+    for (const Placement& p : city_.placements)
+        if (!(p.item < itemGone_.size() && itemGone_[p.item])) look(p);
+    for (const LaidMetro& m : metroLaid_)
+        if (!m.removed) look(m.place);
+    platforms_[site] = best;
+    return best;
+}
+
 std::pair<Vec3, float> Simulation::queueSpot(std::uint32_t stop, std::size_t k) const {
+    // On a metro platform people stand all along it, as in the original's
+    // underground view, facing the track.
+    if (transit_->sites()[stop].way == RoadNetwork::Metro)
+        if (const auto f = platformOf(stop)) {
+            const std::uint32_t h = static_cast<std::uint32_t>(k) * 2654435761u;
+            const float along = static_cast<float>(h >> 8 & 0xFFFF) / 65535.0f, across = static_cast<float>(h >> 24) / 255.0f;
+            Vec3 p = f->start + (f->end - f->start) * along + f->across * ((across - 0.5f) * 0.6f);
+            const Vec3 track = network_->position(transit_->sites()[stop].segment, transit_->sites()[stop].halt) - p;
+            const Vec3 toward = f->across * ((track.x * f->across.x + track.z * f->across.z) > 0 ? 1.0f : -1.0f);
+            return {p, std::atan2(toward.x, toward.z)};
+        }
     // People queue on the kerb behind the shelter, in rows, and look at the road.
     const RoadNetwork::StopSite& site = transit_->sites()[stop];
     const Vec3 front = network_->position(site.segment, site.halt), way = network_->direction(site.segment, site.halt);

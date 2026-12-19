@@ -33,6 +33,7 @@ public:
     struct Unit {
         std::uint16_t kind = 0;       ///< index into Simulation::kinds()
         float front = 5, rear = 5;    ///< metres from the origin to the bumpers
+        float frontAnchor = 0, rearAnchor = 0; ///< points that follow the way (see Traffic::Unit)
         float speed = 1, acceleration = 1; ///< the model's own, as in its script
         bool reversed = false;        ///< "!name" in setPassengerTrains: turned round
         int height = 0;               ///< this.height of its script, in cells

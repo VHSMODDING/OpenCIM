@@ -46,6 +46,8 @@ private:
     void control(ui::UiEngine& engine, const std::shared_ptr<ui::Control>& c, double ox, double oy, float opacity, Clip clip);
     void quad(GLuint texture, bool repeat, float x0, float y0, float x1, float y1, float u0, float v0, float u1, float v1, std::uint32_t argb,
               float opacity);
+    void turnedQuad(GLuint texture, float x0, float y0, float x1, float y1, float u0, float v0, float u1, float v1, std::uint32_t argb, float opacity,
+                    float angle);
     void line(float x0, float y0, float x1, float y1, std::uint32_t argb, float opacity, float width = 1);
     void text(const ui::TextStyle& style, const std::string& text, float x, float y, float opacity);
     void flush();

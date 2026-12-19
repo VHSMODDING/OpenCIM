@@ -175,6 +175,9 @@ private:
         bool track = false;    ///< a metro track piece: the nodes deal with those
         bool subway = false;
         std::uint32_t way = kNone; ///< a road, alley or railway piece: its node (nodeKey). Pieces of different nodes may overlap
+        /// A shape cut along its corners: the quarters it covers in this cell
+        /// (cellShape); 0xf00 for a plain item.
+        std::uint32_t quarters = 0xf00;
     };
     static std::uint64_t key(int nx, int nz, bool subway, int height);
     static std::int8_t climb(const ObjectDef& def, int rotation);
@@ -237,5 +240,14 @@ private:
 
 /// Kind of a metro track type ("GRID_ITEM_SUBWAY_METRO") and variation, or none.
 std::optional<MetroLayout::Kind> metroKind(const std::string& type, int variation = 0);
+
+/// The shape of an item cut along its corners (this.diagonals), as the engine
+/// tests what is in the way. `diagonals` is turned with the item
+/// (turnDiagonals); w and l are its turned size in cells; x and z a cell of
+/// it, from its corner.
+std::uint32_t turnDiagonals(std::uint32_t diagonals, int rotation);
+/// Which quarters of the cell the item covers (FUN_100e8f50): 0 none, 0xf00
+/// all; two items meet in a cell when their quarters share a bit.
+std::uint32_t cellShape(std::uint32_t diagonals, bool concave, int w, int l, int x, int z);
 
 } // namespace ocim

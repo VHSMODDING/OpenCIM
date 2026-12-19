@@ -291,6 +291,18 @@ Agent Pedestrians::standing(std::uint32_t citizen, std::uint8_t kind, Vec3 posit
     return a;
 }
 
+Agent Pedestrians::walking(std::uint32_t citizen, std::uint8_t kind, Vec3 position, float yaw, float walked) const {
+    const Model& m = models_[static_cast<std::size_t>(std::max(0, modelOf(citizen, kind)))];
+    Agent a;
+    a.kind = m.kind;
+    const float stride = std::max(0.1f, m.speed * m.cycleSeconds);
+    const float phase = walked / stride - std::floor(walked / stride);
+    a.frame = static_cast<std::uint16_t>(std::min<int>(static_cast<int>(phase * static_cast<float>(m.frames)), m.frames - 1));
+    a.position = position;
+    a.yaw = yaw;
+    return a;
+}
+
 bool Pedestrians::prepare(std::uint32_t citizen, std::uint8_t kind, Vec3 from, Vec3 to, Person& p, std::uint32_t& start, std::uint32_t& end) {
     constexpr int kDoor = 14; // cells from the middle of a building to the outside
     const int model = modelOf(citizen, kind);

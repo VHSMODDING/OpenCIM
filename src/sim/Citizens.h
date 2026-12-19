@@ -137,6 +137,10 @@ public:
         bool angry = false; ///< walking away from a stop after waiting too long
     };
     Info info(std::uint32_t citizen) const;
+    /// Someone who reached the way into a metro station on foot (`at`, an
+    /// entrance) and goes down to the platform, since the last call.
+    struct Descent { std::uint32_t citizen = 0; std::uint8_t kind = 0; Vec3 at; };
+    std::vector<Descent> takeDescents() { return std::exchange(descents_, {}); }
     /// How much the people of a building, by its index in the city's
     /// placements, take the lines: 0 to 15 (FUN_100d18f0), 0 if nobody lives there.
     unsigned popularity(std::uint32_t placement) const;
@@ -256,6 +260,8 @@ private:
     std::vector<Citizen> citizens_;
     std::size_t owners_ = 0, drivers_ = 0, parked_ = 0, walked_ = 0, driven_ = 0, ridden_ = 0, deserted_ = 0;
     std::unordered_map<std::uint32_t, Transit::Journey> journeys_; ///< of those in state ToStop
+    std::unordered_map<std::uint32_t, Vec3> stopPoints_;           ///< where they walk to, for those in state ToStop
+    std::vector<Descent> descents_;
     std::unordered_map<std::uint32_t, std::uint8_t> used_; ///< kinds of line, of those in state FromStop
     std::vector<Ride> rides_;
     Trips trips_;

@@ -147,6 +147,9 @@ public:
     /// A station reversal changes cab on the same track. Opposite segments
     /// are geometrically coincident and point in the other direction.
     bool stationTurn(std::uint32_t from, std::uint32_t to) const;
+    /// A metro's turn from one track onto the other: at a platform (stationTurn)
+    /// or at a buffer stop. Trains change cab there instead of driving round it.
+    bool trackTurn(std::uint32_t from, std::uint32_t to) const;
     std::uint32_t opposite(std::uint32_t segment) const { return segment < opposite_.size() ? opposite_[segment] : kNone; }
     Vec3 position(std::uint32_t segment, float distance) const;
     Vec3 direction(std::uint32_t segment, float distance) const;

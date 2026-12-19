@@ -806,6 +806,8 @@ void UiEngine::key(const std::string& name, bool down, bool repeat) {
         if (const auto e = std::dynamic_pointer_cast<EditControl>(active_.lock()); e && !e->destroyed && inputDesktop())
             if (e->key(in_, name)) return;
         sendKey(repeat ? "keyRepeat" : "keyDown", name);
+        if (name == "Semicolon" || name == "Colon")
+            if (const auto p = player_.lock(); p && !p->destroyed) p->turnPlaced(name == "Semicolon" ? -1 : 1);
         if (!repeat)
             if (const auto a = active_.lock(); a && !a->destroyed) in_.fire(a, "onKeyDown", Value(), {Value(name)});
     } else {

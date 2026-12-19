@@ -31,7 +31,17 @@ function stopFollowing() {
     $followThread = null;
   }
 }
-event MAIN.$player.keyDown::["MouseRight"]() stopFollowing();
+// The right button turns the free camera when dragged: the view keeps
+// following then, a right click without moving lets go.
+$followDownX = 0.0;
+$followDownY = 0.0;
+event MAIN.$player.keyDown::["MouseRight"]() {
+  $followDownX = $desktop.mouseX;
+  $followDownY = $desktop.mouseY;
+}
+event MAIN.$player.keyUp::["MouseRight"]() {
+  if (abs($desktop.mouseX - $followDownX) + abs($desktop.mouseY - $followDownY) < 6) stopFollowing();
+}
 
 )gs";
 
@@ -77,7 +87,7 @@ std::string addCameraFollow(std::string script) {
     if (!insertAfter(s, "function setCameraPos($x, $z, $force = false) {", "\n  if ($force) stopFollowing();") ||
         !insertAfter(s, "function scrollKey($key) {", "\n  stopFollowing();") ||
         !insertAfter(s, "function startPanning() {", "\n  stopFollowing();") ||
-        !insertAfter(s, "function startScrolling() {", "\n  stopFollowing();"))
+        !insertAfter(s, "function startScrolling() {", "\n  if (!($freeTurning : false)) stopFollowing(); // not an edge reached while turning"))
         return script;
     return std::string(kFollow) + s;
 }

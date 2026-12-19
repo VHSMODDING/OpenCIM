@@ -770,6 +770,76 @@ std::shared_ptr<GridLine> Grid::line(std::uint32_t id) const {
     return nullptr;
 }
 
+std::vector<LinePath> Grid::linePaths() const {
+    std::vector<LinePath> out;
+    if (!sim_ || !lines_) return out;
+    const RoadNetwork& network = sim_->network();
+    const auto& sites = sim_->transit().sites();
+    const auto material = [](const GridLine& line, const char* name) -> std::shared_ptr<Stub> {
+        const auto it = line.props.find(name);
+        return it == line.props.end() ? nullptr : std::dynamic_pointer_cast<Stub>(it->second.object());
+    };
+    const auto diffuse = [](const std::shared_ptr<Stub>& m, std::uint32_t otherwise) {
+        if (!m) return otherwise;
+        const auto it = m->props.find("diffuse");
+        return it != m->props.end() && it->second.isNumber() ? static_cast<std::uint32_t>(it->second.toInt()) : otherwise;
+    };
+    for (const auto& child : lines_->children) {
+        const auto line = std::dynamic_pointer_cast<GridLine>(child);
+        if (!line || line->destroyed || !line->visible) continue;
+        const Transit::Line* l = line->line();
+        if (!l || l->stops.size() < 2) continue;
+        // linepanel.script's colours by kind, until the scripts give theirs.
+        constexpr std::uint32_t kPath[] = {0xC040A0FF, 0xC0FF6040, 0xC040FF40, 0xC0FFFF40, 0xC0FF40FF};
+        constexpr std::uint32_t kTemp[] = {0x6080C0FF, 0x60FFA080, 0x6080FF80, 0x60FFFF80, 0x60FF80FF};
+        const int kind = std::clamp(l->transport, 0, 4);
+        const auto path = material(*line, "pathMaterial");
+        const std::uint32_t color = diffuse(path, kPath[kind]), temp = diffuse(material(*line, "tempPathMaterial"), kTemp[kind]);
+        float pulse = 0;
+        if (path)
+            if (const auto it = path->props.find("shaderParams0"); it != path->props.end())
+                if (const auto q = std::dynamic_pointer_cast<Quat>(it->second.object())) pulse = q->x;
+        // The last stop leads back to the first once the line is closed.
+        const std::size_t n = l->stops.size(), hops = std::min(l->hops.size(), l->closed ? n : n - 1);
+        for (std::size_t i = 0; i < hops; ++i) {
+            const auto& route = l->hops[i].route;
+            if (route.empty()) continue;
+            const std::uint32_t from = l->stops[i], to = l->stops[(i + 1) % n];
+            LinePath p;
+            // FUN_101119d0: tempPathMaterial to and from a stop only tried
+            // (line->tried == n: the way back that would close the line).
+            const bool trial = line->tentative && (line->tried == n ? i + 1 == n : i == line->tried || (i + 1) % n == line->tried);
+            p.color = trial ? temp : color;
+            p.pulse = pulse;
+            // Where the vehicle stands on a stop's own segment.
+            const auto halt = [&](std::uint32_t stop, std::uint32_t segment, float otherwise) {
+                const RoadNetwork::StopSite& s = sites[stop];
+                return segment == s.segment ? s.halt : segment == s.alternative ? s.alternativeHalt : otherwise;
+            };
+            float along = 0;
+            for (std::size_t k = 0; k < route.size(); ++k) {
+                const std::uint32_t segment = route[k];
+                const float length = network.segments()[segment].length;
+                const float a = k == 0 ? halt(from, segment, 0) : 0, b = k + 1 == route.size() ? halt(to, segment, length) : length;
+                if (b <= a) continue;
+                // Four steps along each piece of the way, the texture once every 4 m.
+                for (int q = p.left.empty() ? 0 : 1; q <= 4; ++q) {
+                    const float d = a + (b - a) * static_cast<float>(q) / 4;
+                    const Vec3 at = network.position(segment, d), way = network.direction(segment, d);
+                    const float flat = std::hypot(way.x, way.z);
+                    const Vec3 side = flat > 1e-4f ? Vec3{-way.z / flat, 0, way.x / flat} : Vec3{1, 0, 0};
+                    p.left.push_back(at + side);
+                    p.right.push_back(at - side);
+                    p.v.push_back((along + d - a) / 4);
+                }
+                along += b - a;
+            }
+            if (p.left.size() > 1) out.push_back(std::move(p));
+        }
+    }
+    return out;
+}
+
 std::shared_ptr<GridVehicle> Grid::vehicle(std::uint32_t id) {
     if (!sim_ || !sim_->transit().locate(id).first) {
         vehicles_.erase(id);
@@ -1705,6 +1775,7 @@ void installGrid(UiEngine& engine) {
         engine.interpreter().define("new_" + name, [&engine, name](Interpreter&, const Args& a) {
             auto p = std::make_shared<GridPlayer>(engine, name);
             p->attach(std::dynamic_pointer_cast<Module>(arg(a, 0).object()));
+            engine.setPlayer(p);
             return Value(std::static_pointer_cast<script::Object>(p));
         });
     }

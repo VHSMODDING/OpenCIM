@@ -344,6 +344,8 @@ uniform sampler2D uSpecular;
 uniform sampler2D uIllumination;
 uniform sampler2D uWindowMask;
 uniform sampler2D uSignMask;
+uniform sampler2D uPaintMask;
+uniform bool uPaintInNormal;
 uniform int uSignStyle; // 1 animated board, 2 marquee, 3 warm restaurant tubes
 uniform float uSignFrameRate;
 uniform int uMaps; // 1: normal, 2: specular, 4: illumination
@@ -355,6 +357,7 @@ uniform float uOpacity;
 uniform vec3 uColor;
 uniform bool uTree;     // the leaves follow the seasons
 uniform float uSnowy;   // how much snow it takes: 1 buildings, less on ways
+uniform bool uBuildingSurface;
 uniform bool uWindows;  // actual glass islands, derived from the specular map
 uniform bool uRoadVehicle;
 uniform bool uVehicleSurface;
@@ -513,12 +516,18 @@ void main() {
     if (uSignFrameRate > 0.0) uv.y += mod(floor(uTime * uSignFrameRate), 4.0) * 0.25 * vSignAnimation;
     vec4 texel = texture(uDiffuse, uv);
     vec4 color = texel * vec4(uColor, 1.0);
+    // Restore some colour and local contrast to the original facade textures.
+    if (uBuildingSurface) {
+        float grey = dot(color.rgb, vec3(0.299, 0.587, 0.114));
+        color.rgb = clamp(mix(vec3(grey), color.rgb, 1.10) * 1.035, 0.0, 1.0);
+    }
     if (uAlphaTest && color.a < 0.5) discard;
     bool leaf = uTree && uTinted && isLeaf(texel.rgb, uv);
     // Winter: most leaves have fallen, the branches show.
     if (leaf && uSeason.z > 0.0 && hash12(floor(fract(uv) * 512.0)) < uSeason.z) discard;
     bool marked = vTint.r > 2.0;
-    if (uTinted) color.rgb *= mix(vec3(1.0), marked ? vTint - vec3(4.0, 0.0, 0.0) : vTint, color.a);
+    float paint = uPaintInNormal && !marked ? texture(uPaintMask, uv).a : color.a;
+    if (uTinted) color.rgb *= mix(vec3(1.0), marked ? vTint - vec3(4.0, 0.0, 0.0) : vTint, paint);
     if (leaf) {
         float tree = hash12(vOrigin.xz);
         float turned = clamp(uSeason.y * 1.6 - tree * 0.6, 0.0, 1.0);
@@ -1033,7 +1042,10 @@ void main() {
     float horizon = exp(-max(h, 0.0) * 5.0);
     float sunward = pow(toSun, 3.0);
     sky += vec3(0.65, 0.25, 0.12) * twilight * horizon * (0.25 + 0.75 * sunward) * clear;
-    sky += uSunColor * (pow(toSun, 1200.0) * 4.0 + pow(toSun, 14.0) * 0.12) * sunUp * clear;
+    float night = smoothstep(0.65, 0.98, uDarkness);
+    sky += uSunColor * (pow(toSun, 1200.0) * 4.0 + pow(toSun, 14.0) * 0.12) * sunUp * clear * (1.0 - night);
+    float moonDisc = smoothstep(0.99985, 0.99992, toSun);
+    sky += (vec3(0.72, 0.76, 0.82) * moonDisc + vec3(0.09, 0.12, 0.19) * pow(toSun, 180.0)) * night * clear * smoothstep(0.0, 0.08, h);
     if (h > 0.0) {
         // Stars, where the night is clear.
         vec2 cell = floor(dir.xz / (h + 0.25) * 420.0);
@@ -1051,6 +1063,31 @@ void main() {
     }
     sky = mix(sky, uFogColor, uMist * 0.85);
     oColor = vec4(sky, 1.0);
+}
+)";
+
+// The way of a line (metro/shaders/path): path.dds moves along it one repeat
+// a second, in the material's colour, flashing towards white when custom0.x
+// is 1. Unlit, as the game's shader.
+constexpr const char* kPathVertex = R"(
+layout(location = 0) in vec3 aPosition;
+layout(location = 1) in vec2 aUv;
+uniform float uTimer;
+out vec2 vUv;
+void main() {
+    vUv = vec2(aUv.x, aUv.y - uTimer);
+    gl_Position = uViewProjection * vec4(aPosition, 1.0);
+}
+)";
+constexpr const char* kPathFragment = R"(
+in vec2 vUv;
+out vec4 oColor;
+uniform sampler2D uTexture;
+uniform vec4 uColor;
+uniform float uTimer, uPulse;
+void main() {
+    vec4 colour = mix(uColor, vec4(1.0), (0.5 + 0.5 * sin(uTimer * 6.0)) * uPulse);
+    oColor = texture(uTexture, vUv) * colour;
 }
 )";
 
@@ -1399,7 +1436,7 @@ const void* bufferOffset(std::size_t n) { return reinterpret_cast<const void*>(n
 } // namespace
 
 CityRenderer::CityRenderer(const Vfs& vfs, TextureCache& textures)
-    : vfs_(vfs), textures_(textures), objectShader_(kCommon, kObjectVertex, kObjectFragment),
+    : vfs_(vfs), textures_(textures), pathShader_(kCommon, kPathVertex, kPathFragment), objectShader_(kCommon, kObjectVertex, kObjectFragment),
       terrainShader_(kCommon, kTerrainVertex, kTerrainFragment), waterShader_(kCommon, kWaterVertex, kWaterFragment), shadowShader_(kCommon, kObjectVertex, kShadowFragment),
       earthShader_(kCommon, kEarthVertex, kEarthFragment), skyShader_(kCommon, kSkyVertex, kSkyFragment), fallShader_(kCommon, kFallVertex, kFallFragment),
       lampHaloShader_(kCommon, kLampHaloVertex, kLampHaloFragment),
@@ -1407,6 +1444,17 @@ CityRenderer::CityRenderer(const Vfs& vfs, TextureCache& textures)
       landmarkGlowShader_("", kLandmarkGlowVertex, kLandmarkGlowFragment), projectorShadowShader_("", kProjectorVertex, kProjectorFragment) {
     gl::GenBuffers(1, &instanceBuffer_);
     gl::GenVertexArrays(1, &emptyVao_);
+
+    // The lines' ways: position and texture coordinates, filled each frame.
+    gl::GenVertexArrays(1, &pathVao_);
+    gl::BindVertexArray(pathVao_);
+    gl::GenBuffers(1, &pathBuffer_);
+    gl::BindBuffer(GL_ARRAY_BUFFER, pathBuffer_);
+    gl::EnableVertexAttribArray(0);
+    gl::VertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 5 * sizeof(float), nullptr);
+    gl::EnableVertexAttribArray(1);
+    gl::VertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, 5 * sizeof(float), bufferOffset(3 * sizeof(float)));
+    gl::BindVertexArray(0);
 
     // What falls: one quad, drawn once for each place of a drop.
     {
@@ -1469,6 +1517,8 @@ CityRenderer::~CityRenderer() {
     if (projectorFallback_) glDeleteTextures(1, &projectorFallback_);
     gl::DeleteBuffers(1, &instanceBuffer_);
     gl::DeleteBuffers(1, &fallBuffer_);
+    gl::DeleteBuffers(1, &pathBuffer_);
+    gl::DeleteVertexArrays(1, &pathVao_);
     gl::DeleteVertexArrays(1, &fallVao_);
     gl::DeleteVertexArrays(1, &emptyVao_);
     if (glowTarget_) gl::DeleteFramebuffers(1, &glowTarget_);
@@ -1793,7 +1843,12 @@ std::vector<CityRenderer::Part> CityRenderer::loadParts(const GpuMesh& mesh, con
             binaryAlpha = diffuse.binaryAlpha;
         }
         if (!m.occlusion.empty()) part.occlusion = textures_.get(folder + "/" + m.occlusion).id;
-        if (!m.normal.empty()) part.normal = textures_.get(folder + "/" + m.normal).id;
+        bool normalAlpha = false;
+        if (!m.normal.empty()) {
+            const auto& normal = textures_.get(folder + "/" + m.normal);
+            part.normal = normal.id;
+            normalAlpha = normal.id != textures_.white().id && !normal.binaryAlpha;
+        }
         if (!m.specular.empty()) part.specular = textures_.get(folder + "/" + m.specular).id;
         if (!m.illumination.empty()) part.illumination = textures_.get(folder + "/" + m.illumination).id;
         // A missing file gives white, which means nothing in these maps.
@@ -1853,6 +1908,7 @@ std::vector<CityRenderer::Part> CityRenderer::loadParts(const GpuMesh& mesh, con
                 part.tinted = true;
             }
         }
+        if (part.tinted && binaryAlpha && normalAlpha && part.diffuse == textures_.get(folder + "/" + m.diffuse).id) part.paintMask = part.normal;
         const bool tintMask = part.tinted && !tint && !(def && def->type == "GRID_ITEM_TREE");
         part.alphaTest = m.cutsOut(tintMask, binaryAlpha);
         part.swapUv = m.swapUv() && mesh.hasUv2;
@@ -2285,32 +2341,32 @@ void CityRenderer::setCity(const City& city) {
             if (b.amusement && b.mesh) {
                 const std::string path = p.def->meshPath;
                 const std::string folder = parentPath(path) + "/";
-                const bool wheel = toLower(path).find("ferris-wheel") != std::string::npos;
-                const bool carousel = toLower(path).find("merry-go-round") != std::string::npos;
-                const std::string skeletonPath = folder + (wheel ? "ferris-wheel_scene.skeleton" : "merry-go-round_scene.skeleton");
-                const std::string animationPath = folder + (wheel ? "ferris-wheel_anim.animation" : "merry-go-round.animation");
-                if ((wheel || carousel) && vfs_.exists(skeletonPath) && vfs_.exists(animationPath)) {
+                const std::string lower = toLower(path);
+                const bool wheel = lower.find("ferris-wheel") != std::string::npos;
+                const bool carousel = lower.find("merry-go-round") != std::string::npos;
+                const bool coaster = lower.find("roller-coaster") != std::string::npos;
+                const std::string name = wheel ? "ferris-wheel" : carousel ? "merry-go-round" : "roller-coaster";
+                const std::string skeletonPath = folder + name + "_scene.skeleton";
+                const std::string animationPath = folder + name + (carousel ? ".animation" : "_anim.animation");
+                if ((wheel || carousel || coaster) && vfs_.exists(skeletonPath) && vfs_.exists(animationPath)) {
                     try {
-                        const ObjectMesh object = ObjectMesh::parse(vfs_.read(path));
-                        const Skeleton skeleton = Skeleton::parse(vfs_.read(skeletonPath));
-                        const Animation animation = Animation::parse(vfs_.read(animationPath));
+                        ObjectMesh object = ObjectMesh::parse(vfs_.read(path));
+                        auto ride = std::make_shared<Batch::RideAnimation>();
+                        ride->skeleton = Skeleton::parse(vfs_.read(skeletonPath));
+                        ride->animation = Animation::parse(vfs_.read(animationPath));
                         std::vector<Pose> rest;
-                        for (const auto& bone : skeleton.bones) rest.push_back(bone.rest);
-                        const auto restMatrices = skeleton.worldMatrices(rest);
-                        constexpr int frames = 30;
-                        b.animationSeconds = std::max(0.1f, animation.duration / (carousel ? 0.25f : 1.0f));
-                        for (int frame = 0; frame < frames; ++frame) {
-                            const std::string key = path + "#ride" + std::to_string(frame);
-                            GpuMesh& mesh = meshes_[key];
-                            if (!mesh.vao) {
-                                const float time = animation.duration * static_cast<float>(frame) / frames;
-                                const auto vertices = skinVertices(object.mesh, restMatrices, skeleton.worldMatrices(animation.sample(skeleton, time)));
-                                upload(mesh, object, object.mesh, vertices);
-                            }
-                            b.animation.push_back(&mesh);
-                        }
+                        for (const auto& bone : ride->skeleton.bones) rest.push_back(bone.rest);
+                        ride->restMatrices = ride->skeleton.worldMatrices(rest);
+                        ride->speed = carousel ? 0.25f : 1.0f;
+                        const auto initial = skinVertices(object.mesh, ride->restMatrices,
+                            ride->skeleton.worldMatrices(ride->animation.sample(ride->skeleton, 0)));
+                        GpuMesh& mesh = meshes_[path + "#ride-dynamic"];
+                        if (!mesh.vao) upload(mesh, object, object.mesh, initial);
+                        ride->gpu = &mesh;
+                        ride->mesh = std::move(object.mesh);
+                        b.mesh = &mesh;
+                        b.ride = std::move(ride);
                     } catch (const std::exception& e) {
-                        b.animation.clear();
                         log::warning("ride animation " + path + ": " + e.what());
                     }
                 }
@@ -2496,6 +2552,19 @@ void CityRenderer::setAgentKinds(const std::vector<AgentKind>& kinds) {
                 if (b.streetLamp) b.kind = Batch::Kind::Other;
             }
             batches_.push_back(std::move(b)); // kept without a mesh, agents count on the position
+        }
+        // The poses of a vehicle's skeleton: the same model, other vertices.
+        if (kind.motion && !kind.walk) {
+            const Batch rest = batches_.back();
+            for (std::size_t frame = 0; frame < kind.motion->frames.size(); ++frame) {
+                Batch b = rest;
+                if (rest.mesh) {
+                    GpuMesh& g = meshes_[path + "#pose" + std::to_string(frame)];
+                    if (!g.vao) upload(g, kind.motion->mesh, kind.motion->mesh.mesh, kind.motion->frames[frame]);
+                    b.mesh = &g;
+                }
+                batches_.push_back(std::move(b));
+            }
         }
     }
 }
@@ -2990,16 +3059,17 @@ void CityRenderer::drawObjects(bool translucent, const RenderOptions& options, R
     objectShader_.set("uIllumination", 4);
     objectShader_.set("uWindowMask", 5);
     objectShader_.set("uSignMask", 6);
+    objectShader_.set("uPaintMask", 7);
     // Materials frequently share textures. Track bindings for this pass only,
     // since the terrain, UI and texture loader use the same context.
-    std::array<GLuint, 7> bound;
+    std::array<GLuint, 8> bound;
     bound.fill(std::numeric_limits<GLuint>::max());
     const auto bind = [&](int unit, GLuint texture) {
         if (bound[unit] == texture) return;
         bindTexture(unit, texture);
         bound[unit] = texture;
     };
-    for (int unit = 2; unit <= 6; ++unit) bind(unit, textures_.white().id);
+    for (int unit = 2; unit <= 7; ++unit) bind(unit, textures_.white().id);
     for (Batch& b : batches_) {
         const auto inPass = [&](const Part& p) {
             if (p.pass == Pass::Additive && options.light.darkness <= 0) return false; // lamps are off
@@ -3010,6 +3080,7 @@ void CityRenderer::drawObjects(bool translucent, const RenderOptions& options, R
         const Atmosphere& a = options.atmosphere;
         using Kind = Batch::Kind;
         objectShader_.set("uSway", b.kind == Kind::Tree ? a.wind : 0.0f);
+        objectShader_.set("uBuildingSurface", b.kind == Kind::Building ? 1 : 0);
         const bool windows = a.windows && (b.kind == Kind::Building || b.station || b.cathedral);
         const bool road = a.headlights && b.roadVehicle;
         const bool nativeLamps = std::any_of(b.parts.begin(), b.parts.end(), [](const Part& p) { return p.illumination != 0; });
@@ -3111,6 +3182,8 @@ void CityRenderer::drawObjects(bool translucent, const RenderOptions& options, R
             objectShader_.set("uColor", part.color);
             objectShader_.set("uTree", part.seasonalLeaves ? 1 : 0);
             objectShader_.set("uTinted", part.tinted ? 1 : 0);
+            if (part.paintMask) bind(7, part.paintMask);
+            objectShader_.set("uPaintInNormal", part.paintMask ? 1 : 0);
             gl::DrawElementsInstanced(GL_TRIANGLES, part.count, GL_UNSIGNED_INT, bufferOffset(std::size_t(part.first) * 4), static_cast<GLsizei>(b.visible));
             ++stats.drawCalls;
         }
@@ -3120,7 +3193,15 @@ void CityRenderer::drawObjects(bool translucent, const RenderOptions& options, R
     glDepthMask(GL_TRUE);
 }
 
-void CityRenderer::drawScene(const Camera& camera, float aspect, float seconds, const RenderOptions& options, GLuint shadowMap, RenderStats& stats) {
+void CityRenderer::drawScene(const Camera& camera, float aspect, float seconds, const RenderOptions& given, GLuint shadowMap, RenderStats& stats) {
+    // Under the ground it is always night for the lamps: the stations, the
+    // tunnels and the trains are lit whatever the hour.
+    RenderOptions underground;
+    if (given.underground) {
+        underground = given;
+        underground.light.darkness = 1;
+    }
+    const RenderOptions& options = given.underground ? underground : given;
     const bool things = options.objects || options.agents;
     updateEmergencyLights(camera, seconds, options);
     const bool shadow = shadowMap != 0;
@@ -3175,6 +3256,7 @@ void CityRenderer::drawScene(const Camera& camera, float aspect, float seconds, 
         objectShader_.use();
         drawObjects(true, options, stats);
     }
+    drawLinePaths(camera, vp, seconds, options, stats);
     if (things) {
         drawLampHalos(camera, vp, options, stats);
         drawLandmarkEffects(camera, vp, seconds, options, stats);
@@ -3379,6 +3461,54 @@ void CityRenderer::drawLandmarkEffects(const Camera& camera, const Mat4& viewPro
     glDisable(GL_BLEND);
 }
 
+void CityRenderer::setLinePaths(const std::vector<LinePath>& paths) {
+    paths_.clear();
+    std::vector<float> data;
+    for (const LinePath& p : paths) {
+        if (p.left.size() < 2) continue;
+        PathDraw d;
+        d.first = static_cast<GLint>(data.size() / 5);
+        for (std::size_t i = 0; i < p.left.size(); ++i)
+            for (const auto& [at, u] : {std::pair{p.left[i], 0.0f}, std::pair{p.right[i], 1.0f}})
+                data.insert(data.end(), {at.x, at.y, at.z, u, p.v[i]});
+        d.count = static_cast<GLsizei>(data.size() / 5) - d.first;
+        d.color = p.color;
+        d.pulse = p.pulse;
+        paths_.push_back(d);
+    }
+    if (data.empty()) return;
+    gl::BindBuffer(GL_ARRAY_BUFFER, pathBuffer_);
+    gl::BufferData(GL_ARRAY_BUFFER, static_cast<GLsizeiptr>(data.size() * sizeof(float)), data.data(), GL_STREAM_DRAW);
+}
+
+void CityRenderer::drawLinePaths(const Camera& camera, const Mat4& viewProjection, float seconds, const RenderOptions& options, RenderStats& stats) {
+    if (paths_.empty()) return;
+    setCommon(pathShader_, viewProjection, camera, options, false);
+    pathShader_.set("uTimer", seconds);
+    pathShader_.set("uTexture", 0);
+    gl::ActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, textures_.get("metro/graphics/path.dds").id);
+    // A decal (MATERIAL_DECAL): over the way it lies on, seen from both sides.
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    glDepthMask(GL_FALSE);
+    glDisable(GL_CULL_FACE);
+    glEnable(GL_POLYGON_OFFSET_FILL);
+    glPolygonOffset(-2.0f, -8.0f);
+    gl::BindVertexArray(pathVao_);
+    for (const PathDraw& d : paths_) {
+        const auto channel = [&](int shift) { return static_cast<float>(d.color >> shift & 0xFF) / 255.0f; };
+        pathShader_.set("uColor", channel(16), channel(8), channel(0), channel(24));
+        pathShader_.set("uPulse", d.pulse);
+        glDrawArrays(GL_TRIANGLE_STRIP, d.first, d.count);
+        ++stats.drawCalls;
+    }
+    gl::BindVertexArray(0);
+    glDisable(GL_POLYGON_OFFSET_FILL);
+    glDepthMask(GL_TRUE);
+    glDisable(GL_BLEND);
+}
+
 void CityRenderer::drawLampHalos(const Camera& camera, const Mat4& viewProjection, const RenderOptions& options, RenderStats& stats) {
     if (!options.atmosphere.windows || options.light.darkness <= 0.0f || options.underground || options.wireframe) return;
     const Axes axes = axesOf(camera);
@@ -3551,10 +3681,13 @@ RenderStats CityRenderer::draw(const Camera& camera, int width, int height, floa
     glDisable(GL_CULL_FACE);
     glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
     for (Batch& batch : batches_) {
-        if (batch.animation.empty()) continue;
-        const float phase = std::fmod(std::max(seconds, 0.0f), batch.animationSeconds) / batch.animationSeconds;
-        const auto frame = std::min(static_cast<std::size_t>(phase * batch.animation.size()), batch.animation.size() - 1);
-        batch.mesh = batch.animation[frame];
+        if (!batch.ride || batch.ride->animation.duration <= 0) continue;
+        auto& ride = *batch.ride;
+        const float time = std::fmod(std::max(seconds, 0.0f) * ride.speed, ride.animation.duration);
+        const auto vertices = skinVertices(ride.mesh, ride.restMatrices,
+                                          ride.skeleton.worldMatrices(ride.animation.sample(ride.skeleton, time)));
+        gl::BindBuffer(GL_ARRAY_BUFFER, ride.gpu->vertices);
+        gl::BufferSubData(GL_ARRAY_BUFFER, 0, static_cast<GLsizeiptr>(vertices.size() * sizeof(Vertex)), vertices.data());
     }
     // Underground the sun does not reach: no shadows (assumed).
     const GLuint shadowMap = options.underground ? 0 : updateShadows(camera, options, stats);

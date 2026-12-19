@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
+#include "core/Math.h"
 #include "vfs/Vfs.h"
 
 #include <array>
@@ -63,9 +64,18 @@ struct ObjectDef {
     /// slopes, GRID_ITEM_CROSS_TRACK, _STOP, _BRIDGE, _TUNNEL, _SPECIAL0 and 1.
     std::uint32_t keyFlags = 0;
     bool covers = false;           ///< hides the terrain below (GRID_ITEM_COVER)
+    /// The footprint mask next to the mesh (name.bmp), 4 pixels a cell, first
+    /// column at the model's +x end: 0 where the item leaves the ground open,
+    /// such as the well of a metro entrance's stairs. Read for paved tunnels.
+    std::vector<std::uint8_t> groundMask;
+    int groundMaskWidth = 0, groundMaskHeight = 0;
     bool paved = false;            ///< gets a paved base (GRID_ITEM_ENABLE_BASE)
     bool stop = false;             ///< where a line stops, such as a metro platform (GRID_ITEM_STOP)
     bool hasDiagonalShape = false; ///< footprint is cut along diagonals
+    /// this.diagonals: how far each corner is cut, a nibble per corner (and
+    /// four more that trim the cuts along the sides), as the engine reads it.
+    std::uint32_t diagonals = 0;
+    bool concave = false; ///< GRID_ITEM_CONCAVE: the corners are cut square instead (junctions)
     /// Cells from the item's corner to the node where the engine lays a track
     /// piece (offsetx, offsetz). Not used to place what the maps store.
     int offsetX = 0, offsetZ = 0;
@@ -109,6 +119,25 @@ struct ObjectDef {
     // people's speed is in metres per second.
     float speed = 1, acceleration = 1;
     float frontOffset = 0, rearOffset = 0; ///< metres from the origin to the bumpers
+    /// Metres from the origin to the points that follow the way (bogies,
+    /// axles, couplings): the engine sets the unit between them (FUN_10106ea0).
+    /// Both under 0.11: the unit has none.
+    float frontAnchor = 2, rearAnchor = 2;
+    /// this.loadSkeleton and its "default" animation (doors, propellers), in the object's folder.
+    std::string skeleton, animation;
+    /// Seconds of that animation: doors opening from doorOpenStart for
+    /// doorOpenLen, closing from doorCloseStart for doorCloseLen. The second
+    /// set is for stops flagged on the other side (doorOpenStart2...). A
+    /// length of 0: no doors.
+    struct DoorTimes { float openStart = 0, openLen = 0, closeStart = 0, closeLen = 0; };
+    DoorTimes doorTimes, doorTimes2;
+    /// new_sound(this) of a vehicle: engineSound, moveSound...
+    struct Sound {
+        std::string path;
+        float volume = 1, minDistance = 50, maxDistance = 300;
+        bool any() const { return !path.empty(); }
+    };
+    Sound engineSound, moveSound, moveTunnelSound, doorOpenSound, doorCloseSound, hornSound, bellSound;
     Places places;
     bool parking = false;                  ///< has GRID_PATH_PARK lanes
 
@@ -117,11 +146,20 @@ struct ObjectDef {
     /// Doors of the unit, from its paths "doorR0-enter", "doorR1-exit"...:
     /// each door counted once, and those that people may enter by.
     int doors = 0, entrances = 0;
+    /// Those paths as the script lays them, in the unit's own metres: people
+    /// walk them from `from` to `to`, into the unit by an entrance ("-enter"),
+    /// out of it by an exit ("-exit").
+    struct DoorPath {
+        bool enter = false;
+        Vec3 from, to;
+    };
+    std::vector<DoorPath> doorPaths;
     int price = 0;                     ///< in cents, before inflation; also for stops
     bool priced = false;               ///< the script sets $price, even to 0
     int transport = -1;                ///< $type: 0 bus, 1 tram, 2 metro, 3 boat, 4 helicopter, 7 trolleybus
     std::string displayName;           ///< name of a text, such as "$vehicle_bus01"
     std::vector<std::string> trailers; ///< object names
+    std::vector<bool> trailerTurned;   ///< the second value of each: the unit faces backwards (the end cab of a metro)
     float fuel = 0, electricity = 0;   ///< units used a month
     float reliability = 0, attractiveness = 0;
     int maintenance = 0;               ///< stops: $maintenanceCost, cents a month at level 100

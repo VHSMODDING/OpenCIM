@@ -256,6 +256,13 @@ void GridPlayer::hover(const std::shared_ptr<GridThing>& thing) {
     closedBefore_ = line_->line()->closed;
     if (!grid->simulation()->transit().extend(line_->id, stop->site)) return;
     tried_ = line_->tentative = true;
+    const auto& now = line_->line()->stops;
+    line_->tried = now.size();
+    for (std::size_t i = 0; i < now.size(); ++i)
+        if (i >= stopsBefore_.size() || now[i] != stopsBefore_[i]) {
+            line_->tried = i;
+            break;
+        }
     hovered_ = thing;
     in.fire(self, "onHoverAddStop", Value(), {object(stop)});
 }
@@ -306,8 +313,6 @@ bool GridPlayer::apply() {
         for (const auto& thing : done.added) thing->destroy();
         grid->preview.clear();
         grid->marked.clear();
-        grid->catchmentOverlay.clear();
-        grid->catchmentPreview.reset();
         dragging_ = false;
         start_.reset();
         return built;
@@ -369,32 +374,12 @@ void GridPlayer::plan(Project project) {
     if (grid) {
         grid->preview.clear();
         grid->marked.clear();
-        grid->catchmentOverlay.clear();
-        grid->catchmentPreview.reset();
         if (Simulation* sim = grid->simulation()) {
             for (const auto& thing : project_.added) {
                 if (const auto stop = std::dynamic_pointer_cast<GridStop>(thing)) {
                     if (const auto a = sim->stopAgent(stop->site, *stop->planned)) grid->preview.push_back(*a);
                 } else if (const auto piece = std::dynamic_pointer_cast<GridPiece>(thing)) {
                     if (const auto a = sim->pieceAgent(*piece->placement.def, piece->placement.position, piece->placement.yaw)) grid->preview.push_back(*a);
-                }
-            }
-            if (project_.site != Transit::kNone) {
-                const auto& site = sim->transit().sites()[project_.site];
-                grid->catchmentPreview = std::pair{site.position, Transit::catchment(site.way)};
-            } else if (mode_ == kPlace && !project_.metro.pieces.empty() && !project_.metro.way.empty()) {
-                const ObjectDef* def = project_.metro.pieces.front().def;
-                if (def && (def->type == "GRID_ITEM_METRO_STATION" || def->type == "GRID_ITEM_DOCK" ||
-                            def->type == "GRID_ITEM_HELIPORT" || def->stop)) {
-                    grid->catchmentPreview = std::pair{project_.metro.way.front(), Transit::catchment(RoadNetwork::Metro)};
-                }
-            }
-            if (grid->catchmentPreview) {
-                const auto& [centre, reach] = *grid->catchmentPreview;
-                for (const auto& building : grid->city()->placements) {
-                    if (building.def->type != "GRID_ITEM_BUILDING" || !sim->standing(building.item)) continue;
-                    if (Transit::distance(building.position, centre) <= reach)
-                        grid->catchmentOverlay.emplace_back(building.item, 0x7090E060);
                 }
             }
             for (Agent& a : grid->preview) a.marked = !project_.valid;
@@ -475,6 +460,14 @@ void GridPlayer::show(Project& p, const MetroLayout::Plan& plan) const {
     for (const std::uint32_t id : plan.removed)
         if (const auto place = sim.standing(id); place && !place->def->optional) // those are only hidden (FUN_100ba2e0)
             if (const auto old = grid->thing(id)) p.replaced.push_back(old);
+}
+
+void GridPlayer::turnPlaced(int step) {
+    if (mode_ != kPlace) return;
+    // Turns the object; with a second one, through it too (placed()).
+    const bool second = !Grid::typeName(kept(*this, "toolObject2")).empty() && engine.grid() && !engine.grid()->type(Grid::typeName(kept(*this, "toolObject2"))).isNull();
+    props["toolMode"] = Value((whole(*this, "toolMode") + step) & (second ? 7 : 3));
+    aim(true);
 }
 
 std::int64_t GridPlayer::toolMode() const {
@@ -684,10 +677,7 @@ void GridPlayer::pressed(int button) {
     }
     if (button == 2) {
         if (mode_ == kPlace) {
-            // Turns the object; with a second one, through it too (placed()).
-            const bool second = !Grid::typeName(kept(*this, "toolObject2")).empty() && engine.grid() && !engine.grid()->type(Grid::typeName(kept(*this, "toolObject2"))).isNull();
-            props["toolMode"] = Value((whole(*this, "toolMode") - 1) & (second ? 7 : 3));
-            aim(true);
+            turnPlaced(-1);
         } else if (dragging_) {
             cancel();
         }
@@ -919,6 +909,22 @@ void TracerControl::follow() {
             // 0.5 by default, as the engine's constructor sets them.
             x = std::round(at->first - real(*this, "anchorX", 0.5) * width);
             y = std::round(at->second - real(*this, "anchorY", 0.5) * height);
+        }
+        turn_.reset();
+        if (const Value r = kept(*this, "rotate"); r.truthy()) {
+            // The direction is the module's own: for a stop, the way its
+            // vehicles go (the scripts give it as the stop's -x, turned with it).
+            Vec3 way = vectorOf(kept(*this, "targetDirection"));
+            if (const auto stop = std::dynamic_pointer_cast<GridStop>(target.object()); stop && grid->simulation()) {
+                const Simulation& sim = *grid->simulation();
+                if (stop->site < sim.transit().sites().size()) {
+                    const auto& site = sim.transit().sites()[stop->site];
+                    if (site.segment < sim.network().segments().size()) way = sim.network().direction(site.segment, site.halt);
+                }
+            }
+            const auto a = grid->project(point), b = grid->project(point + way * 5.0f);
+            if (a && b && std::hypot(b->first - a->first, b->second - a->second) > 0.1f)
+                turn_ = static_cast<float>(std::atan2(-(b->first - a->first), b->second - a->second));
         }
         if (fade_)
             if (const auto eye = grid->eye()) {

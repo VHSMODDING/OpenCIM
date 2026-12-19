@@ -365,7 +365,7 @@ void Transit::setActive(std::uint32_t id, bool active, Traffic& traffic) {
 
 void Transit::withdraw(Vehicle& v, Traffic& traffic) {
     // Passengers get off where the vehicle was heading: nobody is lost.
-    for (const Passenger& p : v.aboard) arrivals_.push_back({p.citizen, v.stop, {}, p.paid});
+    for (const Passenger& p : v.aboard) arrivals_.push_back({p.citizen, v.stop, {}, p.paid, std::nullopt});
     v.aboard.clear();
     if (v.car != kNone) traffic.remove(v.car);
     v.car = kNone;
@@ -582,6 +582,8 @@ void Transit::wait(std::uint32_t citizen, std::uint8_t kind, const Journey& j) {
 
 void Transit::stand(Line& line, Vehicle& v, float seconds, Traffic& traffic) {
     Stop& stop = stops_[v.stop];
+    v.stood += seconds;
+    const bool wasOpen = v.timer >= kLastBoarding;
     // One person leaves and one enters at a time, through different doors.
     v.exchange -= seconds;
     auto leaves = std::find_if(v.aboard.begin(), v.aboard.end(), [&](const Passenger& p) { return p.to == v.stop || !serves(line, p.to); });
@@ -591,7 +593,10 @@ void Transit::stand(Line& line, Vehicle& v, float seconds, Traffic& traffic) {
         if (w->line == line.id && (enters == stop.queue.end() || w->mood() > enters->mood())) enters = w;
     bool room = static_cast<int>(v.aboard.size()) < types_[v.type].capacity;
     const bool someone = leaves != v.aboard.end() || (enters != stop.queue.end() && room);
-    if (v.broken > 0) return; // nobody gets on or off
+    if (v.broken > 0) { // nobody gets on or off; the doors open once it is repaired
+        v.stood = 0;
+        return;
+    }
     if (someone) {
         v.timer = std::max(v.timer - seconds, kLastBoarding);
         if (v.exchange > 0) return;
@@ -607,6 +612,7 @@ void Transit::stand(Line& line, Vehicle& v, float seconds, Traffic& traffic) {
                 if (leaves == v.aboard.end() && (enters == stop.queue.end() || !room)) break;
             }
             std::optional<Stop::Waiting> changing;
+            if (leaves != v.aboard.end()) doorUses_.push_back({v.car, leaves->citizen, v.stop, leaves->kind, door, false, 0});
             if (leaves != v.aboard.end()) {
                 // Someone who changes lines here waits for the next one, the ticket already paid;
                 // at another stop, they walk there first.
@@ -616,9 +622,9 @@ void Transit::stand(Line& line, Vehicle& v, float seconds, Traffic& traffic) {
                     if (rest.from() == v.stop)
                         changing = Stop::Waiting{leaves->citizen, leaves->kind, rest.legs[0].line, rest.legs[0].to, 0, rest.rest(), rest.paid};
                     else
-                        arrivals_.push_back({leaves->citizen, v.stop, rest, leaves->paid});
+                        arrivals_.push_back({leaves->citizen, v.stop, rest, leaves->paid, std::nullopt});
                 } else {
-                    arrivals_.push_back({leaves->citizen, v.stop, {}, leaves->paid});
+                    arrivals_.push_back({leaves->citizen, v.stop, {}, leaves->paid, std::nullopt});
                 }
                 v.aboard.erase(leaves);
             }
@@ -634,6 +640,7 @@ void Transit::stand(Line& line, Vehicle& v, float seconds, Traffic& traffic) {
                 line.changed += enters->paid != 0;
                 ++line.carried;
                 ++v.carried;
+                doorUses_.push_back({v.car, enters->citizen, v.stop, enters->kind, door, true, static_cast<std::size_t>(enters - stop.queue.begin())});
                 stop.queue.erase(enters);
             }
             if (changing) stop.queue.push_back(*changing);
@@ -641,6 +648,7 @@ void Transit::stand(Line& line, Vehicle& v, float seconds, Traffic& traffic) {
         return;
     }
     v.timer -= seconds;
+    if (wasOpen && v.timer < kLastBoarding && v.car != kNone) doorEvents_.push_back({v.car, v.stop, true});
     if (v.timer > 0 || line.stops.size() < 2) return;
     // Next stop that can be reached.
     const auto here = std::find(line.stops.begin(), line.stops.end(), v.stop);
@@ -667,19 +675,59 @@ void Transit::stand(Line& line, Vehicle& v, float seconds, Traffic& traffic) {
     v.timer = kStopTime; // no way out: try again later
 }
 
+void Transit::holdVehicle(std::uint32_t car, float seconds) {
+    for (Line& l : lines_)
+        for (Vehicle& v : l.vehicles)
+            if (v.car == car && v.standing) v.timer = std::max(v.timer, seconds);
+}
+
+void Transit::delayArrival(std::uint32_t citizen, float seconds, std::optional<Vec3> from) {
+    const auto it = std::find_if(arrivals_.begin(), arrivals_.end(), [&](const Arrival& a) { return a.citizen == citizen; });
+    if (it == arrivals_.end()) return;
+    Held h{*it, seconds};
+    h.arrival.from = from;
+    arrivals_.erase(it);
+    held_.push_back(std::move(h));
+}
+
+Vec3 Transit::walkPoint(std::uint32_t stop, Vec3 toward) const {
+    const RoadNetwork::StopSite& site = sites()[stop];
+    if (site.way != RoadNetwork::Metro || entrances_.empty()) return site.position;
+    // An entrance of the station: within 75 m of the platform, half the
+    // length of a station and some (an OpenCiM choice: the engine's rule for
+    // the entrance people use is not known).
+    std::optional<Vec3> best;
+    for (const Vec3& e : entrances_)
+        if (distance(e, site.position) < 75 && (!best || distance(e, toward) < distance(*best, toward))) best = e;
+    return best.value_or(site.position);
+}
+
 void Transit::step(float seconds, Traffic& traffic) {
+    // Those still coming out of a door.
+    for (Held& h : held_) h.left -= seconds;
+    for (auto it = held_.begin(); it != held_.end();) {
+        if (it->left > 0) {
+            ++it;
+            continue;
+        }
+        arrivals_.push_back(std::move(it->arrival));
+        it = held_.erase(it);
+    }
     for (const std::uint32_t car : traffic.takeHalts())
         for (Line& l : lines_)
             for (Vehicle& v : l.vehicles)
                 if (v.car == car) {
                     v.standing = true;
                     v.timer = kStopTime;
+                    v.stood = 0;
                     v.exchange = kBoarding; // the doors open
                     if (v.failing) {
                         v.failing = false;
                         v.broken = kRepair;
                         ++v.breakdowns;
                         breakdowns_.push_back({l.id, static_cast<std::size_t>(&v - l.vehicles.data())});
+                    } else {
+                        doorEvents_.push_back({car, v.stop, false});
                     }
                 }
     for (Line& l : lines_) {

@@ -23,6 +23,10 @@ public:
     struct Unit {
         std::uint16_t kind = 0;
         float front = 2, rear = 2; ///< metres from the origin to the bumpers
+        /// Metres from the origin to the points that follow the lane (the
+        /// script's frontAnchor and rearAnchor); 0: half way to the bumpers.
+        float frontAnchor = 0, rearAnchor = 0;
+        bool turned = false; ///< faces backwards in the vehicle ($trailers' second value)
     };
     struct Model {
         std::vector<Unit> units;
@@ -50,12 +54,16 @@ public:
         bool service = false;            ///< stays at the end of its route until proceed()
         bool halted = false;
         bool reversed = false;          ///< a metro has switched to its other driving cab
+        bool throughTurn = false;       ///< may drive round the next track turn (no cab change possible there)
         bool emergencyService = false;   ///< an ambulance, police car or fire engine on a call
         bool emergency = false;          ///< responding with priority and warning lights
         float passingCooldown = 0;
         float halt = 0;                  ///< where to stop on the last segment, in metres
         float stalled = 0;               ///< seconds it cannot move, broken down
         float age = 0;                   ///< seconds since it set out
+        /// Its acceleration in m/s^2, followed at 4 m/s^2 a second at most:
+        /// how hard its engine works, for its sound (FUN_1010e3f0).
+        float load = 0;
     };
     struct Stats { std::size_t cars = 0, standing = 0, stuck = 0; float meanSpeed = 0; };
 
@@ -140,6 +148,8 @@ private:
 
     void plan(Car& car);
     bool reverseTrain(Car& car, std::uint32_t destination, float halt);
+    /// At a buffer stop's turn, where reverseTrain cannot: onto the other track.
+    bool crossOver(Car& car);
     void tryPass(Car& car, float gap);
     void index();
     void configureSpace();

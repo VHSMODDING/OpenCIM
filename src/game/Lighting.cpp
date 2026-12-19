@@ -146,7 +146,7 @@ Lighting lightingAt(const Location& l, float hour, int dayOfYear) {
     const bool night = l.darkness() > 0.5f;
     const Location usual;
     const Vec3 white = night ? usual.sunColor : l.sunColor, haze = night ? usual.fogColor : l.fogColor;
-    const Vec3 low{1.0f, 0.55f, 0.28f}, moon{0.28f, 0.34f, 0.52f};
+    const Vec3 low{1.0f, 0.55f, 0.28f}, moon{0.055f, 0.07f, 0.12f};
     // Streetlights fade at twilight, including short northern winter days.
     out.darkness = 1 - ramp(-0.10f, 0.035f, sun.y);
     if (sun.y > 0) {
@@ -164,9 +164,9 @@ Lighting lightingAt(const Location& l, float hour, int dayOfYear) {
     const float summer = 0.5f + 0.5f * std::cos((static_cast<float>(dayOfYear) - 172.0f) * 2.0f * kPi / 365.0f);
     const Vec3 daylight = mix(Vec3{0.64f, 0.70f, 0.82f}, Vec3{0.75f, 0.75f, 0.78f}, summer);
     const float twilight = (1.0f - ramp(0.0f, 0.28f, std::abs(sun.y))) * day;
-    out.ambient = mix(kNightAmbient, daylight * 0.9f, day);
+    out.ambient = mix(Vec3{0.055f, 0.065f, 0.105f}, daylight * 0.9f, day);
     out.ambient = mix(out.ambient, Vec3{0.55f, 0.39f, 0.43f}, twilight * 0.24f);
-    out.fogColor = mix(mix({0.045f, 0.055f, 0.09f}, {0.62f, 0.42f, 0.33f}, ramp(-0.12f, 0.05f, sun.y)), haze, ramp(0.02f, 0.4f, sun.y));
+    out.fogColor = mix(mix({0.009f, 0.012f, 0.025f}, {0.62f, 0.42f, 0.33f}, ramp(-0.12f, 0.05f, sun.y)), haze, ramp(0.02f, 0.4f, sun.y));
     return out;
 }
 

@@ -127,6 +127,7 @@ public:
         std::uint32_t stop = kNone;  ///< where it stands, or goes
         bool standing = false;
         float timer = 0, exchange = 0;
+        float stood = 0;             ///< seconds since it stopped there
         std::vector<Passenger> aboard;
         std::size_t carried = 0;
         float condition = 1;         ///< 1 when new
@@ -159,7 +160,21 @@ public:
         std::size_t changed = 0; ///< passengers who came from another line
     };
     /// Someone got off. With more of the journey left, they walk to its next stop.
-    struct Arrival { std::uint32_t citizen = 0, stop = 0; Journey next{}; std::uint8_t used = 0; };
+    struct Arrival {
+        std::uint32_t citizen = 0, stop = 0;
+        Journey next{};
+        std::uint8_t used = 0;
+        std::optional<Vec3> from; ///< where they set out on foot: the door they left by, else the stop
+    };
+    /// Someone who went in or out by a door of a vehicle at a stop, for the
+    /// walk through it (the doors' paths of the vehicle's model).
+    struct DoorUse {
+        std::uint32_t car = 0, citizen = 0, stop = 0;
+        std::uint8_t kind = 0;
+        int door = 0;        ///< which of the vehicle's doors that turn
+        bool enter = false;
+        std::size_t queued = 0; ///< place they had in the queue
+    };
     struct Boarding {
         std::uint32_t line = 0;
         std::size_t vehicle = 0;
@@ -169,6 +184,20 @@ public:
         bool alreadyPaid = false; ///< took a line of that kind before on this trip
     };
     struct Breakdown { std::uint32_t line = 0; std::size_t vehicle = 0; };
+    /// Where a vehicle's doors are (FUN_101152a0): opening in the first second
+    /// at a stop, open, closing in the last second, when nobody gets on or off
+    /// any more. `fraction` of the opening or the closing.
+    struct Doors { bool closing = false; float fraction = 1; };
+    /// None while they are shut: on the way, or broken down.
+    static std::optional<Doors> doors(const Vehicle& v) {
+        if (!v.standing || v.broken > 0) return std::nullopt;
+        if (v.stood < 1) return Doors{false, v.stood};
+        if (v.timer < kLastBoarding) return Doors{true, std::clamp(1 - v.timer / kLastBoarding, 0.0f, 1.0f)};
+        return Doors{false, 1};
+    }
+    /// The doors of a vehicle started to open (or to close), for their sounds.
+    struct DoorEvent { std::uint32_t car = 0, stop = 0; bool closing = false; };
+    std::vector<DoorEvent> takeDoorEvents() { return std::exchange(doorEvents_, {}); }
     struct Stats { std::size_t lines = 0, vehicles = 0, aboard = 0, waiting = 0, carried = 0; float meanWait = 0; };
 
     Transit(const RoadNetwork& network, std::vector<VehicleType> types, std::uint64_t seed = 1);
@@ -278,6 +307,19 @@ public:
     std::vector<Angry> takeAngry() { return std::exchange(angry_, {}); }
     /// Who got on since the last call, to make them pay (unless alreadyPaid).
     std::vector<Boarding> takeBoardings() { return std::exchange(boardings_, {}); }
+    std::vector<DoorUse> takeDoorUses() { return std::exchange(doorUses_, {}); }
+    /// The vehicle of that car does not leave before `seconds`: someone still
+    /// walks through its doors.
+    void holdVehicle(std::uint32_t car, float seconds);
+    /// The citizen who got off comes out of the door in `seconds`, at `from`
+    /// (none: from the stop, or the station's entrance).
+    void delayArrival(std::uint32_t citizen, float seconds, std::optional<Vec3> from);
+    /// The ways into the stations from the street: under the ground, the
+    /// stations' entrances (station_metroEntrance).
+    void setEntrances(std::vector<Vec3> entrances) { entrances_ = std::move(entrances); }
+    /// Where one walks to, or from, to use a stop coming from `toward`: an
+    /// entrance of its station within reach, the nearest to `toward`, or the stop.
+    Vec3 walkPoint(std::uint32_t stop, Vec3 toward) const;
     /// Vehicles that broke down since the last call. repair() says how long each stays still.
     std::vector<Breakdown> takeBreakdowns() { return std::exchange(breakdowns_, {}); }
     void repair(const Breakdown& breakdown, float seconds);
@@ -318,6 +360,14 @@ private:
     std::vector<std::uint32_t> deserters_;
     std::vector<Angry> angry_;
     std::vector<Boarding> boardings_;
+    std::vector<DoorUse> doorUses_;
+    std::vector<DoorEvent> doorEvents_;
+    struct Held {
+        Arrival arrival;
+        float left = 0;
+    };
+    std::vector<Held> held_;
+    std::vector<Vec3> entrances_;
     std::vector<Breakdown> breakdowns_;
     Random random_;
     std::array<float, 5> tickets_{380, 420, 520, 650, 1250};

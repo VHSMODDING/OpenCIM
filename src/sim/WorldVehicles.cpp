@@ -465,12 +465,15 @@ void WorldVehicles::appendAgents(std::vector<Agent>& out) const {
             const Unit& u = v.units[i];
             const float leading = u.reversed ? u.rear : u.front;
             const float trailing = u.reversed ? u.front : u.rear;
-            const Vec3 front = pointAt(v, v.s - (bumper + leading * 0.5f));
-            const Vec3 rear = pointAt(v, v.s - (bumper + leading + trailing * 0.5f));
+            const bool anchored = u.frontAnchor >= 0.11f || u.rearAnchor >= 0.11f;
+            const float leadAnchor = anchored ? (u.reversed ? u.rearAnchor : u.frontAnchor) : leading * 0.5f;
+            const float trailAnchor = anchored ? (u.reversed ? u.frontAnchor : u.rearAnchor) : trailing * 0.5f;
+            const Vec3 front = pointAt(v, v.s - (bumper + leading - leadAnchor));
+            const Vec3 rear = pointAt(v, v.s - (bumper + leading + trailAnchor));
             const Vec3 d = normalize(front - rear);
             Agent a;
             a.kind = u.kind;
-            a.position = rear + (front - rear) * (trailing / std::max(0.1f, leading + trailing));
+            a.position = rear + (front - rear) * (trailAnchor / std::max(0.1f, leadAnchor + trailAnchor));
             const Vec3 facing = u.reversed ? d * -1.0f : d;
             a.yaw = std::atan2(-facing.x, -facing.z);
             a.pitch = std::asin(std::clamp(facing.y, -1.0f, 1.0f));

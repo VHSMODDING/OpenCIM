@@ -4,6 +4,8 @@
 #include "game/CitizenRules.h"
 #include "game/Palettes.h"
 #include "game/Texts.h"
+#include "formats/ObjectMesh.h"
+#include "game/VehicleAnimation.h"
 #include "game/WalkCycle.h"
 #include "sim/Agent.h"
 #include "sim/Citizens.h"
@@ -38,6 +40,8 @@ public:
         const ObjectDef* def = nullptr;
         std::optional<WalkCycle> walk; ///< set for people
         bool fixed = false;            ///< a piece that stands (rails, tracks, stops, what the player built), not a vehicle
+        /// Doors or a loop of a vehicle's skeleton; Agent::frame picks a pose of it.
+        std::shared_ptr<const VehicleAnimation> motion;
     };
 
     /// The city must outlive the simulation.
@@ -67,8 +71,40 @@ public:
     static constexpr float kRealisticWalk = 800; ///< metres walked in view, realistic city
 
     const std::vector<Kind>& kinds() const { return kinds_; }
+    /// People walking through a vehicle's door at the moment.
+    std::size_t throughDoors() const;
+    /// Since the start, by kind of way (RoadNetwork::Way): people who got on
+    /// and off through a door, those who went down and up an entrance's
+    /// stairs, those who found no door to use and those who found no stairs
+    /// where they went down or came up, and those whose door was not on the
+    /// side of the metro platform (none should).
+    struct DoorCount { std::size_t on = 0, off = 0, down = 0, up = 0, doorless = 0, stairless = 0, offPlatform = 0; };
+    const std::array<DoorCount, 7>& doorCounts() const { return doorCounts_; }
+    /// People on the stairs of a metro entrance, and entrances whose stairs are known.
+    std::size_t onStairs() const;
+    std::size_t stairsKnown() const { return stairs_.size(); }
     /// Moving objects, as of the last update.
     const std::vector<Agent>& agents() const { return agents_; }
+    /// A vehicle that may be heard: its model (the first unit's script gives
+    /// the sounds), where it is and how it runs.
+    struct VehicleSound {
+        std::uint32_t id = 0;  ///< the car in traffic, or 0x80000000 | the city vehicle's number
+        const ObjectDef* def = nullptr;
+        Vec3 position;
+        float speed = 0;       ///< m/s
+        float load = 0;        ///< acceleration followed slowly, see Traffic::Car::load
+        float waiting = 0;     ///< seconds standing in the traffic, not at a stop
+        bool tunnel = false;   ///< under the ground: moveTunnelSound instead of moveSound
+    };
+    const std::vector<VehicleSound>& vehicleSounds() const { return vehicleSounds_; }
+    /// Something a vehicle's script has a sound for: its doors opening or
+    /// closing at a stop, its bell coming in (FUN_101152a0).
+    struct SoundEvent {
+        enum class Kind : std::uint8_t { DoorOpen, DoorClose, Bell } kind = Kind::DoorOpen;
+        const ObjectDef* def = nullptr;
+        Vec3 position;
+    };
+    std::vector<SoundEvent> takeSoundEvents() { return std::exchange(soundEvents_, {}); }
     const RoadNetwork& network() const { return *network_; }
     /// The city's own trains and planes ($grid.vehicles).
     WorldVehicles& world() { return *world_; }
@@ -381,6 +417,51 @@ private:
     Happened happened_;
     std::unordered_map<std::uint32_t, std::uint32_t> stopItems_; ///< stops of the map, by site
     std::vector<Agent> agents_;
+    std::vector<VehicleSound> vehicleSounds_;
+    std::vector<SoundEvent> soundEvents_;
+    std::unordered_set<std::uint32_t> belled_; ///< cars that rang coming in to their stop
+    double clock_ = 0;                         ///< seconds simulated, for the loops of the vehicles' skeletons
+    /// The skeletons' animations of the kinds that have one and none loaded yet.
+    void animateKinds();
+    /// Door sounds and bells of the step, where the vehicles are now.
+    void hearVehicles();
+    /// Someone going in or out by a vehicle's door: from the queue to the
+    /// door and in, or out of the door (the doors' paths of the model).
+    struct DoorWalk {
+        std::uint32_t citizen = 0;
+        std::uint8_t kind = 0;
+        std::vector<Vec3> points;
+        float walked = 0, length = 0, speed = 1.4f;
+        bool stairs = false; ///< down or up a metro entrance: below the ground on its way
+        float delay = 0;     ///< seconds before setting out (out of a train, then up)
+    };
+    /// The door set a vehicle standing at a stop opens (FUN_101152a0): the
+    /// second one if the path it came in by is flagged
+    /// GRID_PATH_ALTERNATIVE_STOP, the first one otherwise.
+    /// A unit facing against its way has its sides swapped: it opens the other set.
+    int openSet(const Traffic::Car& car, const Agent& unit, const VehicleAnimation* motion) const;
+    /// The platform beside a metro stop: its middle line, ends inset, on
+    /// its floor, and its width across.
+    struct Platform { Vec3 start, end, across; };
+    std::optional<Platform> platformOf(std::uint32_t site) const;
+    mutable std::unordered_map<std::uint32_t, std::optional<Platform>> platforms_;
+    mutable std::unordered_map<const ObjectDef*, std::pair<Vec3, Vec3>> meshBounds_;
+    /// The stairs of a metro entrance, from the street to their foot, or of
+    /// an elevated station, from the street up to the platform: the way
+    /// along them from the street.
+    struct Stairs { Vec3 position; std::vector<Vec3> points; };
+    std::vector<Stairs> stairs_;
+    /// Where the steps of an entrance model start and end, in its own metres (none: unknown).
+    std::unordered_map<const ObjectDef*, std::optional<std::pair<Vec3, Vec3>>> stairShapes_;
+    std::optional<std::pair<Vec3, Vec3>> stairShape(const ObjectDef& def);
+    /// A walk on the stairs of the entrance at `at`, down or up; its seconds, 0 for none.
+    float walkStairs(std::uint32_t citizen, std::uint8_t kind, Vec3 at, bool down, float delay = 0);
+    std::vector<DoorWalk> doorWalks_;
+    std::array<DoorCount, 7> doorCounts_{};
+    /// The walks of those who went in or out by a door since the last step.
+    void walkDoors();
+    /// Where the stations' entrances are, for the walks to the platforms.
+    void findEntrances();
 
     static constexpr std::uint32_t kBlock = 16; ///< cells
     struct Block { float built = 0, industry = 0, harbour = 0, water = 0; };

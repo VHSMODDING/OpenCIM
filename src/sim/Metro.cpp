@@ -66,6 +66,66 @@ constexpr PriceClass kPrices[] = {
 
 } // namespace
 
+std::uint32_t turnDiagonals(std::uint32_t d, int rotation) {
+    // The place tool turns both halves, a nibble per quarter turn (FUN_100ef4e0).
+    const unsigned r = static_cast<unsigned>(rotation & 3) * 4;
+    const auto half = [r](std::uint32_t h) { return r ? ((h >> r) | (h << (16 - r))) & 0xFFFF : h; };
+    return half(d & 0xFFFF) | half(d >> 16) << 16;
+}
+
+namespace {
+
+/// FUN_100e8130: is the corner point (x, z) of the item's cells inside its
+/// shape? A nibble per corner says how far it is cut (+x-z, +x+z, -x+z, -x-z);
+/// the high nibbles trim the cuts along the sides.
+bool insideShape(std::uint32_t d, int w, int l, int x, int z) {
+    const int n0 = d & 15, n1 = d >> 4 & 15, n2 = d >> 8 & 15, n3 = d >> 12 & 15;
+    const int e4 = d >> 16 & 15, e5 = d >> 20 & 15, e6 = d >> 24 & 15, e7 = static_cast<int>(d >> 28);
+    const int fromRight = w - x, fromFar = l - z;
+    return (n0 <= fromRight + z || n0 - e5 <= z || n0 - e4 <= fromRight) && (n1 <= fromRight + fromFar || n1 - e5 <= fromFar || n1 - e6 <= fromRight) &&
+           (n2 <= fromFar + x || n2 - e7 <= fromFar || n2 - e6 <= x) && (n3 <= x + z || n3 - e7 <= z || n3 - e4 <= x);
+}
+
+} // namespace
+
+std::uint32_t cellShape(std::uint32_t d, bool concave, int w, int l, int x, int z) {
+    if (!d) return 0xF00;
+    const int n0 = d & 15, n1 = d >> 4 & 15, n2 = d >> 8 & 15, n3 = d >> 12 & 15;
+    if (concave) {
+        // GRID_ITEM_CONCAVE: a square of n cells is left out at each corner.
+        const int a = w - x - 1, b = l - z - 1;
+        if (std::max(a, z) < n0 || std::max(a, b) < n1 || std::max(b, x) < n2 || std::max(x, z) < n3) return 0;
+        return 0xF00;
+    }
+    std::uint32_t m = 0xF00;
+    if (!insideShape(d, w, l, x, z)) m = 0x600;
+    if (!insideShape(d, w, l, x + 1, z)) m &= ~0x300u;
+    if (!insideShape(d, w, l, x + 1, z + 1)) m &= ~0x600u;
+    if (!insideShape(d, w, l, x, z + 1)) m &= ~0xC00u;
+    // A single quarter is kept only on the cut itself.
+    bool keep;
+    switch (m) {
+    case 0x100:
+        if (x != n2 - 1) return 0;
+        keep = x == w - n1;
+        break;
+    case 0x200:
+        if (z != n3 - 1) return 0;
+        keep = z == l - n2;
+        break;
+    case 0x400:
+        if (x != n3 - 1) return 0;
+        keep = x == w - n0;
+        break;
+    case 0x800:
+        if (z != n0 - 1) return 0;
+        keep = z == l - n1;
+        break;
+    default: return m;
+    }
+    return keep ? m : 0;
+}
+
 std::optional<MetroLayout::Kind> metroKind(const std::string& type, int variation) {
     if (type == "GRID_ITEM_GROUND_METRO") return MetroLayout::Kind::Ground;
     if (type == "GRID_ITEM_SUBWAY_METRO") return MetroLayout::Kind::Subway;
@@ -177,14 +237,18 @@ void MetroLayout::addBlocks(std::uint32_t id, const ObjectDef& def, int rotation
         b.way = nodeKey(nx, nz);
     }
     cellsOfId_[id] = {x, z, w, l};
-    // A map item cut along diagonals (this.diagonals) covers only some cells
-    // of its square: those the map marks as covered.
-    const bool cut = def.hasDiagonalShape && !(id & kLaid);
+    // An item cut along its corners (this.diagonals) covers some quarters of
+    // its cells only, as the engine tests them (FUN_100e8f50). A building
+    // turned 45 degrees has no such value: the cells the map marks as covered.
+    const bool turned = def.generatedDiagonal && def.hasDiagonalShape && !(id & kLaid);
+    const std::uint32_t shape = def.generatedDiagonal ? 0 : turnDiagonals(def.diagonals, rotation);
     for (int j = z; j < z + l; ++j)
         for (int i = x; i < x + w; ++i)
             if (i >= 0 && j >= 0 && i < static_cast<int>(city_.map.width) && j < static_cast<int>(city_.map.depth)) {
                 const auto ci = static_cast<std::uint32_t>(i), cj = static_cast<std::uint32_t>(j);
-                if (cut && !city_.map.cell(ci, cj).coverMask()) continue;
+                if (turned && !city_.map.cell(ci, cj).coverMask()) continue;
+                b.quarters = cellShape(shape, def.concave, w, l, i - x, j - z);
+                if (!b.quarters) continue;
                 blocks_[cj * city_.map.width + ci].push_back(b);
             }
 }
@@ -307,12 +371,17 @@ std::string MetroLayout::blocked(const Piece& p, const std::unordered_set<std::u
         const auto [nx, nz] = wayNodeOf(def, p.rotation, p.x, p.z);
         way = nodeKey(nx, nz);
     }
+    // Two items meet in a cell when the quarters they cover there share one
+    // (FUN_100ea260): the cut corners of roads and junctions are free.
+    const std::uint32_t shape = turnDiagonals(def.diagonals, p.rotation);
     for (int j = p.z; j < p.z + l; ++j)
         for (int i = p.x; i < p.x + w; ++i) {
             const auto it = blocks_.find(static_cast<std::uint32_t>(j) * city_.map.width + static_cast<std::uint32_t>(i));
             if (it == blocks_.end()) continue;
+            const std::uint32_t mine = cellShape(shape, def.concave, w, l, i - p.x, j - p.z);
+            if (!mine) continue;
             for (const Block& b : it->second) {
-                if (b.low >= high || low >= b.high || replaced.contains(b.id)) continue;
+                if (b.low >= high || low >= b.high || replaced.contains(b.id) || !(b.quarters & mine)) continue;
                 if (track && b.track && b.subway == def.tunnel) continue; // pieces of neighbouring nodes
                 if (tramPiece) {
                     // The rails tool (FUN_100f83e0): GRID_ITEM_DISABLE_TRAM refuses the

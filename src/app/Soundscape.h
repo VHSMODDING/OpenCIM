@@ -7,6 +7,7 @@
 #include <SDL3/SDL.h>
 
 #include <optional>
+#include <unordered_map>
 #include <string>
 
 namespace ocim {
@@ -22,6 +23,14 @@ public:
 
     /// Keeps the sound card fed; call once per frame.
     void update(const City* city, const Simulation* simulation, Vec3 target, float yaw, float distance);
+
+    /// The sounds of the vehicles near the camera, as their scripts give them:
+    /// engines and wheels on rails all the time, doors, bells and horns when
+    /// they happen. `simulation` null (paused) silences them. `zoom` is the
+    /// camera's distance to the point it looks at, `simSeconds` the time
+    /// simulated since the last call.
+    void hearVehicles(Simulation* simulation, Vec3 eye, float yaw, float zoom, float simSeconds, bool underground);
+    bool vehicles = true;
 
     bool available() const { return stream_ != nullptr; }
     /// The mixer, for other sounds (the game's interface).
@@ -39,6 +48,17 @@ private:
     Uint64 nextCheck_ = 0;
     std::string wantedAmbience_;
     std::vector<float> buffer_;
+
+    std::shared_ptr<const Mixer::Pcm> sound(const std::string& path);
+    std::unordered_map<std::string, std::shared_ptr<const Mixer::Pcm>> sounds_;
+    struct Heard {
+        std::uint32_t voice = 0;
+        const ObjectDef::Sound* playing = nullptr;
+        bool seen = false, fading = false;
+    };
+    std::unordered_map<std::uint32_t, Heard> heard_;
+    std::uint32_t random_ = 12345;
+    float random(float a, float b);
 };
 
 } // namespace ocim

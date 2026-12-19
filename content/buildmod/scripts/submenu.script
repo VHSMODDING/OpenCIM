@@ -1,0 +1,126 @@
+$window = MAIN.$window;
+$settings = MAIN.$settings;
+$desktop = MAIN.$desktop;
+$grid = MAIN.$grid;
+$player = MAIN.$player;
+$strings = MAIN.$strings;
+
+$typeButtons = [];
+$hidden = true;
+$tabs = map [];
+$activeTab = "";
+$button = null;
+$newIcon = null;
+
+$texture_newstuff = $window.video.new_texture("/metro/ui/toolbar/newstuff_small.dds");
+
+$bg = MAIN.$ui.createHudElement(400, MAIN.$toolbar.$toolbar.top + 50, 282, 150, 1 | 2 | 4 | 8);
+$bg.visible = false;
+
+with ($typeButtonArea = new_control($bg)) {
+  .setRect(4, 14, $bg.width - 8, 46 + 56 * 10);
+  .visible = true;
+  .canActivate = false;
+}
+
+with ($border = new_control($bg)) {
+  .setRect(0, 70, $bg.width, 32);
+  .setImage("/metro/ui/vehiclepanel/border.dds");
+  .visible = true;
+  .canActivate = false;
+}
+
+with ($tabArea = new_control($bg)) {
+  .setRect(4, 92, $bg.width - 8, 46 + 56 * 10);
+  .visible = true;
+  .canActivate = false;
+}
+
+$closeButton = MAIN.$ui.createButton(MAIN.$hud, $bg.left + $bg.width - 23, $bg.top - 9, 31, 31, "", MAIN.$toolbar.closeSubMenu, "/metro/ui/close.dds", "/metro/ui/close_se.dds", "/metro/ui/close_ho.dds");
+$closeButton.setCropRect(0, 0, 31.0 / 32.0, 31.0 / 32.0);
+$closeButton.visible = false;
+MAIN.$ui.setTooltip($closeButton, $strings.$panel_close_hint, 1, 0);
+
+function show() {
+  $bg.blend(1.0, 0.1);
+  $closeButton.blend(1.0, 0.1);
+  $hidden = false;
+  MAIN.$ui.selectChoiceButton($button, this);
+  if ($activeTab == "") $typeButtons[0].$action();
+}
+
+function hide() {
+  $bg.blend(0.0, 0.1);
+  $closeButton.blend(0.0, 0.1);
+  $hidden = true;
+  MAIN.$ui.selectChoiceButton(null, this);
+}
+
+function addTypeButton($type, $iconPath = "metro/ui/toolbar/") {
+  if (file_exists($iconPath+$type+".dds")) {
+    $b = MAIN.$ui.createChoiceButton($typeButtonArea, $typeButtonArea, #$typeButtons % 5 * 56, #$typeButtons / 5 * 56, 46, 46, "", macro($type) :: selectTab($0), "/"+$iconPath+$type+".dds", "/"+$iconPath+$type+"_se.dds", "/"+$iconPath+$type+"_ho.dds");
+    $b.setCropRect(9.0 / 64.0, 9.0 / 64.0, 46.0 / 64.0, 46.0 / 64.0);
+  } else {
+    $b = MAIN.$ui.createChoiceButton($typeButtonArea, $typeButtonArea, #$typeButtons % 5 * 56, #$typeButtons / 5 * 56, 46, 46, $type, macro($type) :: selectTab($0));
+  }
+  MAIN.$ui.setTooltip($b, $strings.getVariable("tool_"+$type+"_hint"), 0, 1);
+  $typeButtons[] = $b;
+  $border.top = 70 + (#$typeButtons - 1) / 5 * 56;
+  $tabArea.top = 92 + (#$typeButtons - 1) / 5 * 56;
+  with ($tabs[$type] = new_control($tabArea)) {
+    .setRect(0, 0, $tabArea.width, $tabArea.height);
+    .visible = false;
+    .canActivate = false;
+  }
+}
+
+function selectTab($tab) {
+  if ($activeTab != "") $tabs[$activeTab].visible = false;
+  $activeTab = $tab;
+  $tabs[$activeTab].visible = true;
+  $bg.height = ($tabs[$activeTab].getChildCount() - 1) / 5 * 56 + (#$typeButtons - 1) / 5 * 56 + 150;
+}
+
+function addButton($tab, $text, $action, $cost1 = 0, $cost2 = 0, $new = false, $iconPath = "metro/ui/toolbar/") {
+  $parent = $tabs[$tab];
+  if (file_exists($iconPath+$tab+"-"+$text+".dds")) {
+    $b = MAIN.$ui.createChoiceButton($parent, null, $parent.getChildCount() % 5 * 56, $parent.getChildCount() / 5 * 56, 46, 46, "", $action, "/"+$iconPath+$tab+"-"+$text+".dds", "/"+$iconPath+$tab+"-"+$text+"_se.dds", "/"+$iconPath+$tab+"-"+$text+"_ho.dds");
+    $b.setCropRect(9.0 / 64.0, 9.0 / 64.0, 46.0 / 64.0, 46.0 / 64.0);
+  } else {
+    $b = MAIN.$ui.createChoiceButton($parent, null, $parent.getChildCount() % 5 * 56, $parent.getChildCount() / 5 * 56, 46, 46, $text, $action);
+  }
+  MAIN.$ui.setTooltip($b, expandPattern($strings.getVariable("tool_"+$tab+"_"+$text+"_hint"), $cost1, $cost2), 0, 1);
+  if ((MAIN.$economy : false) && $cost1) {
+    $b.$pattern = $strings.getVariable("tool_"+$tab+"_"+$text+"_hint");
+    $b.$cost1 = $cost1;
+    $b.$cost2 = $cost2;
+    event $b.onMouseOver::() {
+      .$toolTipText = expandPattern(.$pattern, MAIN.$economy.getPrice(.$cost1), .$cost2);
+    }
+  }
+  if ($new) {
+    if ($newIcon) delete $newIcon;
+    with ($newIcon = new_control($b)) {
+      .setRect(28, 28, 18, 18);
+      .setImage("/metro/ui/toolbar/newstuff_small.dds");
+      .setCropRect(7.0 / 32.0, 7.0 / 32.0, 18.0 / 32.0, 18.0 / 32.0);
+      .visible = true;
+      .canActivate = false;
+      .clickThrough = true;
+    }
+  }
+  return $b;
+}
+
+function disableNew() {
+  if ($newIcon) {
+    delete $newIcon;
+    $newIcon = null;
+  }
+}
+
+event this.onDestroy::() {
+  delete $closeButton;
+  delete $bg;
+}
+

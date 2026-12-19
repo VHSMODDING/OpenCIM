@@ -1,0 +1,102 @@
+
+$toolbar = MAIN.$toolbar;
+
+$terrainMenu = load "/addons/buildmod/scripts/submenu.script";
+$terrainMenu.addTypeButton("deform");
+$terrainMenu.addTypeButton("pavement");
+$terrainMenu.addTypeButton("field");
+$terrainMenu.addTypeButton("decorate");
+
+$terrainMenu.addButton("deform", "shift", macro :: $toolbar.selectTool(GRIDMODE_SHIFT_TERRAIN, 0, 0, true));
+$terrainMenu.addButton("deform", "level", macro :: $toolbar.selectTool(GRIDMODE_LEVEL_TERRAIN, 0, 0, true));
+$terrainMenu.addButton("deform", "soften", macro :: $toolbar.selectTool(GRIDMODE_SOFTEN_TERRAIN, 0, 0, true));
+
+$terrainMenu.addButton("pavement", "pavement", macro :: $toolbar.selectTool(GRIDMODE_SET_PAVEMENT, 0, 0, true));
+$terrainMenu.addButton("pavement", "industrial", macro :: $toolbar.selectTool(GRIDMODE_SET_PAVEMENT, 1, 0, true));
+$terrainMenu.addButton("pavement", "paving", macro :: $toolbar.selectTool(GRIDMODE_SET_PAVEMENT, 2, 0, true));
+$terrainMenu.addButton("pavement", "checker", macro :: $toolbar.selectTool(GRIDMODE_SET_PAVEMENT, 3, 0, true));
+$terrainMenu.addButton("pavement", "arches", macro :: $toolbar.selectTool(GRIDMODE_SET_PAVEMENT, 4, 0, true));
+$terrainMenu.addButton("pavement", "tiles", macro :: $toolbar.selectTool(GRIDMODE_SET_PAVEMENT, 5, 0, true));
+$terrainMenu.addButton("pavement", "tiles2", macro :: $toolbar.selectTool(GRIDMODE_SET_PAVEMENT, 6, 0, true));
+$terrainMenu.addButton("pavement", "tiles3", macro :: $toolbar.selectTool(GRIDMODE_SET_PAVEMENT, 7, 0, true));
+
+$terrainMenu.addButton("field", "field0", macro :: $toolbar.selectTool(GRIDMODE_SET_FIELD, 0, 0, true));
+$terrainMenu.addButton("field", "field1", macro :: $toolbar.selectTool(GRIDMODE_SET_FIELD, 1, 0, true));
+$terrainMenu.addButton("field", "field2", macro :: $toolbar.selectTool(GRIDMODE_SET_FIELD, 2, 0, true));
+$terrainMenu.addButton("field", "field3", macro :: $toolbar.selectTool(GRIDMODE_SET_FIELD, 3, 0, true));
+
+$terrainMenu.addButton("decorate", "ruin", macro :: $toolbar.selectTool(GRIDMODE_RUIN, 0, 0, true));
+$terrainMenu.addButton("decorate", "water", macro :: $toolbar.selectTool(GRIDMODE_TOGGLE_WATER));
+$terrainMenu.addButton("decorate", "trees", $toolbar.openTreesMenu);
+$terrainMenu.addButton("decorate", "tree", $toolbar.openTreeMenu);
+
+$trafficMenu = load "/addons/buildmod/scripts/submenu.script";
+$trafficMenu.addTypeButton("alley");
+$trafficMenu.addTypeButton("smallroad");
+$trafficMenu.addTypeButton("largeroad");
+$trafficMenu.addTypeButton("avenue");
+$trafficMenu.addTypeButton("express");
+$trafficMenu.addTypeButton("track");
+
+$trafficMenu.addButton("alley", "footpath0", macro :: $toolbar.selectTool(GRIDMODE_LAY_ALLEY, 0, 0, false, false, 0));
+$trafficMenu.addButton("alley", "footpath1", macro :: $toolbar.selectTool(GRIDMODE_LAY_ALLEY, 0, 0, false, false, 1));
+$trafficMenu.addButton("alley", "footpath2", macro :: $toolbar.selectTool(GRIDMODE_LAY_ALLEY, 0, 0, false, false, 2));
+$trafficMenu.addButton("alley", "footpath3", macro :: $toolbar.selectTool(GRIDMODE_LAY_ALLEY, 0, 0, false, false, 3));
+
+$trafficMenu.addButton("smallroad", "road0", macro :: $toolbar.selectTool(GRIDMODE_LAY_ROAD, GRIDROAD_SMALL, 0, false, false, 0));
+$trafficMenu.addButton("smallroad", "road1", macro :: $toolbar.selectTool(GRIDMODE_LAY_ROAD, GRIDROAD_SMALL, 0, false, false, 1));
+$trafficMenu.addButton("smallroad", "road2", macro :: $toolbar.selectTool(GRIDMODE_LAY_ROAD, GRIDROAD_SMALL, 0, false, false, 2));
+$trafficMenu.addButton("smallroad", "bridge", macro :: $toolbar.selectTool(GRIDMODE_LAY_BRIDGE, GRIDROAD_SMALL));
+$trafficMenu.addButton("smallroad", "bridge2", macro :: $toolbar.selectTool(GRIDMODE_LAY_BRIDGE, GRIDROAD_SMALL, 1));
+$trafficMenu.addButton("smallroad", "tunnel", macro :: $toolbar.selectTool(GRIDMODE_LAY_TUNNEL, GRIDROAD_SMALL));
+$trafficMenu.addButton("smallroad", "crossing", macro :: $toolbar.selectTool(GRIDMODE_LAY_ROAD, GRIDROAD_SMALL, 1));
+
+$trafficMenu.addButton("largeroad", "road0", macro :: $toolbar.selectTool(GRIDMODE_LAY_ROAD, GRIDROAD_LARGE, 0, false, false, 0));
+$trafficMenu.addButton("largeroad", "road1", macro :: $toolbar.selectTool(GRIDMODE_LAY_ROAD, GRIDROAD_LARGE, 0, false, false, 1));
+$trafficMenu.addButton("largeroad", "road2", macro :: $toolbar.selectTool(GRIDMODE_LAY_ROAD, GRIDROAD_LARGE, 0, false, false, 2));
+$trafficMenu.addButton("largeroad", "bridge", macro :: $toolbar.selectTool(GRIDMODE_LAY_BRIDGE, GRIDROAD_LARGE));
+$trafficMenu.addButton("largeroad", "bridge2", macro :: $toolbar.selectTool(GRIDMODE_LAY_BRIDGE, GRIDROAD_LARGE, 1));
+$trafficMenu.addButton("largeroad", "bridge3", macro :: $toolbar.selectTool(GRIDMODE_LAY_BRIDGE, GRIDROAD_LARGE, 2));
+$trafficMenu.addButton("largeroad", "bridge4", macro :: $toolbar.selectTool(GRIDMODE_LAY_BRIDGE, GRIDROAD_LARGE, 3));
+$trafficMenu.addButton("largeroad", "tunnel", macro :: $toolbar.selectTool(GRIDMODE_LAY_TUNNEL, GRIDROAD_LARGE));
+$trafficMenu.addButton("largeroad", "crossing", macro :: $toolbar.selectTool(GRIDMODE_LAY_ROAD, GRIDROAD_LARGE, 1));
+
+$trafficMenu.addButton("avenue", "road0", macro :: $toolbar.selectTool(GRIDMODE_LAY_ROAD, GRIDROAD_AVENUE, 0, false, false, 0));
+$trafficMenu.addButton("avenue", "road1", macro :: $toolbar.selectTool(GRIDMODE_LAY_ROAD, GRIDROAD_AVENUE, 0, false, false, 1));
+$trafficMenu.addButton("avenue", "road2", macro :: $toolbar.selectTool(GRIDMODE_LAY_ROAD, GRIDROAD_AVENUE, 0, false, false, 2));
+$trafficMenu.addButton("avenue", "bridge", macro :: $toolbar.selectTool(GRIDMODE_LAY_BRIDGE, GRIDROAD_AVENUE));
+$trafficMenu.addButton("avenue", "bridge2", macro :: $toolbar.selectTool(GRIDMODE_LAY_BRIDGE, GRIDROAD_AVENUE, 1));
+$trafficMenu.addButton("avenue", "bridge3", macro :: $toolbar.selectTool(GRIDMODE_LAY_BRIDGE, GRIDROAD_AVENUE, 2));
+$trafficMenu.addButton("avenue", "tunnel", macro :: $toolbar.selectTool(GRIDMODE_LAY_TUNNEL, GRIDROAD_AVENUE));
+if (MAIN.$settings.$debug : false) {
+  $trafficMenu.addButton("avenue", "intersection", macro :: $toolbar.selectTool(GRIDMODE_LAY_ROAD, GRIDROAD_AVENUE, 1));
+}
+
+$trafficMenu.addButton("express", "road", macro :: $toolbar.selectTool(GRIDMODE_LAY_ROAD, GRIDROAD_EXPRESS));
+$trafficMenu.addButton("express", "ramp", macro :: $toolbar.selectTool(GRIDMODE_LAY_ROAD, GRIDRAMP_GROUND));
+$trafficMenu.addButton("express", "eramp", macro :: $toolbar.selectTool(GRIDMODE_LAY_ROAD, GRIDRAMP_ELEVATED));
+$trafficMenu.addButton("express", "bridge", macro :: $toolbar.selectTool(GRIDMODE_LAY_BRIDGE, GRIDROAD_EXPRESS));
+$trafficMenu.addButton("express", "bridge2", macro :: $toolbar.selectTool(GRIDMODE_LAY_BRIDGE, GRIDROAD_EXPRESS, 1));
+$trafficMenu.addButton("express", "tunnel", macro :: $toolbar.selectTool(GRIDMODE_LAY_TUNNEL, GRIDROAD_EXPRESS));
+
+$trafficMenu.addButton("track", "track", macro :: $toolbar.selectTool(GRIDMODE_LAY_TRACK, GRIDTRACK_DOUBLE));
+$trafficMenu.addButton("track", "bridge", macro :: $toolbar.selectTool(GRIDMODE_LAY_BRIDGE, GRIDTRACK_DOUBLE));
+$trafficMenu.addButton("track", "bridge2", macro :: $toolbar.selectTool(GRIDMODE_LAY_BRIDGE, GRIDTRACK_DOUBLE, 1));
+$trafficMenu.addButton("track", "bridge3", macro :: $toolbar.selectTool(GRIDMODE_LAY_BRIDGE, GRIDTRACK_DOUBLE, 2));
+$trafficMenu.addButton("track", "tunnel", macro :: $toolbar.selectTool(GRIDMODE_LAY_TUNNEL, GRIDTRACK_DOUBLE));
+
+
+$objectsMenu = load "/addons/buildmod/scripts/submenu.script";
+$objectsMenu.addTypeButton("objects");
+$objectsMenu.addButton("objects", "buildings", $toolbar.openBuildingMenu);
+$objectsMenu.addButton("objects", "props", $toolbar.openPropMenu);
+$objectsMenu.addButton("objects", "markers", macro :: $toolbar.selectMarker(2));
+
+
+$toolbar.addButton("terrain", macro :: 0, $terrainMenu);
+$toolbar.addButton("traffic", macro :: 0, $trafficMenu);
+$toolbar.addButton("objects", macro :: 0, $objectsMenu);
+$toolbar.addButton("rename", macro :: $toolbar.selectTool(GRIDMODE_RENAME));
+$toolbar.addButton("bulldoze", macro :: $toolbar.selectTool(GRIDMODE_REMOVE_OBJECTS, 0));
+
+function updateERA($year) {}

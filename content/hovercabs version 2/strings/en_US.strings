@@ -1,0 +1,20 @@
+$category ="air vehicles";
+$vehicle_hoverbus = "SM Retro HoverCab";
+$vehicle_hoverbus1 = "SM Air Sporster";
+$vehicle_hoverbus2 = "SMHoverBus4";
+$vehicle_hoverbus3 = "Opitmus Resigned";
+$vehicle_hoverbus4 = "SM Custom Cab2";
+$vehicle_hoverbus5 = "SM Classic SkyCruiser";
+$vehicle_hoverbus6 = "SM HoverCops";
+
+$objectinfo_hoverbus = ["hats blown off", "V.I.Ps transported", "nice old ladies transported"];
+$objectinfo_hoverbus2 = ["felons chased", "Crims nicked", "drunks arrested", "tickets handed out"];
+$vehicle_hoverbus_info = "fed up with buses stuck in traffic this is the SpannerMonkey RnD's Dept answer. The capacity and high average speed make it a good alternative for all tram and bus  routes with lots of passengers. It's also a very attractive vehicle, helping to keep passengers happy.";
+$vehicle_hoverbus1_info = "fed up with being stuck in traffic this is the SpannerMonkey RnD's Dept answer. Blast your way through the skies, This ultra high speed transport has a small passenger capacity, but due to its alien origin it is also very economical, tthe uniquenes of its design always ensures a happy customer .";
+$vehicle_optimus_info = "Optimus having grown tired of the pressure of the movie business decided to fulfill a childhood dream and became a hovercab, Recently when questioned said,I've never been happier.";
+$vehicle_hoverbus5_info = "Based on a Classic American design the SM Classic SkyCruiser proves to be a hit with passengers of all ages.";
+$vehicle_hoverbus6_info = "The only vehicle in the skies faster than the SM Air Sporster the SM HoverCops bringing law and order to the skies.";
+
+
+//$vehicle_tram03 = "Pavlov Elektrika";
+//$vehicle_tram03_info = "The Elektrika, once the Pavlov factory's flagship, provides passengers with minimum comfort but is reliable and economic. The revolutionary two-unit structure greatly increases capacity and gives the tram a modern look.";

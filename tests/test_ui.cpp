@@ -2,13 +2,57 @@
 // Controls of the game's interface, without the game's files.
 #include "game/GraphicsSettings.h"
 #include "ui/GraphicsMenu.h"
+#include "ui/Clock.h"
 #include "ui/MainMenu.h"
 #include "ui/UiEngine.h"
 
 #include <doctest/doctest.h>
+#include <fstream>
 
 using namespace ocim;
 using namespace ocim::ui;
+
+TEST_CASE("Build Mod follows the saved setting when the next game loads") {
+    const auto dir = std::filesystem::temp_directory_path() / "opencim-test-buildmod-setting";
+    std::filesystem::remove_all(dir);
+    std::filesystem::create_directories(dir / "addons/buildmod/scripts");
+    std::ofstream(dir / "addons/buildmod/scripts/game.script") << "$loaded = true;";
+    Vfs vfs;
+    vfs.mountDirectory(dir / "addons", "addons/");
+    UiEngine engine(vfs, dir / "user");
+    auto& in = engine.interpreter();
+    in.reader = [&](const std::string& path) { return engine.readFile(path); };
+    auto first = in.load("/addons/buildmod/scripts/game.script");
+    CHECK(first->variables.contains("loaded"));
+    REQUIRE(engine.writeFile("userdata/settings.script", "$buildMod = false;", false));
+    auto disabled = in.load("/addons/buildmod/scripts/game.script");
+    CHECK_FALSE(disabled->variables.contains("loaded"));
+    REQUIRE(engine.writeFile("userdata/settings.script", "$buildMod = true;", false));
+    auto enabled = in.load("/addons/buildmod/scripts/game.script");
+    CHECK(enabled->variables.contains("loaded"));
+    std::filesystem::remove_all(dir);
+}
+
+TEST_CASE("a locked clock repeats the current year and can be unlocked") {
+    Vfs vfs;
+    UiEngine engine(vfs, std::filesystem::temp_directory_path() / "opencim-test-clock-lock");
+    installClocks(engine);
+    auto& in = engine.interpreter();
+    const auto clock = in.evaluate("return clock(mktime(23,59,59), mkdate(31,12,2000));", "test#clock", nullptr).object();
+    REQUIRE(clock);
+    clock->set(in, "lockYear", Value(true));
+    engine.update(2);
+    CHECK(clock->get(in, "date").toInt() == dayOfDate(2000, 1, 1));
+    clock->set(in, "date", Value(static_cast<std::int64_t>(dayOfDate(2000, 12, 31))));
+    clock->set(in, "time", Value(86399000.0));
+    engine.update(2);
+    CHECK(clock->get(in, "date").toInt() == dayOfDate(2000, 1, 1));
+    clock->set(in, "lockYear", Value(false));
+    clock->set(in, "date", Value(static_cast<std::int64_t>(dayOfDate(2000, 12, 31))));
+    clock->set(in, "time", Value(86399000.0));
+    engine.update(2);
+    CHECK(clock->get(in, "date").toInt() == dayOfDate(2001, 1, 1));
+}
 
 TEST_CASE("a graph keeps its newest values and scales to them") {
     Vfs vfs;

@@ -127,6 +127,8 @@ public:
     // The game's own scripts keep the accounts (the original's interface):
     // they set the prices, wear and repairs, and are told what happens.
     void setScripted(bool on) { scripted_ = on; }
+    void setCompanyColor(Vec3 color) { companyColor_ = color; }
+    Vec3 companyColor() const { return companyColor_; }
     struct Happened {
         std::vector<Transit::Boarding> boardings;
         std::vector<std::uint32_t> broken; ///< vehicles, by Transit::Vehicle::id
@@ -412,6 +414,7 @@ private:
     int waterLinks(const MetroLayout::Plan& plan) const;
 
     Company company_;
+    Vec3 companyColor_{1, 1, 1};
     std::string refusal_;
     bool paying_ = true, scripted_ = false;
     Happened happened_;

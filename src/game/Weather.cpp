@@ -71,6 +71,8 @@ void RemasteredSettings::read(std::string_view script) {
     flag("servicesTraffic", servicesTraffic);
     flag("realisticCity", realisticCity);
     flag("realisticTime", realisticTime);
+    flag("lockYear", lockYear);
+    flag("buildMod", buildMod);
 }
 
 Climate Climate::of(std::string_view region) {

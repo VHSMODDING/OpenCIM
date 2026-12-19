@@ -27,6 +27,8 @@ struct RemasteredSettings {
     /// lasting 24 real minutes, and the citizens follow hours, weekdays and
     /// holidays (Calendar.h). Scenarios keep the original's time.
     bool realisticTime = false;
+    bool lockYear = false; ///< repeat the current year in sandbox games
+    bool buildMod = true; ///< CiMx construction tools in games, next city
 
     /// One real second per simulated minute in realistic time. Keep the
     /// custom visual cycle duration for when the option is switched off.

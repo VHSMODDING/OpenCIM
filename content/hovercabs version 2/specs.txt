@@ -1,0 +1,17 @@
+Hovercab mk1 150's saloon
+capacty 5
+speed 2/100
+fuel consumption 10
+$price = 50000;
+
+Hovercab MK 2 Futuristic mini van
+this.capacity = 8;
+this.speed = 2.0/100;
+$fuelConsumption = 15;
+$price = 60000;
+
+Hoverbus MK 1  Based on Gm fishbowl model
+this.capacity = 45;
+this.speed = 2.0/100;
+$fuelConsumption = 50;
+$price = 85000;

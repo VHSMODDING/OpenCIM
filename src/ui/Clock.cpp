@@ -56,6 +56,7 @@ public:
         if (name == "speed") return Value(speed_);
         if (name == "paused") return Value(paused_);
         if (name == "timeScale") return Value(timeScale_);
+        if (name == "lockYear") return Value(lockYear_);
         return Object::get(in, name);
     }
     void set(Interpreter& in, const std::string& name, const Value& v) override {
@@ -76,6 +77,8 @@ public:
             in.fire(self, "onDay");
             if (after.month != before.month || after.year != before.year) in.fire(self, "onMonth");
             if (after.year != before.year) in.fire(self, "onYear");
+        } else if (name == "lockYear") {
+            lockYear_ = v.truthy();
         } else if (name == "speed") {
             speed_ = v.toFloat();
         } else if (name == "paused") {
@@ -145,14 +148,16 @@ private:
             time_ -= kDay;
             const CivilDate before = dateOfDay(date_);
             ++date_;
+            const bool newYear = dateOfDay(date_).year != before.year;
+            if (lockYear_ && newYear) date_ = dayOfDate(before.year, 1, 1);
             if (tell && self) {
                 const CivilDate after = dateOfDay(date_);
                 in.fire(self, "onDay");
                 if (after.month != before.month) in.fire(self, "onMonth");
-                if (after.year != before.year) in.fire(self, "onYear");
+                if (newYear) in.fire(self, "onYear");
                 // Without realistic time the accounts follow the calendar.
                 if (timeScale_ == 1 && after.month != before.month) in.fire(self, "onAccountsMonth");
-                if (timeScale_ == 1 && after.year != before.year) in.fire(self, "onAccountsYear");
+                if (timeScale_ == 1 && newYear) in.fire(self, "onAccountsYear");
             }
         }
         while (time_ < 0) {
@@ -179,6 +184,7 @@ private:
     double accountsMs_ = 0;
     long accountsMonths_ = 0;
     bool paused_ = false;
+    bool lockYear_ = false;
     long long lastHour_ = -1;
 };
 

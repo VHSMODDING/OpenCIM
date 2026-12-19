@@ -21,6 +21,8 @@ struct Agent {
     std::uint8_t lights = 0;
     float front = 0, rear = 0;
     bool backwards = false; ///< a vehicle unit facing against its way (the engine's unit flag 0x7c & 2)
+    float wake = 0; ///< strength of a moving boat's wake
+    bool companyPaint = false;
 };
 
 /// The way of a line between two of its stops, as linepanel.script shows it

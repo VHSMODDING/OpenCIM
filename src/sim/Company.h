@@ -90,6 +90,7 @@ public:
     void setMoney(Money money);
 
     long day() const { return day_; } ///< days, as the game counts them
+    void setDay(long day) { day_ = day; }
     CivilDate date() const { return dateOfDay(day_); }
     /// Moves the calendar on. Returns how many months ended; close each with closeMonth().
     int advance(float seconds);

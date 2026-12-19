@@ -66,6 +66,7 @@ public:
     /// The view the player builds with: keys of its own reach it (";" and ":"
     /// turn the object being placed).
     void setPlayer(const std::shared_ptr<class GridPlayer>& p) { player_ = p; }
+    std::shared_ptr<class GridPlayer> player() const { return player_.lock(); }
     const Vfs& vfs() const { return vfs_; }
     std::shared_ptr<Window> window() const { return window_; }
     /// The script asked to quit (quit()).

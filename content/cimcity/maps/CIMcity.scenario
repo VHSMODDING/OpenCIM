@@ -1,0 +1,17 @@
+$currentDate = 701265;
+$cityName = MAIN.$strings.$cityname_CIMcity;
+$cityDescriptionShort = MAIN.$strings.$cimx_city_short;
+$cityDescriptionLong = MAIN.$strings.$cimx_city_long;
+$locationSetup = "metro/location-data/england";
+$cellSize = 1024;
+
+$levelName = "";
+$money = 2000000000;
+$objectives = map [];
+$currentThreads = [];
+$currentTime = mktime(8,30,0);
+$companyColor = 0xFFFF0000;
+$customData = map [];
+$saveDate = 0;
+$saveTime = 0;
+

@@ -2,11 +2,13 @@
 #include "ui/Scene.h"
 
 #include "ui/Grid.h"
+#include "formats/Bmp.h"
 
 #include "script/Interpreter.h"
 #include "ui/UiEngine.h"
 
 #include <cmath>
+#include <algorithm>
 
 namespace ocim::ui {
 
@@ -19,6 +21,25 @@ const Value& arg(const Args& a, std::size_t i) {
     static const Value none;
     return i < a.size() ? a[i] : none;
 }
+
+class ColorMap : public script::Object {
+public:
+    explicit ColorMap(BmpImage image) : image_(std::move(image)) {}
+    bool call(Interpreter&, const std::string& name, const Args& args, Value& result) override {
+        if (name != "get") return false;
+        std::uint32_t color = 0xffffffffu;
+        if (!image_.rgba.empty()) {
+            const auto x = static_cast<std::uint32_t>(std::clamp(arg(args, 0).toFloat(), 0.0, 1.0) * (image_.width - 1));
+            const auto y = static_cast<std::uint32_t>(std::clamp(arg(args, 1).toFloat(), 0.0, 1.0) * (image_.height - 1));
+            const auto* p = &image_.rgba[(static_cast<std::size_t>(y) * image_.width + x) * 4];
+            color = 0xff000000u | std::uint32_t(p[0]) << 16 | std::uint32_t(p[1]) << 8 | p[2];
+        }
+        result = Value(static_cast<std::int64_t>(color));
+        return true;
+    }
+private:
+    BmpImage image_;
+};
 
 } // namespace
 
@@ -249,7 +270,12 @@ void installScene(UiEngine& engine) {
             return Value(std::static_pointer_cast<script::Object>(s));
         });
     }
-    for (const char* fn : {"loadMaterial", "loadObject", "colormap", "findCamera", "validatePackage", "toggle"}) {
+    in.define("colormap", [&engine](Interpreter&, const Args& a) {
+        BmpImage image;
+        try { image = BmpImage::parse(engine.vfs().read(arg(a, 0).toString())); } catch (const std::exception&) {}
+        return Value(std::static_pointer_cast<script::Object>(std::make_shared<ColorMap>(std::move(image))));
+    });
+    for (const char* fn : {"loadMaterial", "loadObject", "findCamera", "validatePackage", "toggle"}) {
         const std::string name = fn;
         in.define(fn, [&engine, name](Interpreter&, const Args&) {
             engine.stub(name + "()");

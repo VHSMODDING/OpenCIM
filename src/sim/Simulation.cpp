@@ -356,9 +356,13 @@ void Simulation::loadLines() {
 }
 
 bool Simulation::onSale(std::uint16_t vehicleType) const {
-    const int year = company_.date().year;
+    if (vehicleType >= transit_->types().size()) return false;
+    const CivilDate date = company_.date();
     for (const PlayerVehicle& v : city_.catalog.playerVehicles())
-        if (v.name == transit_->types()[vehicleType].name) return v.from <= year && year <= v.to;
+        if (v.name == transit_->types()[vehicleType].name) {
+            const auto today = std::tuple{date.year, date.month, date.day};
+            return std::tuple{v.from, v.fromMonth, v.fromDay} <= today && today < std::tuple{v.to, v.toMonth, v.toDay};
+        }
     return false;
 }
 
@@ -1467,9 +1471,13 @@ void Simulation::collectAgents() {
     for (const auto& c : traffic_->cars()) {
         const std::size_t first = agents_.size();
         traffic_->appendAgents(c, agents_);
+        if (first < agents_.size() && lineCars.contains(c.id) && kinds_[agents_[first].kind].def &&
+            kinds_[agents_[first].kind].def->transport == 3)
+            agents_[first].wake = std::clamp((c.speed - 0.1f) / 2.0f, 0.0f, 1.0f);
         const auto it = standing.find(c.id);
         for (std::size_t i = first; i < agents_.size(); ++i) {
             Agent& a = agents_[i];
+            if (lineCars.contains(c.id)) a.tint = companyColor_, a.companyPaint = true;
             const VehicleAnimation* motion = kinds_[a.kind].motion.get();
             if (!motion) continue;
             if (motion->loopFrames) {
@@ -1491,6 +1499,8 @@ void Simulation::collectAgents() {
             const std::size_t first = at;
             at += v.units.size();
             if (at > agents_.size()) break;
+            if (first < at && v.kind == WorldVehicles::Kind::Boat)
+                agents_[first].wake = std::clamp((v.speed - 0.1f) / 2.0f, 0.0f, 1.0f);
             for (std::size_t i = first; i < at; ++i)
                 if (const VehicleAnimation* motion = kinds_[agents_[i].kind].motion.get(); motion && motion->loopFrames && v.speed > 0.1f)
                     agents_[i].frame = motion->loopFrame(static_cast<float>(clock_));

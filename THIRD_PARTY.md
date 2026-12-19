@@ -14,3 +14,9 @@ All of these licences are compatible with the GPL version 3. Binary packages mus
 Dear ImGui and zlib.
 
 The text of [LICENSE](LICENSE) comes from gnu.org. No file, code or artwork of the original game is included.
+
+The CiMx Birthday DLC community content in `content/metro-mainline`,
+`content/terminalcovers`, `content/buildmod`, `content/cimcity` and
+`content/hovercabs version 2` is by SpannerMonkey. Its author has authorized
+its public inclusion in OpenCiM. Some original files retain their historical
+personal-use notices; those notices are preserved with the source material.

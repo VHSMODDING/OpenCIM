@@ -40,6 +40,28 @@ std::optional<VehicleAnimation> VehicleAnimation::load(const Vfs& vfs, const Obj
     try {
         VehicleAnimation a;
         a.mesh = ObjectMesh::parse(vfs.read(def.meshPath));
+        if (toLower(def.meshPath) == "addons/hovercabs version 2/smhoverbus4/smhoverbus4.object" && a.mesh.mesh.skin.empty()) {
+            // The supplied mesh is rigid, although its script references a
+            // tram skeleton. Give this hovercraft its own gentle flight cycle.
+            a.loopSeconds = 2.4f;
+            a.loopFrames = 16;
+            for (int f = 0; f < a.loopFrames; ++f) {
+                const float phase = 2.0f * kPi * static_cast<float>(f) / static_cast<float>(a.loopFrames);
+                const float lift = 0.09f * std::sin(phase), angle = 0.012f * std::sin(phase + 0.65f);
+                const float c = std::cos(angle), s = std::sin(angle);
+                auto vertices = a.mesh.mesh.vertices;
+                for (Vertex& v : vertices) {
+                    const float x = v.position.x, y = v.position.y;
+                    v.position.x = c * x - s * y;
+                    v.position.y = s * x + c * y + lift;
+                    const float nx = v.normal.x, ny = v.normal.y;
+                    v.normal.x = c * nx - s * ny;
+                    v.normal.y = s * nx + c * ny;
+                }
+                a.frames.push_back(std::move(vertices));
+            }
+            return a;
+        }
         const Skeleton skeleton = Skeleton::parse(vfs.read(def.skeleton));
         const Animation animation = Animation::parse(vfs.read(def.animation));
         std::vector<Pose> restPoses;

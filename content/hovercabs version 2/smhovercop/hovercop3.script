@@ -1,0 +1,151 @@
+//SMTAXIS SMHOVERCAB PROPERTY OF SPANNER MONKEY MARINE FOR PERSONAL USE ONLY//
+echo "Loading " +this.scriptFilename;
+this.length = 1;
+this.frontOffset = 2.99;
+this.rearOffset = 1.5;
+this.frontAnchor = 0.1;
+this.rearAnchor = 0.1;
+
+//this.displayName = "SMHoverCop3";
+this.displayName = MAIN.$strings.$vehicle_hoverbus6;
+
+
+
+this.capacity = 5;
+
+this.acceleration = 0.4;
+this.braking = 0.15;
+this.speed = 2.0;
+this.turning = 1.4;
+this.tilting = 0.1;
+this.nodding = -2.0;
+this.speedNodding = -0.1;
+
+$objectinfoPattern = MAIN.$strings.$objectinfo_lastMonth_pattern;
+$objectinfoText = MAIN.$strings.$objectinfo_hoverbus2;
+$objectinfoRange = [4, 19];
+
+this.addPath("doorR0-enter", GRID_PATH_END, vector(2.5, 0.5, -0.81), QUAT_IDENT, vector(-0.5, 0.5, -0.81), QUAT_IDENT);
+this.addPath("doorL0-enter", GRID_PATH_END, vector(-2.5, 0.5, -0.81), QUAT_IDENT, vector(0.5, 0.5, -0.81), QUAT_IDENT);
+this.addPath("doorR0-exit", GRID_PATH_START, vector(-0.5, 0.5, -0.81), QUAT_IDENT, vector(2.5, 0.5, -0.81), QUAT_IDENT);
+this.addPath("doorL0-exit", GRID_PATH_START, vector(0.5, 0.5, -0.81), QUAT_IDENT, vector(-2.5, 0.5, -0.81), QUAT_IDENT);
+
+//with (this.loadSkeleton("addons/smtaxis/smhovercab/smhovercab_scene.skeleton")) {
+// .loadAnimation("default", "addons/smtaxis/smhovercab/smhovercab_anim.animation", 0);
+//}
+
+this.doorOpenStart = 0.0;
+this.doorOpenLen = 1.0;
+this.doorCloseStart = 40.0 / 30.0;
+this.doorCloseLen = 30.0 / 30.0;
+
+$price = 50000;
+$trailers = [];
+$icon = MAIN.$window.video.new_texture("/addons/hovercabs version 2/smhovercop/smhovercop3-icon.dds");
+$rendering = "addons/hovercabs version 2/smhovercop/smhovercop3.dds";
+$reliability = 0.65;
+$fuelConsumption = 10;
+$electricityConsumption = 0;
+$attractiveness = 1.00;
+$speed = 100;
+$type = 4;
+$infoText = MAIN.$strings.$vehicle_hoverbus6_info;
+
+
+/*with (this.doorOpenSound = new_sound(this)) {
+  .load("/metro/sounds/4. Bus door opening1 (hiss clank short).wav");
+  .volume = 1.0;
+  .minDistance = 50.0;
+  .maxDistance = 350.0;
+}
+
+with (this.doorCloseSound = new_sound(this)) {
+  .load("/metro/sounds/4. Bus door closing2 (short)  .wav");
+  .volume = 1.0;
+  .minDistance = 50.0;
+  .maxDistance = 350.0;
+}
+
+with (this.bellSound = new_sound(this)) {
+  .load("/metro/sounds/4. Subway horn2.wav");
+  .volume = 1.0;
+  .minDistance = 50.0;
+  .maxDistance = 350.0;
+}*/
+
+with (this.engineSound = new_sound(this)) {
+ .load("/metro/sounds/Jet aircraft run 02 (large jet planes1).wav");
+  .volume = 0.8;
+  .minDistance = 50.0;
+  .maxDistance = 450.0;
+}
+
+with ($effect = new_particleEmitter(this)) {
+  .direction = vector(0.0, 1.0, 0.0);
+  .minParticleSpeed = 13.0;
+  .maxParticleSpeed = 14.0;
+  .minParticleAngle = 1.50;
+  .maxParticleAngle = 1.57;
+  .minParticleLife = 2.0;
+  .maxParticleLife = 3.0;
+  .maxDistance = 400.0;
+  .particleSize = 0.7;
+  .setParticleScale(1.0, 0.1, 6.0);
+  .particleAirResist = 2.0;
+  .gravitation = vector(0.0, 0.5, 0.0);
+  .density = 50.0;
+  .addColorRange(0x30776655, 0x00776655);
+  .setTexture("effects/particles/lightsmoke.dds");
+  .conditions = GRIDVEHICLE_HELICOPTER_DUST;
+  .sortParticles = true;
+  .autoemit = true;
+  .visible = true;
+}
+with ($effect1 = new_particleEmitter(this)) {
+  .direction = vector(0.0, 0.0, 1.0);
+  .minParticleSpeed = 5.0;
+  .maxParticleSpeed = 20.0;
+  .minParticleAngle = 0.5;
+  .maxParticleAngle = 1.1;
+  .minParticleLife = 5.0;
+  .maxParticleLife = 10.0;
+  .maxDistance = 400.0;
+  .particleSize = 0.5;
+  .setParticleScale(1.2, 0.1, 8.0);
+  .particleAirResist = 2.0;
+  .gravitation = vector(0.0, 0.5, 0.0);
+  .density = 10.0;
+  .addColorRange(0x60222222, 0x00222222);
+  .setTexture("effects/particles/lightsmoke.dds");
+  .sortParticles = true;
+  .autoemit = true;
+  .visible = true;
+}
+with ($brokenEffect = new_particleEmitter(this)) {
+  .direction = vector(0.0, 1.0, 0.0);
+  .minParticleSpeed = 2.0;
+  .maxParticleSpeed = 3.0;
+  .minParticleAngle = 0.0;
+  .maxParticleAngle = 1.0;
+  .minParticleLife = 2.0;
+  .maxParticleLife = 4.0;
+  .maxDistance = 400.0;
+  .particleSize = 0.5;
+  .setParticleScale(1.0, 0.1, 6.0);
+  .particleAirResist = 0.5;
+  .gravitation = vector(0.0, 3.0, 0.0);
+  .density = 80.0;
+  .addColorRange(0x80333333, 0x00333333);
+  .setTexture("effects/particles/lightsmoke.dds");
+  .conditions = GRIDVEHICLE_BROKEN;
+  .sortParticles = true;
+  .autoemit = true;
+  .visible = true;
+}
+
+event this.onLoaded::() {
+   $effect.position = vector(0.0, 0.5, -1.527);
+   $effect1.position = vector(0.0, 0.5, 1.7);
+  $brokenEffect.position = vector(0.0, 1.0, 0.0);
+
+}

@@ -341,6 +341,7 @@ Value GridType::get(Interpreter& in, const std::string& name) {
         for (const char* real : {"acceleration", "braking", "turning", "speed"})
             if (name == real) return Value(0.0);
         if (name == "displayName") return Value(std::string());
+        if (name == "colorMap") return Value();
         // The script it runs, next to its mesh: mods print it while loading.
         if (name == "scriptFilename") {
             const std::string mesh = model.starts_with("/") ? model.substr(1) : model;
@@ -531,12 +532,22 @@ bool Grid::load(Interpreter& in, const std::string& path, std::optional<std::uin
                 return std::string();
             }
         };
-        realisticTime_ = remastered.realisticTime && evaluate("return MAIN.$campaign.$campaign.$current : \"\";") == "sandbox";
+        const bool sandbox = evaluate("return MAIN.$campaign.$campaign.$current : \"\";") == "sandbox";
+        realisticTime_ = remastered.realisticTime && sandbox;
+        initialLockYear_ = remastered.lockYear && sandbox;
+        clockSettingsPending_ = true;
+        hasClockDate_ = false;
         dayLength_ = realisticTime_ ? static_cast<float>(remastered.effectiveDayMinutes()) * 60 : 8.64f;
         dayOf_ = -1;
         if (realisticTime_) log::info("grid: realistic time, a day lasts " + std::to_string(remastered.effectiveDayMinutes()) + " min");
         options.servicesTraffic = remastered.servicesTraffic;
         sim_ = std::make_unique<Simulation>(engine.vfs(), *city_, options);
+        try {
+            const auto color = static_cast<std::uint32_t>(in.evaluate("return MAIN.$campaign.$campaign.$companyColor : 4294967295;", "opencim#companyColor", nullptr).toInt());
+            sim_->setCompanyColor({static_cast<float>((color >> 16) & 255) / 255.0f,
+                                   static_cast<float>((color >> 8) & 255) / 255.0f,
+                                   static_cast<float>(color & 255) / 255.0f});
+        } catch (const std::exception&) {}
         sim_->showMarkers(markers);
     } catch (const std::exception& e) {
         log::error("grid: " + path + ": " + e.what());
@@ -629,9 +640,15 @@ void Grid::readClock(Interpreter& in) {
     const Value clockValue = citizens_->get(in, "clock");
     const auto clock = clockValue.object();
     if (!clock) return;
+    if (clockSettingsPending_) {
+        clock->set(in, "lockYear", Value(initialLockYear_));
+        clockSettingsPending_ = false;
+    }
     const Value date = clock->get(in, "date"), time = clock->get(in, "time");
     if (!date.isNumber() || !time.isNumber()) return; // not a clock (yet)
     clockDate_ = static_cast<long>(date.toInt());
+    hasClockDate_ = true;
+    sim_->company().setDay(clockDate_);
     clockHour_ = static_cast<float>(time.toFloat() / 3600000.0);
     Citizens& citizens = sim_->citizens();
     citizens.setDate(clockDate_, dayLength_);
@@ -654,6 +671,7 @@ void Grid::advance(double seconds) {
     if (seconds * timeSpeed_ <= 0) return;
     ran_ = true;
     sim_->update(static_cast<float>(seconds * timeSpeed_));
+    if (hasClockDate_) sim_->company().setDay(clockDate_);
     report(seconds * timeSpeed_);
 }
 

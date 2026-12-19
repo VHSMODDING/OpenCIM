@@ -169,6 +169,7 @@ private:
         enum class Pass { Opaque, Decal, Blend, Additive } pass = Pass::Opaque;
         bool alphaTest = false, tinted = false, swapUv = false;
         bool seasonalLeaves = false;
+        bool winterCanopy = false; ///< the birch has no usable bare-branch crown
         float snowRetention = 1;
         std::vector<BeaconLens> beaconLenses;
         float opacity = 1;
@@ -249,7 +250,7 @@ private:
     void upload(GpuMesh& target, const ObjectMesh& object, const Mesh& mesh, const std::vector<Vertex>& vertices);
     std::vector<Part> loadParts(const GpuMesh& mesh, const std::string& meshPath, const ObjectDef* def, unsigned variation, bool tint = false);
     void drawTerrain(const Camera& camera, const Frustum& frustum, RenderStats& stats);
-    void drawWater(float seconds, bool underground, RenderStats& stats);
+    void drawWater(float seconds, bool underground, const Camera& camera, RenderStats& stats);
     /// Blocks dug out for the underground view, from the tunnels there are now.
     void updateDug();
     void drawEarth(RenderStats& stats);
@@ -295,6 +296,7 @@ private:
     std::vector<PathDraw> paths_;
     GLuint pathVao_ = 0, pathBuffer_ = 0;
     Shader objectShader_, terrainShader_, waterShader_, shadowShader_, earthShader_, skyShader_, fallShader_, lampHaloShader_, sparkleShader_, beaconShader_, fireworksShader_, landmarkGlowShader_, projectorShadowShader_;
+    std::vector<std::array<float, 4>> boatWakes_;
     struct Projector {
         Vec3 position, colour, festive;
         float range = 0;
@@ -324,6 +326,10 @@ private:
 
     // The city is drawn here, then copied to the window.
     GLuint target_ = 0, resolved_ = 0; ///< framebuffers; the second one is only for antialiasing
+    GLuint reflectionTarget_ = 0, reflectionTexture_ = 0, reflectionDepth_ = 0;
+    int reflectionWidth_ = 0, reflectionHeight_ = 0;
+    Mat4 reflectionProjection_;
+    bool reflectionActive_ = false, hasWater_ = false;
     std::array<GLuint, 3> targetBuffers_{}; ///< colour, depth, resolved colour
     int targetWidth_ = 0, targetHeight_ = 0, targetSamples_ = -1;
 

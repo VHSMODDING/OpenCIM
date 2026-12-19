@@ -187,6 +187,7 @@ std::string scanAssignment(std::string_view source, std::string_view name);
 struct PlayerVehicle {
     std::string name;
     int from = 0, to = 9999;
+    int fromMonth = 1, fromDay = 1, toMonth = 12, toDay = 31;
 };
 
 class ObjectCatalog {

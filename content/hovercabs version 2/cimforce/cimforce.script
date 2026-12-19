@@ -1,0 +1,113 @@
+//SMTAXIS SMTRANSFORMER PROPERTY OF SPANNER MONKEY MARINE FOR PERSONAL USE ONLY//
+echo "Loading " +this.scriptFilename;
+this.length = 3;
+this.frontOffset = 2.99;
+this.rearOffset = 1.5;
+this.frontAnchor = 0.1;
+this.rearAnchor = 0.1;
+
+//this.displayName = "CiM Force air support";
+this.displayName = MAIN.$strings.$vehicle_hoverbus1;
+this.capacity = 5;
+
+this.acceleration = 1.8;
+this.braking = 0.15;
+this.speed = 3.0;
+this.turning = 1.4;
+this.tilting = 0.2;
+this.nodding = -1.0;
+this.speedNodding = -0.1;
+
+$objectinfoPattern = MAIN.$strings.$objectinfo_lastMonth_pattern;
+$objectinfoText = MAIN.$strings.$objectinfo_hoverbus;
+$objectinfoRange = [4, 19];
+
+this.addPath("doorR0-enter", GRID_PATH_END, vector(2.5, 0.5, -0.81), QUAT_IDENT, vector(-0.5, 0.5, -0.81), QUAT_IDENT);
+this.addPath("doorL0-enter", GRID_PATH_END, vector(-2.5, 0.5, -0.81), QUAT_IDENT, vector(0.5, 0.5, -0.81), QUAT_IDENT);
+this.addPath("doorR0-exit", GRID_PATH_START, vector(-0.5, 0.5, -0.81), QUAT_IDENT, vector(2.5, 0.5, -0.81), QUAT_IDENT);
+this.addPath("doorL0-exit", GRID_PATH_START, vector(0.5, 0.5, -0.81), QUAT_IDENT, vector(-2.5, 0.5, -0.81), QUAT_IDENT);
+
+
+
+this.doorOpenStart = 0.0;
+this.doorOpenLen = 1.0;
+this.doorCloseStart = 40.0 / 30.0;
+this.doorCloseLen = 30.0 / 30.0;
+$price = 50000;
+$trailers = [];
+$icon = MAIN.$window.video.new_texture("/addons/hovercabs version 2/cimforce/cimforce-icon.dds");
+$rendering = "addons/hovercabs version 2/cimforce/cimforce-render.dds";
+$reliability = 0.99;
+$fuelConsumption = 10;
+$electricityConsumption = 0;
+$attractiveness = 1.00;
+$speed = 200;
+$type = 4;
+$infoText = MAIN.$strings.$vehicle_hoverbus1_info;
+this.doorOpenStart = 0.0;
+this.doorOpenLen = 550.0 / 30.0;
+
+with (this.engineSound = new_sound(this)) {
+ .load("/metro/sounds/Jet aircraft run 02 (large jet planes1).wav");
+  .volume = 0.8;
+  .minDistance = 50.0;
+  .maxDistance = 450.0;
+}
+
+with ($effect = new_particleEmitter(this)) {
+  .direction = vector(0.0, 1.0, 5.0);
+  .minParticleSpeed = 1.0;
+  .maxParticleSpeed = 2.0;
+  .minParticleAngle = 0.0;
+  .maxParticleAngle = 0.5;
+  .minParticleLife = 1.0;
+  .maxParticleLife = 5.0;
+  .maxDistance = 200.0;
+  .particleSize = 0.6;
+  .setParticleScale(0.3, 0.0, 5.0);
+  .particleAirResist = 0.1;
+  .gravitation = vector(0.0, 0.2, 0.0);
+  .density = 20.0;
+  .addColorRange(0x80888888, 0x00888888);
+  .addEmitPosition(vector(-1.0, 0.0, -2.0));
+  .addEmitPosition(vector(2.0, 0.0, 2.0));
+  .addEmitPosition(vector(-1.0, 0.0, -1.5));
+  .addEmitPosition(vector(2.0, 0.0, 1.5));
+  .setTexture("effects/particles/lightsmoke.dds");
+  .minOnTime = 5.0;
+  .maxOnTime = 10.0;
+  .minOffTime = 5.0;
+  .maxOffTime = 10.0;
+  .sortParticles = true;
+  .autoemit = true;
+  .visible = true;
+}
+
+with ($brokenEffect = new_particleEmitter(this)) {
+  .direction = vector(0.0, 1.0, 0.0);
+  .minParticleSpeed = 2.0;
+  .maxParticleSpeed = 3.0;
+  .minParticleAngle = 0.0;
+  .maxParticleAngle = 1.0;
+  .minParticleLife = 2.0;
+  .maxParticleLife = 4.0;
+  .maxDistance = 400.0;
+  .particleSize = 0.5;
+  .setParticleScale(1.0, 0.1, 6.0);
+  .particleAirResist = 0.5;
+  .gravitation = vector(0.0, 3.0, 0.0);
+  .density = 80.0;
+  .addColorRange(0x80333333, 0x00333333);
+  .setTexture("effects/particles/lightsmoke.dds");
+  .conditions = GRIDVEHICLE_BROKEN;
+  .sortParticles = true;
+  .autoemit = true;
+  .visible = true;
+}
+
+event this.onLoaded::() {
+   $effect.position = vector(0.0, 0.5, -1.527);
+   
+  $brokenEffect.position = vector(0.0, 1.0, 0.0);
+
+}

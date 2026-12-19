@@ -356,6 +356,7 @@ uniform bool uSwapUv;
 uniform float uOpacity;
 uniform vec3 uColor;
 uniform bool uTree;     // the leaves follow the seasons
+uniform bool uWinterCanopy;
 uniform float uSnowy;   // how much snow it takes: 1 buildings, less on ways
 uniform bool uBuildingSurface;
 uniform bool uWindows;  // actual glass islands, derived from the specular map
@@ -524,16 +525,24 @@ void main() {
     if (uAlphaTest && color.a < 0.5) discard;
     bool leaf = uTree && uTinted && isLeaf(texel.rgb, uv);
     // Winter: most leaves have fallen, the branches show.
-    if (leaf && uSeason.z > 0.0 && hash12(floor(fract(uv) * 512.0)) < uSeason.z) discard;
+    if (leaf && !uWinterCanopy && uSeason.z > 0.0 && hash12(floor(fract(uv) * 512.0)) < uSeason.z) discard;
     bool marked = vTint.r > 2.0;
     float paint = uPaintInNormal && !marked ? texture(uPaintMask, uv).a : color.a;
-    if (uTinted) color.rgb *= mix(vec3(1.0), marked ? vTint - vec3(4.0, 0.0, 0.0) : vTint, paint);
+    if (uTinted) {
+        if (vOverlay.r < -0.5 && !marked) {
+            float shade = dot(color.rgb, vec3(0.299, 0.587, 0.114));
+            color.rgb = mix(color.rgb, shade * vTint, paint);
+        } else {
+            color.rgb *= mix(vec3(1.0), marked ? vTint - vec3(4.0, 0.0, 0.0) : vTint, paint);
+        }
+    }
     if (leaf) {
         float tree = hash12(vOrigin.xz);
         float turned = clamp(uSeason.y * 1.6 - tree * 0.6, 0.0, 1.0);
         vec3 autumn = mix(mix(vec3(0.98, 0.70, 0.16), vec3(0.95, 0.42, 0.10), fract(tree * 7.13)), vec3(0.75, 0.16, 0.07), step(0.8, fract(tree * 3.7)));
         color.rgb = mix(color.rgb, autumn * (0.25 + 1.2 * texel.g), turned);
         color.rgb = mix(color.rgb, color.rgb * vec3(1.02, 1.22, 0.78), uSeason.x * 0.6);
+        if (uWinterCanopy) color.rgb = mix(color.rgb, color.rgb * vec3(0.78, 0.80, 0.72), uSeason.z * 0.45);
     }
     vec3 flatNormal = normalize(gl_FrontFacing ? vNormal : -vNormal);
     vec3 emission = (uMaps & 4) != 0 ? texture(uIllumination, uv).rgb : vec3(0.0);
@@ -954,26 +963,81 @@ constexpr const char* kWaterFragment = R"(
 in vec3 vPosition;
 out vec4 oColor;
 uniform sampler2D uWaves;
+uniform sampler2D uReflection;
+uniform mat4 uReflectionProjection;
+uniform bool uHasReflection;
 uniform float uTime;
 uniform usampler2D uAttributes;
 uniform float uCellSize;
 uniform bool uUnderground;
+uniform int uWakeCount;
+uniform vec4 uWakes[8];
 void main() {
     if (uUnderground) {
         ivec2 cell = clamp(ivec2(vPosition.xz / uCellSize), ivec2(0), textureSize(uAttributes, 0) - 1);
         if ((texelFetch(uAttributes, cell, 0).g & 0x100u) != 0u) discard;
     }
-    vec2 uv = vPosition.xz / 24.0;
-    vec3 a = texture(uWaves, uv + vec2(0.013, 0.007) * uTime).xyz * 2.0 - 1.0;
-    vec3 b = texture(uWaves, uv * 0.61 - vec2(0.009, 0.011) * uTime).xyz * 2.0 - 1.0;
+    // Two slowly travelling normal maps at different scales break up the
+    // repeated pattern without making the whole surface pulse in unison.
+    vec2 p = vPosition.xz;
+    vec2 uv = p / 32.0;
+    vec2 a = texture(uWaves, uv + vec2(0.006, 0.0025) * uTime).xy * 2.0 - 1.0;
+    vec2 b = texture(uWaves, p / 13.0 + vec2(-0.003, 0.005) * uTime).xy * 2.0 - 1.0;
+    vec2 c = texture(uWaves, p / 69.0 + vec2(0.0015, -0.002) * uTime).xy * 2.0 - 1.0;
     vec2 impacts = rainRipples(vPosition);
-    vec3 normal = normalize(vec3((a.x + b.x) * (1.0 + uSurfaceRain * 0.5) + impacts.x * 6.0, 6.0,
-                                (a.y + b.y) * (1.0 + uSurfaceRain * 0.5) + impacts.y * 6.0));
+    vec2 slope = (a * 0.27 + b * 0.12 + c * 0.16) * (1.0 + uSurfaceRain * 0.35) + impacts * 1.4;
+    float foam = 0.0;
+    vec2 wakeSlope = vec2(0.0);
+    for (int i = 0; i < uWakeCount; ++i) {
+        vec4 boat = uWakes[i];
+        vec2 delta = vPosition.xz - boat.xy;
+        vec2 back = vec2(sin(boat.z), cos(boat.z));
+        float along = dot(delta, back);
+        float across = dot(delta, vec2(back.y, -back.x));
+        if (along > 0.0 && along < 65.0 && abs(across) < 25.0) {
+            vec2 local = vec2(along, across);
+            float grain = valueNoise(local * vec2(0.65, 0.85) - vec2(uTime * 0.20, 0.0));
+            float fine = valueNoise(local * vec2(1.65, 2.10) - vec2(uTime * 0.30, 0.0));
+            float fade = (1.0 - smoothstep(25.0, 65.0, along)) * smoothstep(0.0, 2.0, along);
+            float width = 1.8 + along * 0.24;
+            float edge = exp(-pow((abs(across) - width) / (1.2 + along * 0.04), 2.0));
+            float wave = smoothstep(-0.4, 0.9, sin(along * 0.55 - uTime * 1.1 + grain * 2.0));
+            float churn = exp(-abs(across) / (1.4 + along * 0.10)) * exp(-along * 0.085);
+            float broken = smoothstep(0.38, 0.70, grain * 0.55 + fine * 0.45);
+            vec2 side = vec2(back.y, -back.x) * sign(across);
+            float phase = along * 0.55 - abs(across) * 0.8 - uTime * 1.1 + grain;
+            wakeSlope += boat.w * fade * edge * sin(phase) * (side - back * 0.22) * 0.14;
+            foam += boat.w * fade * (edge * wave * broken * 0.035 + churn * (0.02 + broken * 0.16));
+        }
+    }
+    slope += wakeSlope;
+    vec3 normal = normalize(vec3(slope.x, 1.0, slope.y));
     vec3 view = normalize(uEye - vPosition);
-    float fresnel = 0.05 + 0.6 * pow(1.0 - max(dot(view, normal), 0.0), 4.0);
-    float glint = pow(max(dot(reflect(-uToSun, normal), view), 0.0), 128.0);
-    vec3 color = mix(vec3(0.12, 0.20, 0.23) * (uAmbient + 0.15), uFogColor, fresnel) + uSunColor * glint * 0.35;
-    oColor = vec4(applyFog(color, vPosition), 0.86);
+    float facing = max(dot(view, normal), 0.0);
+    float fresnel = 0.02 + 0.98 * pow(1.0 - facing, 5.0);
+    vec3 reflected = reflect(-view, normal);
+    float skyHeight = smoothstep(-0.1, 0.8, reflected.y);
+    vec3 sky = mix(uFogColor * 0.90, vec3(0.32, 0.48, 0.55) * (1.0 - uDarkness * 0.78), skyHeight);
+    if (uHasReflection) {
+        vec4 projected = uReflectionProjection * vec4(vPosition, 1.0);
+        vec2 reflectionUv = projected.xy / max(projected.w, 0.0001) * 0.5 + 0.5;
+        reflectionUv += slope * 0.012;
+        if (projected.w > 0.0 && all(greaterThan(reflectionUv, vec2(0.002))) && all(lessThan(reflectionUv, vec2(0.998)))) {
+            vec3 reflectedScene = texture(uReflection, reflectionUv).rgb;
+            sky = mix(sky, reflectedScene, 0.8);
+        }
+    }
+    float light = clamp(dot(normal, normalize(uToSun)) * 0.5 + 0.5, 0.0, 1.0);
+    vec3 deep = vec3(0.055, 0.135, 0.145) * (uAmbient + uSunColor * light * 0.25 + 0.28);
+    vec3 halfWay = normalize(view + normalize(uToSun));
+    float spec = max(dot(normal, halfWay), 0.0);
+    float glint = pow(spec, 90.0) * 0.35 + pow(spec, 420.0) * 0.65;
+    vec3 color = mix(deep, sky, fresnel * 0.65 + 0.28) + uSunColor * glint * 0.26;
+    float waveLight = dot(normal, normalize(uToSun)) - normalize(uToSun).y;
+    color += uSunColor * max(waveLight, 0.0) * 0.085;
+    color *= 1.0 + (a.x + b.y) * 0.045;
+    color = mix(color, vec3(0.59, 0.68, 0.66) * (1.0 - uDarkness * 0.75), clamp(foam * 1.8, 0.0, 0.45));
+    oColor = vec4(applyFog(color, vPosition), 0.94);
 }
 )";
 
@@ -1534,6 +1598,9 @@ CityRenderer::~CityRenderer() {
     if (shotTarget_) gl::DeleteFramebuffers(1, &shotTarget_);
     if (shotTexture_) glDeleteTextures(1, &shotTexture_);
     if (shotDepth_) gl::DeleteRenderbuffers(1, &shotDepth_);
+    if (reflectionTarget_) gl::DeleteFramebuffers(1, &reflectionTarget_);
+    if (reflectionTexture_) glDeleteTextures(1, &reflectionTexture_);
+    if (reflectionDepth_) gl::DeleteRenderbuffers(1, &reflectionDepth_);
 }
 
 void CityRenderer::resizeShadows(int size) {
@@ -1881,6 +1948,9 @@ std::vector<CityRenderer::Part> CityRenderer::loadParts(const GpuMesh& mesh, con
         // atlas's upper-left sprites for branches covered in deciduous leaves.
         part.seasonalLeaves = kindOf(def) == Batch::Kind::Tree && part.tinted &&
             !meshPath.ends_with("/tree04.object") && !meshPath.ends_with("/tree05.object");
+        // The birch's branches are baked into its foliage cards; removing the
+        // cards leaves truncated trunks. Keep its crown until a bare mesh exists.
+        part.winterCanopy = part.seasonalLeaves && meshPath.ends_with("/tree03.object");
         part.beaconLenses = beaconAtlas(meshPath, m.diffuse);
         switch (kindOf(def)) {
         case Batch::Kind::Way:
@@ -1897,7 +1967,12 @@ std::vector<CityRenderer::Part> CityRenderer::loadParts(const GpuMesh& mesh, con
         }
         // Private cars use the original era palettes, including when their
         // material is opaque. Some older diffuse maps have no paint alpha.
-        if (def && def->name.starts_with("era") && !def->colorMap.empty() && m.alpha == Material::Alpha::None && !m.diffuse.empty()) {
+        const bool companyVehicle = def && !def->name.starts_with("era") &&
+            ((def->transport >= 0 && def->transport <= 4) || def->transport == 7 ||
+             meshPath.find("/bus") != std::string::npos || meshPath.find("/tram") != std::string::npos ||
+             meshPath.find("/metro/") != std::string::npos || meshPath.find("/waterbus") != std::string::npos);
+        if (companyVehicle && m.alpha != Material::Alpha::None && (!binaryAlpha || normalAlpha)) part.tinted = true;
+        if (def && ((def->name.starts_with("era") && !def->colorMap.empty()) || companyVehicle) && m.alpha == Material::Alpha::None && !m.diffuse.empty()) {
             // Include the Japanese kei cars, SUVs and delivery vehicles too.
             // Riders and liveried trailers require an authored paint mask.
             const bool infer = meshPath.find("motorcycle") == std::string::npos && meshPath.find("scooter") == std::string::npos &&
@@ -2213,6 +2288,7 @@ void CityRenderer::setCity(const City& city) {
     mapWidth_ = map.width;
     mapDepth_ = map.depth;
     cellSize_ = map.cellSize;
+    hasWater_ = std::any_of(map.cells.begin(), map.cells.end(), [](const auto& cell) { return cell.water(); });
 
     std::vector<std::int16_t> heights(map.cells.size());
     std::vector<std::uint16_t> attributes(map.cells.size() * 2);
@@ -2439,6 +2515,7 @@ void CityRenderer::updateGround(const City& city, const std::array<std::uint32_t
         for (std::uint32_t x = c[0]; x < c[2]; ++x) {
             const std::size_t i = std::size_t(z) * city.map.width + x;
             attributes_[i * 2] = city.map.cell(x, z).attributes;
+            hasWater_ = hasWater_ || city.map.cell(x, z).water();
             attributes_[i * 2 + 1] = static_cast<std::uint16_t>(city.pavedMask[i] | (attributes_[i * 2 + 1] & 0x100));
             attributes.push_back(attributes_[i * 2]);
             attributes.push_back(attributes_[i * 2 + 1]);
@@ -2571,15 +2648,21 @@ void CityRenderer::setAgentKinds(const std::vector<AgentKind>& kinds) {
 
 void CityRenderer::setAgents(const std::vector<Agent>& agents) {
     std::vector<std::array<float, 5>> lamps;
+    boatWakes_.clear();
     for (Batch& b : batches_)
         if (b.agents) b.instances.clear();
     for (const Agent& a : agents) {
+        if (a.wake > 0.01f) {
+            const float stern = std::max(0.0f, a.rear * 0.7f);
+            boatWakes_.push_back({a.position.x + std::sin(a.yaw) * stern, a.position.z + std::cos(a.yaw) * stern, a.yaw, a.wake});
+        }
         if (a.kind >= agentBatch_.size()) continue;
         const std::size_t i = agentBatch_[a.kind] + a.frame;
         if (i < batches_.size() && batches_[i].mesh) {
             auto& instances = batches_[i].instances;
             instances.push_back({a.position.x, a.position.y, a.position.z, a.yaw, 1, 1, a.pitch, a.tint.x + (a.marked ? kMark : 0), a.tint.y, a.tint.z});
             instances.back().lights = static_cast<float>(a.lights);
+            if (a.companyPaint) instances.back().overlay[0] = -1;
             if (batches_[i].streetLamp)
                 lamps.push_back({static_cast<float>(a.kind), a.position.x, a.position.y, a.position.z, a.yaw});
         }
@@ -2863,14 +2946,31 @@ void CityRenderer::drawEarth(RenderStats& stats) {
     stats.triangles += static_cast<std::size_t>(earthCount_) / 3;
 }
 
-void CityRenderer::drawWater(float seconds, bool underground, RenderStats& stats) {
+void CityRenderer::drawWater(float seconds, bool underground, const Camera& camera, RenderStats& stats) {
     bindTexture(0, waterTexture_);
     waterShader_.set("uWaves", 0);
+    bindTexture(2, reflectionActive_ ? reflectionTexture_ : textures_.white().id);
+    waterShader_.set("uReflection", 2);
+    waterShader_.set("uHasReflection", reflectionActive_ && !underground ? 1 : 0);
+    waterShader_.set("uReflectionProjection", reflectionProjection_);
     bindTexture(1, attributeTexture_);
     waterShader_.set("uAttributes", 1);
     waterShader_.set("uCellSize", cellSize_);
     waterShader_.set("uUnderground", underground ? 1 : 0);
     waterShader_.set("uTime", seconds);
+    const std::size_t count = std::min<std::size_t>(8, boatWakes_.size());
+    const auto distanceSquared = [&](const auto& w) {
+        const float x = w[0] - camera.target.x, z = w[1] - camera.target.z;
+        return x * x + z * z;
+    };
+    std::partial_sort(boatWakes_.begin(), boatWakes_.begin() + static_cast<std::ptrdiff_t>(count), boatWakes_.end(),
+                      [&](const auto& a, const auto& b) { return distanceSquared(a) < distanceSquared(b); });
+    waterShader_.set("uWakeCount", static_cast<int>(count));
+    for (std::size_t i = 0; i < count; ++i) {
+        const auto& wake = boatWakes_[i];
+        const std::string name = "uWakes[" + std::to_string(i) + "]";
+        waterShader_.set(name.c_str(), wake[0], wake[1], wake[2], wake[3]);
+    }
     waterShader_.set("uWeatherTime", seconds);
     waterShader_.set("uLevel", static_cast<float>(GridMap::kWaterLevel) * GridMap::kHeightUnit);
     waterShader_.set("uSize", Vec2{static_cast<float>(mapWidth_) * cellSize_, static_cast<float>(mapDepth_) * cellSize_});
@@ -2975,7 +3075,7 @@ void CityRenderer::drawCasters(RenderStats& stats) {
         for (const Part& part : b.parts) {
             if (part.pass != Part::Pass::Opaque) continue;
             if (part.alphaTest) bindTexture(0, part.diffuse);
-            shadowShader_.set("uTree", part.seasonalLeaves ? 1 : 0);
+            shadowShader_.set("uTree", part.seasonalLeaves && !part.winterCanopy ? 1 : 0);
             shadowShader_.set("uTinted", part.tinted ? 1 : 0);
             shadowShader_.set("uAlphaTest", part.alphaTest ? 1 : 0);
             shadowShader_.set("uSwapUv", part.swapUv ? 1 : 0);
@@ -3181,6 +3281,7 @@ void CityRenderer::drawObjects(bool translucent, const RenderOptions& options, R
             objectShader_.set("uOpacity", part.opacity);
             objectShader_.set("uColor", part.color);
             objectShader_.set("uTree", part.seasonalLeaves ? 1 : 0);
+            objectShader_.set("uWinterCanopy", part.winterCanopy ? 1 : 0);
             objectShader_.set("uTinted", part.tinted ? 1 : 0);
             if (part.paintMask) bind(7, part.paintMask);
             objectShader_.set("uPaintInNormal", part.paintMask ? 1 : 0);
@@ -3250,7 +3351,7 @@ void CityRenderer::drawScene(const Camera& camera, float aspect, float seconds, 
     }
     if (options.water && !chunks_.empty()) {
         setCommon(waterShader_, vp, camera, options, shadow);
-        drawWater(seconds, options.underground, stats);
+        drawWater(seconds, options.underground, camera, stats);
     }
     if (things) {
         objectShader_.use();
@@ -3696,11 +3797,59 @@ RenderStats CityRenderer::draw(const Camera& camera, int width, int height, floa
     const int w = std::max(1, static_cast<int>(std::lround(static_cast<float>(width) * options.scale)));
     const int h = std::max(1, static_cast<int>(std::lround(static_cast<float>(height) * options.scale)));
     resizeTarget(w, h, options.samples);
+    reflectionActive_ = false;
+    if (options.water && hasWater_ && !options.underground && !chunks_.empty()) {
+        const int rw = std::max(1, w / 2), rh = std::max(1, h / 2);
+        if (rw != reflectionWidth_ || rh != reflectionHeight_) {
+            if (reflectionTarget_) gl::DeleteFramebuffers(1, &reflectionTarget_);
+            if (reflectionTexture_) glDeleteTextures(1, &reflectionTexture_);
+            if (reflectionDepth_) gl::DeleteRenderbuffers(1, &reflectionDepth_);
+            reflectionWidth_ = rw; reflectionHeight_ = rh;
+            glGenTextures(1, &reflectionTexture_);
+            glBindTexture(GL_TEXTURE_2D, reflectionTexture_);
+            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, rw, rh, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+            gl::GenRenderbuffers(1, &reflectionDepth_);
+            gl::BindRenderbuffer(GL_RENDERBUFFER, reflectionDepth_);
+            gl::RenderbufferStorageMultisample(GL_RENDERBUFFER, 0, GL_DEPTH_COMPONENT24, rw, rh);
+            gl::GenFramebuffers(1, &reflectionTarget_);
+            gl::BindFramebuffer(GL_FRAMEBUFFER, reflectionTarget_);
+            gl::FramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, reflectionTexture_, 0);
+            gl::FramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, reflectionDepth_);
+            if (gl::CheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
+                log::warning("water reflections are unavailable on this graphics driver");
+                gl::DeleteFramebuffers(1, &reflectionTarget_);
+                reflectionTarget_ = 0;
+            }
+        }
+        if (reflectionTarget_) {
+            Camera reflected = camera;
+            const float level = static_cast<float>(GridMap::kWaterLevel) * GridMap::kHeightUnit;
+            reflected.target.y = 2 * level - camera.target.y;
+            reflected.pitch = -camera.pitch;
+            reflectionProjection_ = reflected.viewProjection(static_cast<float>(width) / static_cast<float>(height));
+            RenderOptions reflectedOptions = options;
+            reflectedOptions.water = false;
+            // Terrain below the water plane would hide the reflected quays and
+            // buildings from the mirrored camera.
+            reflectedOptions.terrain = false;
+            reflectedOptions.atmosphere.sky = false;
+            reflectedOptions.atmosphere.rain = reflectedOptions.atmosphere.snow = 0;
+            gl::BindFramebuffer(GL_FRAMEBUFFER, reflectionTarget_);
+            glViewport(0, 0, rw, rh);
+            drawScene(reflected, static_cast<float>(width) / static_cast<float>(height), seconds, reflectedOptions, shadowMap, stats);
+            reflectionActive_ = true;
+        }
+    }
     gl::BindFramebuffer(GL_FRAMEBUFFER, target_);
     if (target_) glViewport(0, 0, w, h);
     else glViewport(0, 0, width, height);
     lastShadows_ = shadowMap;
     drawScene(camera, static_cast<float>(width) / static_cast<float>(height), seconds, options, shadowMap, stats);
+    reflectionActive_ = false;
 
     if (target_) {
         if (resolved_) {

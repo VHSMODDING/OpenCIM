@@ -882,12 +882,8 @@ void TracerControl::pointerMoved() {
     if (!stop || stop->destroyed) return;
     // A stop's HUD label can take the mouse before the grid does. Refresh
     // the line preview even when the label was already under the pointer.
-    for (auto parent = this->parent(); parent; parent = parent->parent()) {
-        const auto player = std::dynamic_pointer_cast<GridPlayer>(parent);
-        if (!player) continue;
-        if (player->addingStops()) player->set(engine.interpreter(), "hoverObject", object(stop));
-        break;
-    }
+    if (const auto player = engine.player(); player && !player->destroyed && player->addingStops())
+        player->set(engine.interpreter(), "hoverObject", object(stop));
 }
 
 bool TracerControl::call(Interpreter& in, const std::string& name, const Args& a, Value& result) {

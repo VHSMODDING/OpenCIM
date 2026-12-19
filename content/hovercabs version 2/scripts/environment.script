@@ -1,0 +1,18 @@
+//SMhovercab ENVIRONMENT SCRIPT//
+echo "Loading " +this.scriptFilename;
+$grid = MAIN.$grid;
+$level = MAIN.$level;
+
+$level.loadPlayerVehicle("bus150", "/addons/hovercabs version 2/smhovercab/smhovercab", mkdate(1,8,1955), mkdate(31,12,9999));
+$level.loadPlayerVehicle("bus9", "/addons/hovercabs version 2/smhovercab2/smhovercab2", mkdate(1,8,1955), mkdate(31,12,9999));
+$level.loadPlayerVehicle("bus3", "/addons/hovercabs version 2/smhovercab3/bus45/bus08", mkdate(20,9,1959), mkdate(31,11,9999));
+$level.loadPlayerVehicle("bus7", "/addons/hovercabs version 2/smhoverbus4/smhoverbus4", mkdate(1,1,2000), mkdate(31,11,9999));
+$level.loadPlayerVehicle("hovercop01", "/addons/hovercabs version 2/smhovercop/hovercop3", mkdate(1,1,2000), mkdate(31,11,9999));
+$level.loadPlayerVehicle("OptimusPrime", "/addons/hovercabs version 2/Transformer/Transformer", mkdate(1,1,2000), mkdate(31,11,9999));
+$level.loadPlayerVehicle("CimForce", "/addons/hovercabs version 2/cimforce/cimforce", mkdate(1,8,1955), mkdate(31,12,9999));
+
+
+
+
+
+

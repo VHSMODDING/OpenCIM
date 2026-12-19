@@ -702,7 +702,7 @@ MetroLayout::Plan MetroLayout::planRoad(Vec3 from, Vec3 to, const RoadTool& tool
             if (s.z == 0) flags |= 0x40000, conn2 |= 0x01;
             else if (s.z == -4) flags |= 0x80000, conn2 |= 0x01;
         }
-        bool joins = s.first || s.last;
+        bool joins = s.first || s.last || (!bridge && !tunnel && !rail && !tram);
         if ((bridge || tunnel) && !(s.first && s.last)) {
             conn2 = s.conn; // the second key: the ways in its own byte
             flags = bridge ? 0x4000u : 0x8000u;
@@ -798,6 +798,9 @@ MetroLayout::Plan MetroLayout::planRoad(Vec3 from, Vec3 to, const RoadTool& tool
                     conn = m.conn;
                     continue;
                 }
+                // Interior road nodes merge with the piece they cross, but must
+                // not connect automatically to every neighbouring parallel road.
+                if (!ends && !rail && !tram) continue;
                 if (rbit && tram) {
                     // Rails join their neighbours at their ends only, and on a
                     // slope or a bridge only along it (FUN_100f5520).
@@ -807,7 +810,7 @@ MetroLayout::Plan MetroLayout::planRoad(Vec3 from, Vec3 to, const RoadTool& tool
                 }
                 if (rbit) join(r, rbit, true);
             }
-            if ((!rail && !tram) || s.first || s.last)
+            if (ends)
                 for (const RoadNode* r : near) {
                     if (!eligible(r)) continue;
                     const auto [rx, rz] = wayNodeOf(*defOf(r->id), r->rotation, r->x, r->z);

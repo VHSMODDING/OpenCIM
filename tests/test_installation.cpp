@@ -17,9 +17,11 @@
 #include "sim/Simulation.h"
 #include "steam/SteamLocator.h"
 #include "ui/FreeCamera.h"
+#include "ui/Clock.h"
 #include "ui/Grid.h"
 #include "game/GraphicsSettings.h"
 #include "game/Weather.h"
+#include "game/VehicleAnimation.h"
 #include "ui/UiEngine.h"
 
 #include <doctest/doctest.h>
@@ -614,6 +616,7 @@ TEST_CASE("a new tram line takes only rails and trams") {
     CHECK_FALSE(simulation.addVehicle(tram, busType));
     CHECK(simulation.company().money() == before);
     CHECK(simulation.addVehicle(tram, tramType));
+    simulation.setCompanyColor({0.13f, 0.37f, 0.79f});
     // Otherwise people take the saved lines, which have more trams.
     std::vector<std::uint32_t> others;
     for (const auto& l : transit.lines()) if (l.id != tram) others.push_back(l.id);
@@ -623,6 +626,9 @@ TEST_CASE("a new tram line takes only rails and trams") {
     for (const auto& h : made->hops) CHECK_FALSE(h.route.empty());
     REQUIRE(made->vehicles.size() == 1);
     CHECK(made->vehicles[0].car != Transit::kNone);
+    CHECK(std::any_of(simulation.agents().begin(), simulation.agents().end(), [](const Agent& a) {
+        return a.companyPaint && a.tint.x == doctest::Approx(0.13f) && a.tint.y == doctest::Approx(0.37f) && a.tint.z == doctest::Approx(0.79f);
+    }));
     CHECK(made->carried > 0);
 }
 
@@ -1446,6 +1452,7 @@ TEST_CASE("realistic time locks the day duration and preserves the custom cycle"
     CHECK(eval(menu + ".$dayMinutesSlider.$handle.enabled").truthy());
     CHECK(eval(menu + ".$dayMinutesSlider.$value").toInt() == 48);
     eval(menu + ".setRealisticTime(true)");
+    eval(menu + ".setLockYear(true)");
     // Even a callback already queued before the option changed cannot alter it.
     eval(menu + ".setDayMinutes()");
     checkLocked();
@@ -1455,12 +1462,14 @@ TEST_CASE("realistic time locks the day duration and preserves the custom cycle"
     RemasteredSettings settings;
     settings.read(std::string(std::istreambuf_iterator<char>(in), {}));
     CHECK(settings.realisticTime);
+    CHECK(settings.lockYear);
     CHECK(settings.dayMinutes == 48);
     CHECK(settings.effectiveDayMinutes() == 24);
     settings.realisticTime = false;
     CHECK(settings.effectiveDayMinutes() == 48);
     open();
     checkLocked();
+    CHECK(eval(menu + ".$lockYear").truthy());
     for (const std::string& error : engine.interpreter().errors()) FAIL_CHECK(error);
     std::filesystem::remove_all(user);
 }
@@ -1573,6 +1582,55 @@ TEST_CASE("in a sandbox game a click selects a building and films it in the seco
     std::filesystem::remove_all(user);
 }
 
+
+TEST_CASE("sandbox applies the saved year lock to the main clock") {
+    Vfs* vfs = game();
+    if (!vfs) return;
+    const auto user = std::filesystem::temp_directory_path() / "opencim-test-lock-year";
+    std::filesystem::remove_all(user);
+    std::filesystem::create_directories(user);
+    std::string file = GraphicsSettings{}.writeTo(vfs->readText("metro/defaults/settings.script"));
+    file.replace(file.find("$language = \"\""), 14, "$language = \"en_US\"");
+    std::ofstream(user / "settings.script", std::ios::binary) << file << "\n$lockYear = true;\n";
+    ui::UiEngine engine(*vfs, user);
+    engine.start(1440, 900);
+    const auto run = [&](double seconds) {
+        for (double t = 0; t < seconds; t += 1.0 / 30) engine.update(1.0 / 30);
+    };
+    int n = 0;
+    const auto eval = [&](const std::string& e) {
+        return engine.interpreter().evaluate("return (" + e + ");", "test#lockyear" + std::to_string(++n), nullptr);
+    };
+    run(12);
+    REQUIRE(engine.act("click:New game"));
+    run(2);
+    REQUIRE(engine.act("click:Sandbox"));
+    run(3);
+    eval("MAIN.$main.$submenu.selectColor(0xFF257EE1)");
+    REQUIRE(engine.act("click:Helsinki"));
+    REQUIRE(engine.act("click:START"));
+    run(40);
+    REQUIRE(engine.act("click:Play"));
+    run(3);
+    CHECK(eval("MAIN.$mainClock.lockYear").truthy());
+    REQUIRE(engine.grid());
+    CHECK(engine.grid()->simulation()->companyColor().x == doctest::Approx(37.0 / 255));
+    CHECK(engine.grid()->simulation()->companyColor().y == doctest::Approx(126.0 / 255));
+    CHECK(engine.grid()->simulation()->companyColor().z == doctest::Approx(225.0 / 255));
+    CHECK(engine.grid()->simulation()->company().day() == eval("MAIN.$mainClock.date").toInt());
+    REQUIRE(engine.act("key:Esc"));
+    run(2);
+    REQUIRE(engine.act("click:Settings"));
+    run(2);
+    REQUIRE(engine.act("click:GENERAL"));
+    run(2);
+    eval("MAIN.$main.$submenu.setLockYear(false)");
+    REQUIRE(engine.act("click:OK"));
+    run(2);
+    CHECK_FALSE(eval("MAIN.$mainClock.lockYear").truthy());
+    for (const std::string& error : engine.interpreter().errors()) FAIL_CHECK(error);
+    std::filesystem::remove_all(user);
+}
 
 TEST_CASE("the query tool picks people and cars and the secondary view follows their citizen") {
     Vfs* vfs = game();
@@ -1816,6 +1874,12 @@ TEST_CASE("the map editor places, turns, names and removes objects, saves the ma
     REQUIRE(grid);
     REQUIRE(grid->city());
     CHECK(grid->city()->placements.empty());
+
+    CHECK(eval("#keys MAIN.$level.$buildings").toInt() > 0);
+    eval("MAIN.$toolbar.openBuildingMenu()");
+    CHECK(eval("MAIN.$toolbar.$list.$itemCount").toInt() > 0);
+    eval("MAIN.$toolbar.$list.close()");
+    run(0.2);
 
     // A corner house, turned once: the odd turns take its "b" model (FUN_100f7060).
     eval("MAIN.$toolbar.selectObject(\"cornerhouse05\")");
@@ -2127,6 +2191,10 @@ TEST_CASE("the map editor lays roads, alleys, railways, bridges and tunnels, and
     // Another one ending on it: a junction.
     lay("GRIDMODE_LAY_ROAD, GRIDROAD_SMALL, 0, false, false, 0", bx, bz - 12, bx, bz);
     CHECK(nameAt(bx, bz) == "road_small_junction3");
+    // Crossing an existing road in the middle of a drag makes one junction.
+    lay("GRIDMODE_LAY_ROAD, GRIDROAD_SMALL, 0, false, false, 0", bx, bz - 12, bx, bz + 12);
+    CHECK(nameAt(bx, bz) == "road_small_junction4");
+    CHECK(sim.layout().roadsAt(bx, bz).size() == 1);
     // The crossing tool on a straight piece.
     lay("GRIDMODE_LAY_ROAD, GRIDROAD_SMALL, 1", bx + 8, bz, bx + 8, bz);
     CHECK(nameAt(bx + 8, bz) == "road_small_basic_crossing");
@@ -2173,6 +2241,7 @@ TEST_CASE("the map editor lays roads, alleys, railways, bridges and tunnels, and
     CHECK(nameAt(bx - 4, bz) == "road_small_deadend");
     CHECK(nameAt(bx + 4, bz) == "road_small_deadend");
     CHECK(nameAt(bx, bz - 4) == "road_small_deadend");
+    CHECK(nameAt(bx, bz + 4) == "road_small_deadend");
 
     // Saved and read back: every piece, the large road's look.
     eval("MAIN.$toolbar.selectTool(GRIDMODE_SELECT_OBJECT)");
@@ -2488,15 +2557,16 @@ TEST_CASE("existing stop labels and shelters can be clicked to extend a line") {
         REQUIRE(grid->buildStop(second, 0, "Second"));
 
         eval("MAIN.$linepanel.createNewLine()");
-        eval("MAIN.$linepanel.toggleAddStop()");
-        const auto line = std::dynamic_pointer_cast<ui::GridLine>(eval("MAIN.$player.toolLine").object());
-        REQUIRE(line);
         focus(first);
         for (const auto& error : engine.interpreter().errors()) MESSAGE(error);
         REQUIRE(grid->stop(first)->variables.contains("tracer1"));
         const auto label = std::dynamic_pointer_cast<ui::Control>(grid->stop(first)->variables.at("tracer1").object());
         REQUIRE(label);
         engine.mouseMove(label->screenLeft() + label->width / 2, label->screenTop() + label->height / 2);
+        run(0.2); // the label was already hovered when add-stop mode began
+        eval("MAIN.$linepanel.toggleAddStop()");
+        const auto line = std::dynamic_pointer_cast<ui::GridLine>(eval("MAIN.$player.toolLine").object());
+        REQUIRE(line);
         engine.mouseButton(0, true);
         engine.mouseButton(0, false);
         run(0.5);
@@ -2897,6 +2967,77 @@ Vfs* gameWithContent() {
     return vfs.get();
 }
 } // namespace
+
+TEST_CASE("the CiMx birthday pack loads its map, vehicles and French texts") {
+    Vfs* vfs = gameWithContent();
+    if (!vfs || !vfs->exists("addons/cimcity/maps/CIMcity.grid") || !vfs->exists("addons/hovercabs version 2/scripts/environment.script")) return;
+    for (const char* language : {"en_US", "fr", "de", "es"}) {
+        const std::string path = std::string("addons/cimx-birthday-translations/strings/") + language + ".strings";
+        REQUIRE(vfs->exists(path));
+        CHECK_NOTHROW(script::parse(vfs->readText(path), path));
+    }
+    const auto user = std::filesystem::temp_directory_path() / "opencim-test-cimx-birthday";
+    std::filesystem::remove_all(user);
+    std::filesystem::create_directories(user);
+    std::string settings = GraphicsSettings{}.writeTo(vfs->readText("metro/defaults/settings.script"));
+    settings.replace(settings.find("$language = \"\""), 14, "$language = \"fr\"");
+    std::ofstream(user / "settings.script", std::ios::binary) << settings;
+    ui::UiEngine engine(*vfs, user);
+    engine.start(1440, 900);
+    const auto run = [&](double seconds) {
+        for (double t = 0; t < seconds; t += 1.0 / 30) engine.update(1.0 / 30);
+    };
+    int evaluated = 0;
+    const auto eval = [&](const std::string& expression) {
+        return engine.interpreter().evaluate("return (" + expression + ");", "test#cimx" + std::to_string(++evaluated), nullptr);
+    };
+    run(12);
+    CHECK(eval("MAIN.$strings.$vehicle_hoverbus").toString() == "SM HoverCab rétro");
+    CHECK(eval("MAIN.$strings.getVariable(\"category_Metro-props\")").toString() == "Accessoires de métro");
+    REQUIRE(engine.act("click:Nouvelle partie"));
+    run(2);
+    REQUIRE(engine.act("click:BAC À SABLE"));
+    run(2);
+    eval("MAIN.$main.$submenu.selectMap(\"addons/cimcity/maps/CIMcity.grid\")");
+    REQUIRE(engine.act("click:DÉMARRER"));
+    run(40);
+    REQUIRE(engine.clickText(eval("MAIN.$strings.$menu_loading_button").toString()));
+    run(3);
+    REQUIRE(engine.grid());
+    REQUIRE(engine.grid()->city());
+    for (const char* name : {"bus150", "bus9", "bus3", "bus7", "hovercop01", "OptimusPrime", "CimForce"}) {
+        CHECK(engine.grid()->city()->catalog.find(name));
+        const auto& types = engine.grid()->simulation()->transit().types();
+        CHECK(std::any_of(types.begin(), types.end(), [&](const auto& type) { return type.name == name && type.transport == 4; }));
+    }
+    auto& simulation = *engine.grid()->simulation();
+    const auto& types = simulation.transit().types();
+    for (const auto& [name, year, month, day] : {std::tuple{"bus150", 1955, 8, 1}, std::tuple{"bus9", 1955, 8, 1},
+             std::tuple{"bus3", 1959, 9, 20}, std::tuple{"bus7", 2000, 1, 1}, std::tuple{"hovercop01", 2000, 1, 1},
+             std::tuple{"OptimusPrime", 2000, 1, 1}, std::tuple{"CimForce", 1955, 8, 1}}) {
+        const auto type = std::find_if(types.begin(), types.end(), [&](const auto& t) { return t.name == name; });
+        REQUIRE(type != types.end());
+        const auto index = static_cast<std::uint16_t>(type - types.begin());
+        simulation.company().setDay(ui::dayOfDate(year, month, day) - 1);
+        CHECK_FALSE(simulation.onSale(index));
+        simulation.company().setDay(ui::dayOfDate(year, month, day));
+        CHECK(simulation.onSale(index));
+    }
+    const auto kind = std::find_if(simulation.kinds().begin(), simulation.kinds().end(), [](const auto& k) { return k.def && k.def->name == "bus7"; });
+    REQUIRE(kind != simulation.kinds().end());
+    REQUIRE(kind->motion);
+    CHECK(kind->motion->loopFrames == 16);
+    REQUIRE(kind->motion->frames.size() == 16);
+    REQUIRE_FALSE(kind->motion->frames[0].empty());
+    CHECK(kind->motion->frames[0][0].position.y != doctest::Approx(kind->motion->frames[4][0].position.y));
+    CHECK(eval("MAIN.$grid.getGridObject(\"bus150\").displayName").toString() == "SM HoverCab rétro");
+    CHECK(eval("MAIN.$grid.getGridObject(\"sm Mainline City Station\").displayName").toString() == "Gare centrale de métro");
+    CHECK(eval("MAIN.$toolbar.$buttonCount").toInt() >= 8);
+    eval("MAIN.$toolbar.openBuildingMenu()");
+    CHECK(eval("MAIN.$toolbar.$list.$itemCount").toInt() > 0);
+    for (const std::string& error : engine.interpreter().errors()) FAIL_CHECK(error);
+    std::filesystem::remove_all(user);
+}
 
 TEST_CASE("the monorail is in every city, beside the trams, and the trams are in Tokyo") {
     Vfs* vfs = gameWithContent();
@@ -3317,10 +3458,12 @@ TEST_CASE("city boats keep to the water and queue behind each other instead of r
         REQUIRE(made == 3);
         const float cs = city.map.cellSize;
         std::size_t spawned = 0, offWater = 0, close = 0, samples = 0, boatsClose = 0;
+        bool sawWake = false;
         (void)cs;
         std::set<const void*> seen;
         for (int t = 0; t < 900; ++t) {
             simulation.update(1);
+            sawWake = sawWake || std::any_of(simulation.agents().begin(), simulation.agents().end(), [](const Agent& a) { return a.wake > 0; });
             std::vector<Agent> agents;
             world.appendAgents(agents);
             for (const auto& v : world.vehicles()) {
@@ -3346,6 +3489,7 @@ TEST_CASE("city boats keep to the water and queue behind each other instead of r
         }
         MESSAGE(std::string(path) << ": spawned " << spawned << ", off water " << offWater << " of " << samples << ", overlapping pairs " << close << ", boats within 20 m " << boatsClose);
         CHECK(spawned >= 2);
+        CHECK(sawWake);
         CHECK(offWater == 0);
         // Before the holding of FUN_1010de50, 98 and 540 overlapping pairs.
         CHECK(close <= samples / 500);

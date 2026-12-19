@@ -1,5 +1,5 @@
 //SPANNER MONKEYS METRO STATIONS
-echo "Loading " +this.scriptFilename
+echo "Loading " +this.scriptFilename;
 this.width = 40;
 this.height = 2;
 this.length = 2;

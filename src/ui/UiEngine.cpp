@@ -5,6 +5,7 @@
 #include "core/Log.h"
 #include "core/Paths.h"
 #include "core/Text.h"
+#include "game/Weather.h"
 #include "script/Library.h"
 #include "script/StateMachine.h"
 #include "ui/Clock.h"
@@ -185,6 +186,11 @@ std::optional<std::string> UiEngine::readFile(const std::string& pathIn) const {
     }
     if (toLower(path) == "metro/ui/menus/general.script") return generalMenu();
     if (!vfs_.exists(path)) return std::nullopt;
+    if (toLower(path) == "addons/buildmod/scripts/game.script") {
+        RemasteredSettings settings;
+        settings.read(readFile("userdata/settings.script").value_or(""));
+        if (!settings.buildMod) return std::string("// Build Mod disabled in General settings.\n");
+    }
     if (toLower(path).ends_with("metro/ui/menus/mainmenu.script")) return extendMainMenuScript(vfs_.readText(path));
     if (toLower(path).ends_with("ui/menus/graphics.script")) return extendGraphicsMenu(vfs_.readText(path));
     if (toLower(path).ends_with("metro/scripts/main.script")) return extendMainMenuActions(extendMainScript(vfs_.readText(path)));
@@ -208,6 +214,34 @@ std::optional<std::string> UiEngine::readFile(const std::string& pathIn) const {
             script.replace(at, missing.size(), "MAIN.$strings.$foliage_tree7");
         return script;
     }
+    if ((toLower(path).starts_with("addons/metro-mainline/") || toLower(path).starts_with("addons/terminalcovers/")) && toLower(path).ends_with(".script")) {
+        // The CiMx models hard-code their labels in English. Use the optional
+        // translation pack while retaining those labels as a fallback.
+        std::string script = vfs_.readText(path);
+        static constexpr std::pair<std::string_view, std::string_view> names[] = {
+            {"Metro Mainline City Station", "city_station"}, {"Metro-mainline 6 Track", "six_track"},
+            {"Metro-mainline3t with canopies", "three_track"}, {"Metro-mainline Trad 2 track ", "traditional"},
+            {"Metro-mainlineT1", "terminal"}, {"Metro-Branchline station", "branch"}, {"Metro-single Branchline", "single_branch"},
+            {"Metro-single terminal", "single_terminal"}, {"stackable metro station", "stackable"},
+            {"Station building1", "station_building"}, {"terminalroofa", "roof_a"}, {"terminalroofb", "roof_b"},
+            {"terminalroof c", "roof_c"}, {"Terminal roof d", "roof_d"},
+            {"small-ftbridge-1", "small_bridge"}, {"large-ftbridge1", "large_bridge"},
+            {"avenuefootbridge1", "avenue_bridge"}, {"express-ftbridge1", "express_bridge"},
+            {"smallArch", "small_arch"}, {"medArch", "medium_arch"}, {"largeArch", "large_arch"},
+            {"lid ultra small", "roof_tiny"}, {"lid ultra small B", "roof_tiny_b"},
+            {"universal short roof", "roof_short"}, {"universal short roof B", "roof_short_b"},
+            {"platformroof1med", "roof_medium"}, {"platformroof med B", "roof_medium_b"},
+            {"platformroof2long", "roof_long"}, {"platformroof3short", "roof_short"},
+            {"platform footbridge 1 track", "steps_one"}, {"footbridge 1track shallow", "steps_shallow"},
+            {"6TrackBridge", "bridge_six"},
+        };
+        for (const auto& [original, key] : names) {
+            const std::string from = "this.displayName = \"" + std::string(original) + "\"";
+            if (const auto at = script.find(from); at != std::string::npos)
+                script.replace(at, from.size(), "this.displayName = (MAIN.$strings.$cimx_" + std::string(key) + " : \"" + std::string(original) + "\")");
+        }
+        return script;
+    }
     return vfs_.readText(path);
 }
 
@@ -226,7 +260,10 @@ bool UiEngine::writeFile(const std::string& pathIn, const std::string& text, boo
     std::ofstream f(disk, std::ios::binary | (append ? std::ios::app : std::ios::trunc));
     f << text;
     f.close();
-    if (toLower(path) == "userdata/settings.script") ++settingsWrites_;
+    if (toLower(path) == "userdata/settings.script") {
+        ++settingsWrites_;
+        in_.forgetFile("addons/buildmod/scripts/game.script");
+    }
     return static_cast<bool>(f);
 }
 

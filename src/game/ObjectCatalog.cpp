@@ -506,9 +506,8 @@ void ObjectCatalog::loadEnvironment(const Vfs& vfs, const std::string& scriptPat
         if (call.function == "loadAIVehicle") addOnce(trafficVehicles_, name);
         if (call.function == "loadPlayerVehicle" && call.raw.size() >= 4) {
             PlayerVehicle v{name};
-            int day = 0, month = 0;
-            std::sscanf(call.raw[2].c_str(), "mkdate( %d , %d , %d", &day, &month, &v.from);
-            std::sscanf(call.raw[3].c_str(), "mkdate( %d , %d , %d", &day, &month, &v.to);
+            std::sscanf(call.raw[2].c_str(), "mkdate( %d , %d , %d", &v.fromDay, &v.fromMonth, &v.from);
+            std::sscanf(call.raw[3].c_str(), "mkdate( %d , %d , %d", &v.toDay, &v.toMonth, &v.to);
             std::erase_if(playerVehicles_, [&](const PlayerVehicle& other) { return other.name == name; });
             playerVehicles_.push_back(std::move(v));
         }

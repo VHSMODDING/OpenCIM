@@ -201,6 +201,8 @@ private:
     int width_ = 0, length_ = 0;
     double timeSpeed_ = 1;
     bool realisticTime_ = false;
+    bool initialLockYear_ = false, clockSettingsPending_ = false;
+    bool hasClockDate_ = false;
     float dayLength_ = 8.64f; ///< seconds a day lasts at normal speed
     float clockHour_ = 8.5f;
     long clockDate_ = 0;

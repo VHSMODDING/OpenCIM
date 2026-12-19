@@ -1,6 +1,6 @@
 OpenCiM 0.8.2 fixes the macOS build's minimum system version and adds the CiMx Birthday DLC.
 
-- macOS Apple Silicon builds target macOS 12 and later, including macOS Sequoia.
+- macOS Apple Silicon builds target macOS 15 (Sequoia) and later.
 - CiMcity, Hovercabs, stations, terminal covers and construction tools are included, with translated texts. Build Mod can be enabled or disabled in General settings for the next city.
 - Roads connect when crossed in the editor, and the buildings catalogue opens correctly.
 - A sandbox option can repeat the current year. Water reflections, boat wakes, winter birches and vehicle company colours have been improved.

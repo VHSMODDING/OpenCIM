@@ -28,10 +28,10 @@ jobs:
           ref: ${{ env.TAG }}
       - name: Build
         run: |
-          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DOPENCIM_BUILD_TESTS=OFF -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=12.0
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DOPENCIM_BUILD_TESTS=OFF -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=15.0
           cmake --build build --config Release --parallel 4
           for executable in build/opencim build/opencim-cli; do
-            otool -l "$executable" | awk '/LC_BUILD_VERSION/{found=1} found && /minos/{if ($2 != "12.0") exit 1; ok=1; exit} END {if (!ok) exit 1}'
+            otool -l "$executable" | awk '/LC_BUILD_VERSION/{found=1} found && /minos/{if ($2 != "15.0") exit 1; ok=1; exit} END {if (!ok) exit 1}'
             "$executable" --help >/dev/null
           done
       - name: Package
@@ -53,7 +53,7 @@ jobs:
             <key>CFBundlePackageType</key><string>APPL</string>
             <key>CFBundleShortVersionString</key><string>${version}</string>
             <key>CFBundleVersion</key><string>${version}</string>
-            <key>LSMinimumSystemVersion</key><string>12.0</string>
+            <key>LSMinimumSystemVersion</key><string>15.0</string>
             <key>NSHighResolutionCapable</key><true/>
           </dict>
           </plist>

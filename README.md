@@ -49,7 +49,7 @@ The [development journal](port-project.md) records the work as it progresses.
 
 | Platform | Download | Status |
 |---|---|---|
-| macOS 12 or later, Apple Silicon (M1 and later) | `OpenCiM-0.8.2-macOS-AppleSilicon.zip` | Tested on macOS Sequoia and an M1 Pro, with compatibility gaps |
+| macOS 15 Sequoia or later, Apple Silicon (M1 and later) | `OpenCiM-0.8.2-macOS-AppleSilicon.zip` | Tested on macOS Sequoia and an M1 Pro, with compatibility gaps |
 | Windows 10 and 11, 64-bit | `OpenCiM-0.8.2-Windows-x64.zip` | Built automatically, not yet tested on a Windows computer |
 | macOS Intel, Linux, SteamOS, Steam Deck | None yet | Not tested |
 
@@ -60,7 +60,7 @@ Version **0.8.2** is under active development. See [COMPATIBILITY.md](COMPATIBIL
 | Requirement | Details |
 |---|---|
 | Game data | A legitimate installation of Cities in Motion (2011); installed add-ons are optional |
-| System | macOS 12 or later on Apple Silicon, or Windows 10 or 11 (64-bit) |
+| System | macOS 15 Sequoia or later on Apple Silicon, or Windows 10 or 11 (64-bit) |
 | Graphics | OpenGL 4.1 support |
 
 ## Download and install

@@ -21,9 +21,8 @@ if [[ -n "$certificate" ]]; then test -f "$certificate"; fi
 
 gh auth status
 read -rp 'Apple ID: ' apple_id
-read -rp 'Apple Developer Team ID: ' team_id
-if [[ -z "$apple_id" || -z "$team_id" ]]; then
-    echo 'Apple ID and Team ID are required.'
+if [[ -z "$apple_id" ]]; then
+    echo 'Apple ID is required.'
     exit 1
 fi
 
@@ -55,10 +54,27 @@ else
     printf '\n'
 fi
 
+# The Team ID is the organizational unit in the Developer ID certificate.
+# Read the leaf certificate only; never extract or display the private key.
+subject="$(printf '%s\n' "$certificate_password" | openssl pkcs12 -in "$certificate" \
+    -clcerts -nokeys -passin stdin | openssl x509 -noout -subject -nameopt RFC2253)"
+if [[ "$subject" != *'CN=Developer ID Application:'* ]]; then
+    echo 'A Developer ID Application certificate is required.'
+    exit 1
+fi
+team_id="$(printf '%s\n' "$subject" | sed -nE 's/.*[,=]OU=([A-Z0-9]{10})(,.*)?$/\1/p')"
+if [[ ! "$team_id" =~ ^[A-Z0-9]{10}$ ]]; then
+    echo 'Could not read the Apple Developer Team ID from the certificate.'
+    exit 1
+fi
+printf 'Apple Developer Team ID: %s\n' "$team_id"
+
 open https://account.apple.com
-read -rsp 'Apple app-specific password (Sign-In and Security): ' app_password
-printf '\n'
-test -n "$app_password"
+app_password=""
+while [[ -z "$app_password" ]]; do
+    IFS= read -rsp 'Apple app-specific password (Sign-In and Security): ' app_password < /dev/tty
+    printf '\n'
+done
 
 # Pass sensitive values on standard input, never as command arguments.
 base64 < "$certificate" | gh secret set MACOS_CERTIFICATE --repo "$repo"

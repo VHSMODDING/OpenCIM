@@ -62,7 +62,11 @@ jobs:
           </dict>
           </plist>
           EOF
+          # The standalone executable's Finder icon adds a resource fork.
+          # Bundles use CFBundleIconFile; clear copied metadata before signing.
+          xattr -cr "$app"
           codesign --force --deep --sign - "$app"
+          codesign --verify --deep --strict "$app"
           cp README.md LICENSE THIRD_PARTY.md dist/
           cd dist
           ditto -c -k --sequesterRsrc --keepParent OpenCiM.app "../OpenCiM-${version}-macOS-AppleSilicon.zip"

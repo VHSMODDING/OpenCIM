@@ -100,6 +100,9 @@ TEST_CASE("add-on archives without a folder go to addons, and OpenCiM's content 
     dir.write("data/addons/located.gs", synthetic::archive({{"a.txt", "a"}}, Mount::Parent, "addons/"));
     dir.write("content/extra.gs", synthetic::archive({{"scripts/environment.script", "mod"}}));
     dir.write("content/Schwebebahn/scripts/environment.script", "replaced");
+    dir.write("content/Schwebebahn/patch.txt", "");
+    dir.write("content/missing/patch.txt", "");
+    dir.write("content/missing/scripts/environment.script", "must not load");
     Vfs vfs;
     CHECK(vfs.mountGame(dir.path / "data", dir.path / "content") == 3);
     CHECK(vfs.readText("addons/schwebebahn/track.object") == "x");
@@ -107,6 +110,7 @@ TEST_CASE("add-on archives without a folder go to addons, and OpenCiM's content 
     CHECK(vfs.readText("addons/extra/scripts/environment.script") == "mod");
     CHECK(vfs.readText("addons/Schwebebahn/scripts/environment.script") == "replaced");
     CHECK_FALSE(vfs.exists("Schwebebahn/track.object"));
+    CHECK_FALSE(vfs.exists("addons/missing/scripts/environment.script"));
 }
 
 TEST_CASE("only the top scripts of an add-on are its own") {

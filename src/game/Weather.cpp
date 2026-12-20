@@ -44,12 +44,14 @@ struct Look {
     float clouds, precipitation, mist, wind;
 };
 constexpr Look kLooks[Weather::KindCount] = {
-    {0.08f, 0.0f, 0.0f, 1.0f},   // clear
+    {0.0f, 0.0f, 0.0f, 1.0f},   // clear
     {0.70f, 0.0f, 0.06f, 1.4f},  // cloudy
     {0.92f, 0.55f, 0.18f, 1.8f}, // rain
     {1.00f, 1.00f, 0.12f, 3.5f}, // storm
     {0.88f, 0.65f, 0.30f, 1.2f}, // snow
     {0.55f, 0.0f, 0.85f, 0.4f},  // fog
+    {0.34f, 0.0f, 0.015f, 1.1f}, // partly cloudy
+    {0.97f, 0.0f, 0.10f, 1.3f}, // overcast, without precipitation
 };
 
 } // namespace
@@ -145,7 +147,9 @@ Weather::Kind Weather::pick(const Climate& climate, int dayOfYear, float hour) {
     const bool morning = hour > 4 && hour < 10;
     float w[KindCount];
     w[Clear] = (1 - wet) * 1.2f;
-    w[Cloudy] = 0.55f;
+    w[Cloudy] = 0.25f;
+    w[PartlyCloudy] = 0.35f * (1 - wet * 0.4f);
+    w[Overcast] = 0.15f + wet * (0.25f + cold * 0.2f);
     w[Rain] = wet * (1 - cold);
     w[Storm] = wet * warm * 0.35f;
     w[Snow] = wet * cold * 1.1f;
@@ -203,6 +207,8 @@ void Weather::update(float seconds, const RemasteredSettings& settings, const Cl
     case RemasteredSettings::WeatherStorm: kind_ = Storm; break;
     case RemasteredSettings::WeatherSnow: kind_ = Snow; break;
     case RemasteredSettings::WeatherFog: kind_ = Fog; break;
+    case RemasteredSettings::WeatherPartlyCloudy: kind_ = PartlyCloudy; break;
+    case RemasteredSettings::WeatherOvercast: kind_ = Overcast; break;
     default:
         left_ -= seconds;
         if (left_ <= 0) {

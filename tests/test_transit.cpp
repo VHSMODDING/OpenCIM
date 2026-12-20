@@ -602,3 +602,36 @@ TEST_CASE("two changes on three lines") {
     CHECK(arrivals[0].next.empty());
     CHECK(boardings == 1);
 }
+
+TEST_CASE("restored arrival notifications wait their remaining delay and are consumed once") {
+    World world(10);
+    SavedPassenger p; p.ride.citizen=42; p.pendingArrival=true;
+    p.line=Transit::kNone; p.stop=p.destination=0; p.paid=2;
+    p.arrivalHeld=true; p.arrivalDelay=2.5f;
+    p.arrivalFrom=std::array<float,3>{1,2,3};
+    REQUIRE(world.transit.restorePassenger(p));
+    REQUIRE(world.transit.pendingArrivals().size()==1);
+    CHECK(world.transit.pendingArrivals()[0].delayed);
+    CHECK(world.transit.takeArrivals().empty());
+    world.transit.step(1,world.traffic);
+    CHECK(world.transit.takeArrivals().empty());
+    world.transit.step(1.5f,world.traffic);
+    const auto arrived=world.transit.takeArrivals();
+    REQUIRE(arrived.size()==1); CHECK(arrived[0].citizen==42); CHECK(arrived[0].used==2);
+    REQUIRE(arrived[0].from); CHECK(arrived[0].from->y==2);
+    CHECK(world.transit.takeArrivals().empty());
+    world.transit.step(1,world.traffic); CHECK(world.transit.takeArrivals().empty());
+
+    // Even an expired hold is released by Transit, not by the earlier Citizen step.
+    p.arrivalDelay=0;
+    REQUIRE(world.transit.restorePassenger(p));
+    CHECK(world.transit.takeArrivals().empty());
+    world.transit.step(0.05f,world.traffic);
+    CHECK(world.transit.takeArrivals().size()==1);
+    CHECK(world.transit.takeArrivals().empty());
+
+    p.arrivalHeld=false;
+    REQUIRE(world.transit.restorePassenger(p));
+    CHECK(world.transit.takeArrivals().size()==1);
+    CHECK(world.transit.takeArrivals().empty());
+}

@@ -4,6 +4,8 @@
 #include "game/City.h"
 
 #include <cstdint>
+#include <optional>
+#include <span>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -135,6 +137,19 @@ public:
         return it == itemLanes_.end() ? std::pair<std::uint32_t, std::uint32_t>{0, 0} : it->second;
     }
 
+    /// Candidate mapping of an original packed segment reference, verified by its neighbours on use.
+    std::uint32_t nativeSegment(std::uint32_t reference) const;
+    std::span<const std::uint32_t> nativeTileSegments(std::uint32_t reference) const;
+    void registerNativeTile(std::uint32_t item, std::uint32_t first, const std::vector<TileLane>& sourceLanes);
+    struct NativePath {
+        std::vector<std::uint32_t> segments;
+        std::size_t at = 0;
+        float distance = 0;
+    };
+    std::optional<NativePath> resolveNativePath(const GridMap::NativeVehicle& vehicle, Way way) const;
+    std::optional<NativePath> resolveNativeHelicopter(const GridMap::NativeVehicle& vehicle, Vec3 origin, std::uint32_t destination) const;
+    std::uint32_t addNativeFlight(const GridMap::NativeVehicle::FlightSegment& segment);
+
     /// Quickest way between two segments, both included; empty if there is none.
     /// `variety` makes drivers disagree on equivalent ways and lanes; `queues`
     /// is the number of standing cars per lane, to be avoided.
@@ -186,6 +201,8 @@ private:
     std::unordered_map<std::uint32_t, std::uint32_t> turns_; ///< last segment in, first segment out, at the end of a metro line
     std::vector<StopSite> stopSites_;
     std::unordered_map<std::uint32_t, std::pair<std::uint32_t, std::uint32_t>> itemLanes_;
+    std::unordered_map<std::uint32_t, std::vector<std::uint32_t>> nativeSegments_;
+    std::vector<std::uint32_t> nativeWaterSegments_;
     std::unordered_set<std::uint64_t> waterPoints_; ///< ends of the waterways, in whole cells
     float waterCell_ = 3;
     std::vector<std::uint32_t> heliports_; ///< places for stops already joined by flights

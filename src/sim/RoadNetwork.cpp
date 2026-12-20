@@ -412,11 +412,173 @@ RoadNetwork RoadNetwork::build(const Vfs& vfs, const City& city) {
         }
         const auto lanes = network.addObject(*p.def, it->second, p.position, p.yaw, city.map.cellSize);
         network.itemLanes_[p.item] = lanes;
+        if (!city.map.nativeVehicles.empty() && lanes.second == it->second.size())
+            network.registerNativeTile(p.item, lanes.first, it->second);
     }
     network.addWater(city.map);
     network.addFlights(city.map.cellSize);
     network.connect();
     return network;
+}
+
+void RoadNetwork::registerNativeTile(std::uint32_t item, std::uint32_t first, const std::vector<TileLane>& sourceLanes) {
+    struct OriginalLane {
+        std::string name;
+        bool change = false;
+        std::vector<std::uint32_t> segments;
+    };
+    std::vector<OriginalLane> groups;
+    for (std::size_t j = 0; j < sourceLanes.size(); ++j) {
+        const auto& source = sourceLanes[j];
+        const auto& lane = lanes_[first + j];
+        const auto& point = source.points.front().name;
+        const auto digit = point.find_first_of("0123456789");
+        const auto name = point.substr(0, digit);
+        if (groups.empty() || groups.back().name != name) groups.push_back({name, false, {}});
+        auto& group = groups.back();
+        group.change |= lane.laneChange;
+        for (std::uint32_t k = 0; k < lane.segmentCount; ++k) group.segments.push_back(lane.firstSegment + k);
+    }
+    std::sort(groups.begin(), groups.end(), [](const auto& a, const auto& b) {
+        if (a.change != b.change) return a.change > b.change;
+        if (a.segments.size() != b.segments.size()) return a.segments.size() < b.segments.size();
+        return a.name < b.name;
+    });
+    auto& ordered = nativeSegments_[item];
+    for (const auto& group : groups) ordered.insert(ordered.end(), group.segments.begin(), group.segments.end());
+}
+
+std::uint32_t RoadNetwork::nativeSegment(std::uint32_t reference) const {
+    const auto ordered = nativeTileSegments(reference);
+    const auto offset = (reference >> 24) == 0x7f ? 0 : reference & 255;
+    return offset < ordered.size() ? ordered[offset] : kNone;
+}
+
+std::span<const std::uint32_t> RoadNetwork::nativeTileSegments(std::uint32_t reference) const {
+    if ((reference >> 24) == 0x7f) {
+        const auto index = reference & 0xffffffu;
+        return index < nativeWaterSegments_.size() ? std::span<const std::uint32_t>(nativeWaterSegments_).subspan(index, 1) : std::span<const std::uint32_t>();
+    }
+    if (reference < 256 || reference >= 0x80000000u) return {};
+    const auto found = nativeSegments_.find((reference >> 8) - 1);
+    return found == nativeSegments_.end() ? std::span<const std::uint32_t>() : std::span<const std::uint32_t>(found->second);
+}
+
+std::optional<RoadNetwork::NativePath> RoadNetwork::resolveNativePath(const GridMap::NativeVehicle& vehicle, Way way) const {
+    if (vehicle.distance < 0) return std::nullopt;
+    struct Candidate {
+        NativePath path;
+        float error = 0;
+    };
+    // The original packed lanes are ordered from the destination back along
+    // the vehicle. Match their tile references against forward movement on
+    // our graph, including the recorded segment under the rear if available.
+    const auto error = [&](std::uint32_t ref, std::uint32_t segment) {
+        const auto original = nativeSegment(ref);
+        if (original == kNone) return 0.0f;
+        return ocim::length((segments_[segment].from + segments_[segment].to) * 0.5f -
+                            (segments_[original].from + segments_[original].to) * 0.5f);
+    };
+    std::vector<Candidate> candidates;
+    const auto rear = nativeTileSegments(vehicle.next);
+    for (auto segment : nativeTileSegments(vehicle.current)) {
+        const auto& lane = segments_[segment];
+        if (lane.way != way || vehicle.distance > lane.length + 0.1f) continue;
+        Candidate c;
+        c.error = error(vehicle.current, segment);
+        std::uint32_t behind = kNone;
+        float least = std::numeric_limits<float>::max();
+        for (std::uint32_t j = 0; j < lane.previousCount; ++j) {
+            const auto step = previous(lane, j);
+            if (std::find(rear.begin(), rear.end(), step) == rear.end()) continue;
+            const auto e = error(vehicle.next, step);
+            if (e < least) { least = e; behind = step; }
+        }
+        if (behind != kNone) { c.path.segments.push_back(behind); c.error += least; }
+        else if (!rear.empty()) continue;
+        c.path.at = c.path.segments.size();
+        c.path.segments.push_back(segment);
+        c.path.distance = std::min(vehicle.distance, lane.length);
+        candidates.push_back(std::move(c));
+    }
+    if (candidates.empty()) return std::nullopt;
+    std::size_t matched = 0;
+    // Keep the longest connected prefix. A subsequent native segment may be
+    // a path type the current network does not represent.
+    for (auto reference : vehicle.routeAhead) {
+        const auto choices = nativeTileSegments(reference);
+        if (choices.empty()) break;
+        std::map<std::uint32_t, Candidate> extended;
+        for (const auto& candidate : candidates) {
+            const auto& last = segments_[candidate.path.segments.back()];
+            for (std::uint32_t j = 0; j < last.nextCount; ++j) {
+                const auto step = next(last, j);
+                if (segments_[step].way != way || std::find(choices.begin(), choices.end(), step) == choices.end()) continue;
+                const float total = candidate.error + error(reference, step);
+                const auto found = extended.find(step);
+                if (found != extended.end() && found->second.error <= total) continue;
+                auto longer = candidate;
+                longer.path.segments.push_back(step);
+                longer.error = total;
+                extended[step] = std::move(longer);
+            }
+        }
+        if (extended.empty()) break;
+        candidates.clear();
+        for (auto& [segment, candidate] : extended) { (void)segment; candidates.push_back(std::move(candidate)); }
+        ++matched;
+        if (way != Water && matched == 12) break; // enough adjacent tiles to identify the lane
+    }
+    if (!matched && !vehicle.routeAhead.empty()) return std::nullopt;
+    return std::min_element(candidates.begin(), candidates.end(), [](const auto& a, const auto& b) { return a.error < b.error; })->path;
+}
+
+std::optional<RoadNetwork::NativePath> RoadNetwork::resolveNativeHelicopter(
+    const GridMap::NativeVehicle& vehicle, Vec3 origin, std::uint32_t destination) const {
+    const auto index = vehicle.current & 0x7fffffffu;
+    if (vehicle.current < 0x80000000u || index >= vehicle.flight.size()) return std::nullopt;
+    const auto& flight = vehicle.flight[index];
+    if (vehicle.distance < 0 || vehicle.distance > flight.length + 0.1f) return std::nullopt;
+    Segment original;
+    original.from = flight.from + origin;
+    original.to = flight.to + origin;
+    original.fromTangent = flight.fromTangent;
+    original.toTangent = flight.toTangent;
+    const float t = std::clamp(vehicle.distance / flight.length, 0.0f, 1.0f);
+    const Vec3 position = hermite(original, t), direction = normalize(hermiteSlope(original, t));
+    std::optional<NativePath> best;
+    float error = 15.0f;
+    // Private native flight segments subdivide the curve differently from
+    // the generated heliport network. Locate the same point and direction
+    // on the existing flight so its geometry also survives ordinary saves.
+    for (std::uint32_t i = 0; i < segments_.size(); ++i) {
+        const auto& segment = segments_[i];
+        if (segment.way != Air || ocim::length(position - segment.from) > error + segment.length) continue;
+        float left = 0, right = 1;
+        for (int step = 0; step < 16; ++step) {
+            const float a = (2 * left + right) / 3, b = (left + 2 * right) / 3;
+            if (ocim::length(hermite(segment, a) - position) < ocim::length(hermite(segment, b) - position)) right = b;
+            else left = a;
+        }
+        const float at = (left + right) * 0.5f;
+        const float difference = ocim::length(hermite(segment, at) - position);
+        if (difference >= error || dot(normalize(hermiteSlope(segment, at)), direction) < 0.5f ||
+            route(i, destination).empty()) continue;
+        NativePath path;
+        for (std::uint32_t j = 0; j < segment.previousCount; ++j) {
+            const auto behind = previous(segment, j);
+            if (segments_[behind].way == Air && dot(segments_[behind].toTangent, segment.fromTangent) > 0.5f) {
+                path.segments.push_back(behind);
+                break;
+            }
+        }
+        path.at = path.segments.size();
+        path.segments.push_back(i);
+        path.distance = at * segment.length;
+        error = difference;
+        best = std::move(path);
+    }
+    return best;
 }
 
 std::pair<std::uint32_t, std::uint32_t> RoadNetwork::addObject(const ObjectDef& def, const std::vector<TileLane>& lanes, Vec3 position, float yaw, float cellSize) {
@@ -490,7 +652,19 @@ void RoadNetwork::addLane(Vec3 from, Vec3 fromTangent, Vec3 to, Vec3 toTangent, 
     lanes_.push_back(lane);
 }
 
+std::uint32_t RoadNetwork::addNativeFlight(const GridMap::NativeVehicle::FlightSegment& segment) {
+    const auto index = static_cast<std::uint32_t>(segments_.size());
+    addLane(segment.from, segment.fromTangent, segment.to, segment.toTangent, segment.speedLimit, Runway);
+    if (segments_.size() == index) return kNone;
+    auto& lane = segments_.back();
+    lane.fromTangent = segment.fromTangent;
+    lane.toTangent = segment.toTangent;
+    lane.length = segment.length;
+    return index;
+}
+
 void RoadNetwork::addWater(const GridMap& map) {
+    const auto firstWater = static_cast<std::uint32_t>(segments_.size());
     // FUN_100c1840. Points are in cells; the lanes lie 1.25 cells below the
     // ground's zero, at the level of the dock platforms' lanes.
     const int bw = static_cast<int>(map.width) >> 2, bd = static_cast<int>(map.depth) >> 2;
@@ -570,6 +744,11 @@ void RoadNetwork::addWater(const GridMap& map) {
                 join(d, b, false);
             }
         }
+    // Native water references are numbered in reverse order of this exact
+    // layout, verified by every adjacent pair of saved boat routes.
+    nativeWaterSegments_.clear();
+    if (!map.nativeVehicles.empty())
+        for (auto i = static_cast<std::uint32_t>(segments_.size()); i > firstWater; --i) nativeWaterSegments_.push_back(i - 1);
 }
 
 bool RoadNetwork::onWaterway(Vec3 point) const {

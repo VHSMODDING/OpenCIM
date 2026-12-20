@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "game/Lighting.h"
+#include "game/Calendar.h"
 #include "core/Text.h"
 #include "game/ObjectCatalog.h"
 
@@ -138,6 +139,8 @@ Lighting classicLighting(const Location& l) {
     return out;
 }
 
+Vec3 skySunAt(const Location& location, float hour, int dayOfYear) { return seasonalSun(location, hour, dayOfYear); }
+
 Lighting lightingAt(const Location& l, float hour, int dayOfYear) {
     Lighting out;
     const Vec3 sun = seasonalSun(l, hour, dayOfYear);
@@ -171,7 +174,7 @@ Lighting lightingAt(const Location& l, float hour, int dayOfYear) {
     const Vec3 daylight = mix(Vec3{0.50f, 0.58f, 0.74f}, Vec3{0.52f, 0.60f, 0.76f}, summer);
     const float twilight = (1.0f - ramp(0.0f, 0.28f, std::abs(sun.y))) * day;
     // Keep unlit facades readable under the cool night sky.
-    out.ambient = mix(Vec3{0.15f, 0.17f, 0.22f}, daylight, day);
+    out.ambient = mix(Vec3{0.165f, 0.19f, 0.24f}, daylight, day);
     out.ambient = mix(out.ambient, Vec3{0.55f, 0.39f, 0.43f}, twilight * 0.24f);
     // The horizon of a clear day is pale blue, with a little of the
     // location's own haze; Weather::apply greys it under clouds.
@@ -202,6 +205,29 @@ Lighting hdrLighting(const Lighting& shown, const Location& l, bool dayNight) {
         out.ambient = {shown.ambient.x * ka.x, shown.ambient.y * ka.y, shown.ambient.z * ka.z};
     }
     return out;
+}
+
+WindowActivity windowActivityAt(float hour, const DayInfo& day, long gameDay) {
+    if (!std::isfinite(hour)) return {};
+    hour -= 24.0f * std::floor(hour / 24.0f);
+    const bool lateMorning = day.weekday == 5 || day.weekday == 6;
+    const bool lateEvening = day.weekday == 4 || day.weekday == 5;
+    constexpr float hours[] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 16, 18, 20, 21, 22, 23, 24};
+    constexpr float usual[] = {.24f, .14f, .08f, .05f, .04f, .06f, .24f, .55f, .42f, .25f, .22f, .30f, .66f, .84f, .80f, .62f, .40f, .24f};
+    constexpr float weekend[] = {.58f, .44f, .28f, .14f, .06f, .04f, .06f, .12f, .26f, .42f, .38f, .30f, .66f, .84f, .84f, .79f, .69f, .58f};
+    const auto value = [&](std::size_t i) {
+        return (hours[i] <= 10 ? lateMorning : lateEvening) ? weekend[i] : usual[i];
+    };
+    std::size_t i = 1;
+    while (i + 1 < std::size(hours) && hour > hours[i]) ++i;
+    float share = value(i - 1) + (value(i) - value(i - 1)) * ramp(hours[i - 1], hours[i], hour);
+    if (day.holiday == "newYearsEve" && hour >= 20) share = std::max(share, .85f);
+    if (day.holiday == "newYear" && hour < 2) share = std::max(share, .85f);
+    if (day.holiday == "christmasEve" && hour >= 17) share = std::min(.9f, share + .15f);
+    // Evening and the following morning belong to the same party night.
+    const float party = hour >= 12 ? (lateEvening ? ramp(20, 22, hour) : 0)
+                                   : (lateMorning ? 1 - ramp(2, 4, hour) : 0);
+    return {share, party, static_cast<float>((gameDay - (hour < 12 ? 1 : 0)) % 4096)};
 }
 
 LandmarkShow landmarkShowAt(float hour, int dayOfYear, float realSecondsPerDay) {

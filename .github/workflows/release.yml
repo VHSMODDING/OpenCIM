@@ -1,6 +1,6 @@
 name: Release
 
-# A tag such as v0.8.0 builds OpenCiM for macOS (Apple Silicon) and Windows
+# A tag such as v0.8.0 builds OpenCiM for macOS (Apple Silicon and Intel), Windows and Linux
 # and publishes them as a GitHub release, with the notes of
 # .github/release-notes.md.
 
@@ -21,17 +21,31 @@ env:
 
 jobs:
   macos:
-    runs-on: macos-15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            arch: arm64
+            package: AppleSilicon
+          - runner: macos-15-intel
+            arch: x86_64
+            package: Intel
+    runs-on: ${{ matrix.runner }}
+    env:
+      MAC_ARCH: ${{ matrix.arch }}
+      MAC_PACKAGE: ${{ matrix.package }}
     steps:
       - uses: actions/checkout@v4
         with:
           ref: ${{ env.TAG }}
       - name: Build
         run: |
-          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DOPENCIM_BUILD_TESTS=ON -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=15.0
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DOPENCIM_BUILD_TESTS=ON -DCMAKE_OSX_ARCHITECTURES="$MAC_ARCH" -DCMAKE_OSX_DEPLOYMENT_TARGET=15.0
           cmake --build build --config Release --parallel 4
           for executable in build/opencim build/opencim-cli; do
             otool -l "$executable" | awk '/LC_BUILD_VERSION/{found=1} found && /minos/{if ($2 != "15.0") exit 1; ok=1; exit} END {if (!ok) exit 1}'
+            test "$(lipo -archs "$executable")" = "$MAC_ARCH"
             "$executable" --help >/dev/null
           done
       - name: Test
@@ -69,13 +83,13 @@ jobs:
           codesign --verify --deep --strict "$app"
           cp README.md LICENSE THIRD_PARTY.md dist/
           cd dist
-          ditto -c -k --sequesterRsrc --keepParent OpenCiM.app "../OpenCiM-${version}-macOS-AppleSilicon.zip"
+          ditto -c -k --sequesterRsrc --keepParent OpenCiM.app "../OpenCiM-${version}-macOS-${MAC_PACKAGE}.zip"
           cd ..
-          zip -j "OpenCiM-${version}-macOS-AppleSilicon.zip" dist/README.md dist/LICENSE dist/THIRD_PARTY.md
+          zip -j "OpenCiM-${version}-macOS-${MAC_PACKAGE}.zip" dist/README.md dist/LICENSE dist/THIRD_PARTY.md
       - uses: actions/upload-artifact@v4
         with:
-          name: macos
-          path: OpenCiM-*-macOS-AppleSilicon.zip
+          name: macos-${{ matrix.arch }}
+          path: OpenCiM-*-macOS-${{ matrix.package }}.zip
 
   windows:
     runs-on: windows-latest
@@ -104,8 +118,42 @@ jobs:
           name: windows
           path: OpenCiM-*-Windows-x64.zip
 
+  linux:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y zlib1g-dev libgl1-mesa-dev libx11-dev libxrandr-dev libxcursor-dev \
+            libxfixes-dev libxi-dev libxtst-dev libxkbcommon-dev libwayland-dev wayland-protocols \
+            libegl1-mesa-dev libdbus-1-dev libudev-dev
+      - name: Build
+        run: |
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+          cmake --build build --parallel 4
+          build/opencim --help >/dev/null
+          build/opencim-cli --help >/dev/null
+      - name: Test
+        run: ctest --test-dir build --output-on-failure
+      - name: Package
+        run: |
+          version="${TAG#v}"
+          dir="dist/OpenCiM-$version"
+          mkdir -p "$dir"
+          cp build/opencim build/opencim-cli README.md LICENSE THIRD_PARTY.md "$dir/"
+          cp -R content "$dir/content"
+          tar -czf "OpenCiM-$version-Linux-x64.tar.gz" -C dist "OpenCiM-$version"
+          tar -tzf "OpenCiM-$version-Linux-x64.tar.gz" >/dev/null
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux
+          path: OpenCiM-*-Linux-x64.tar.gz
+
   publish:
-    needs: [macos, windows]
+    needs: [macos, windows, linux]
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4

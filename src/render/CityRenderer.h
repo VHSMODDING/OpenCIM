@@ -25,6 +25,7 @@ namespace ocim {
 struct Atmosphere {
     bool sky = false;          ///< a sky with sun, clouds and stars rather than the fog colour
     Vec3 zenith{0.30f, 0.47f, 0.80f};
+    Vec3 sunDirection{0.49f, 0.78f, 0.38f}; ///< actual sun, below the horizon at night
     float clouds = 0;          ///< cover, 0 to 1
     float rain = 0, snow = 0;  ///< falling, 0 to 1
     float mist = 0;
@@ -36,6 +37,8 @@ struct Atmosphere {
     bool windows = false;      ///< at night, lights in the windows of buildings that have no light map
     bool headlights = false;   ///< at night, lights of the vehicles on their way
     float windowShare = 0.62f; ///< share of those windows lit
+    float windowParty = 0;     ///< weekend party envelope, 0 to 1
+    float windowNight = 0;     ///< seed shared by an evening and its next morning
     int landmarkLight = 0;     ///< landmarks at night: 0 dark, 1 subdued, 2 full architectural lighting
     bool landmarkBeacon = false; ///< its turning beacon at the top
     bool newYear = false;      ///< pink/violet lighting and fireworks, 1 January 00:00-01:00
@@ -175,7 +178,7 @@ private:
         GLuint paintMask = 0;
         std::string windowSpecular; ///< source for Remastered window masks
         GLuint windows = 0;
-        std::array<float, 4> headlampUv{}; ///< authored lens missing from the specular atlas
+        std::array<float, 4> headlampUv{}, headlampUv2{}; ///< authored lenses missing from the specular atlas
         GLuint signMask = 0;
         int signStyle = 0; // 1 authored sign, 2 chasing marquee, 3 restaurant
         float signFrameRate = 0; ///< Tokyo's four-row animated advertisement atlas
@@ -231,6 +234,7 @@ private:
         std::shared_ptr<RideAnimation> ride;
         bool amusement = false;
         bool station = false;
+        bool residential = false;
         bool cathedral = false;
         bool notreDame = false;
         bool monument = false;

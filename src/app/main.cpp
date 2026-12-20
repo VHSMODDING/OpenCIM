@@ -37,6 +37,7 @@ Usage: opencim [options]
   --ui-seconds SEC    with --original-ui and --screenshot: how long to run it (15)
   --metro LIST        build metro first (screenshots), ';' between: "subway,x,z,x,z" (or ground,
                       elevated) for tracks, "station NAME,x,z,turns" for a station
+  --underground       the screenshot shows the underground view
 )";
 
 } // namespace
@@ -52,6 +53,7 @@ int main(int argc, char** argv) {
         else if (a == "--screenshot") options.screenshot = value();
         else if (a == "--date") options.date = value();
         else if (a == "--render-time") options.renderTime = std::stof(value());
+        else if (a == "--underground") options.underground = true;
         else if (a == "--hour") options.hour = static_cast<float>(std::atof(value().c_str()));
         else if (a == "--benchmark") options.benchmark = true;
         else if (a == "--graphics") options.graphics = value();

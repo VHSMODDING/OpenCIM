@@ -12,7 +12,7 @@ namespace ocim {
 /// game's settings in userdata/settings.script. The original game has none of
 /// them: with the defaults the picture is the original's.
 struct RemasteredSettings {
-    enum Weather { WeatherOff, WeatherDynamic, WeatherClear, WeatherCloudy, WeatherRain, WeatherStorm, WeatherSnow, WeatherFog, WeatherCount };
+    enum Weather { WeatherOff, WeatherDynamic, WeatherClear, WeatherCloudy, WeatherRain, WeatherStorm, WeatherSnow, WeatherFog, WeatherPartlyCloudy, WeatherOvercast, WeatherCount };
     bool freeCamera = false; ///< turn and tilt the camera freely (right button)
     bool dayNight = false;   ///< the light follows a clock of its own
     int dayMinutes = 24;     ///< real minutes for a whole day and night, 6 to 60
@@ -96,7 +96,7 @@ struct Sky {
 /// while the seasons follow the game's date.
 class Weather {
 public:
-    enum Kind { Clear, Cloudy, Rain, Storm, Snow, Fog, KindCount };
+    enum Kind { Clear, Cloudy, Rain, Storm, Snow, Fog, PartlyCloudy, Overcast, KindCount };
 
     explicit Weather(std::uint64_t seed = 1);
     /// Forgets the past: a new city starts with the weather of its season.

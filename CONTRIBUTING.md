@@ -62,7 +62,7 @@ ctest --test-dir build -C Release --output-on-failure
 
 ## Releases
 
-A tag `vX.Y.Z` pushed to GitHub runs `.github/workflows/release.yml`: it builds `OpenCiM.app` for Apple Silicon and the Windows folder, each with `content`, and publishes them with the notes of `.github/release-notes.md`. Update the version in `CMakeLists.txt` and the notes before tagging.
+A tag `vX.Y.Z` pushed to GitHub runs `.github/workflows/release.yml`: it builds `OpenCiM.app` for Apple Silicon and Intel, and Windows and Linux x64 folders, each with `content`, and publishes them with the notes of `.github/release-notes.md`. Update the version in `CMakeLists.txt` and the notes before tagging.
 
 ## Facts about formats
 

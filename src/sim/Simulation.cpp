@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <map>
+#include <tuple>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -20,7 +21,8 @@ constexpr float kStanding = 60;        // realistic time: seconds a driver stand
 constexpr float kCoarseStep = 0.1f;    // while nobody is watching
 constexpr float kGameMinute = 1.0f;    // seconds of play for a minute on the clock
 
-/// The p-a0, p-a1 ... nodes of the parking tiles, in world coordinates.
+/// Parking lanes of the tiles, in world coordinates. Native garages have 33
+/// access segments followed by their 40 parking lanes; street bays start at 0.
 std::vector<ParkingSpot> parkingSpots(const Vfs& vfs, const City& city) {
     std::vector<ParkingSpot> spots;
     std::unordered_map<const ObjectDef*, std::vector<PathNode>> tiles;
@@ -30,21 +32,26 @@ std::vector<ParkingSpot> parkingSpots(const Vfs& vfs, const City& city) {
         if (added) {
             try {
                 it->second = ObjectMesh::parse(vfs.read(p.def->meshPath)).nodes;
+                std::sort(it->second.begin(), it->second.end(), [](const PathNode& a, const PathNode& b) { return a.name < b.name; });
             } catch (const std::exception& e) {
                 log::warning("parking " + p.def->name + ": " + e.what());
             }
         }
         const float c = std::cos(p.yaw), s = std::sin(p.yaw);
+        const bool garage = p.def->name == "pgarage" || p.def->name == "pgarageb";
+        std::uint32_t lane = garage ? 33 : 0;
         for (const PathNode& a : it->second) {
-            if (!a.name.starts_with("p-") || !a.name.ends_with("0")) continue;
+            if ((!a.name.starts_with("p-") && !(garage && a.name.starts_with("q-"))) || !a.name.ends_with("0")) continue;
             const std::string end = a.name.substr(0, a.name.size() - 1) + "1";
             for (const PathNode& b : it->second) {
                 if (b.name != end) continue;
                 const Vec3 m = (a.position + b.position) * 0.5f, d = b.position - a.position;
                 const float dx = d.x * c + d.z * s, dz = d.z * c - d.x * s;
-                spots.push_back({p.position + Vec3{m.x * c + m.z * s, m.y, m.z * c - m.x * s}, std::atan2(-dx, -dz), false});
+                const auto reference = ((p.item + 1) << 8) | lane++;
+                spots.push_back({p.position + Vec3{m.x * c + m.z * s, m.y, m.z * c - m.x * s}, std::atan2(-dx, -dz), false, reference});
             }
         }
+
     }
     return spots;
 }
@@ -111,11 +118,13 @@ Simulation::Simulation(const Vfs& vfs, const City& city, const Options& options)
     std::vector<Citizens::Choice> choices;
     std::map<std::vector<std::string>, int> known; // -1: cannot be loaded
     std::map<std::string, std::uint16_t> kindOf;
+    std::array<std::uint32_t, kCitizenKinds> nativeChoices{};
     for (const CitizenRules::Car& c : rules_.cars) {
-        if (c.weight <= 0) continue; // all the years: the mask may change
         const Visit duty = visitKind(c.visit); // None: GRID_VISIT_GENERIC, their own car
+        const auto nativeIndex = duty == Visit::None ? nativeChoices[c.citizen]++ : 0xffffffffu;
+        if (c.weight <= 0) continue; // all the years: the mask may change
         if (c.models.empty()) {
-            choices.push_back({-1, c.weight, duty, c.citizen, c.eras});
+            choices.push_back({-1, c.weight, duty, c.citizen, c.eras, nativeIndex});
             continue;
         }
         const auto [it, added] = known.try_emplace(c.models, -1);
@@ -135,12 +144,20 @@ Simulation::Simulation(const Vfs& vfs, const City& city, const Options& options)
                 }
             }
             if (m.units.size() == c.models.size()) {
+                if (m.units.size() == 1 && (c.models.front().ends_with("-motorcycle") || c.models.front().ends_with("-scooter"))) {
+                    const std::string parked = c.models.front() + "b";
+                    if (const auto* def = city.catalog.find(parked)) {
+                        const auto [kind, isNew] = kindOf.try_emplace(parked, static_cast<std::uint16_t>(kinds_.size()));
+                        if (isNew) kinds_.push_back({def, {}});
+                        m.parkedKind = kind->second;
+                    }
+                }
                 it->second = static_cast<int>(cars.size());
                 cars.push_back(std::move(m));
             }
         }
         if (it->second < 0) continue;
-        choices.push_back({it->second, c.weight, duty, c.citizen, c.eras});
+        choices.push_back({it->second, c.weight, duty, c.citizen, c.eras, nativeIndex});
     }
     traffic_ = std::make_unique<Traffic>(*network_, std::move(cars), seed);
     if (options.servicesTraffic) {
@@ -178,6 +195,7 @@ Simulation::Simulation(const Vfs& vfs, const City& city, const Options& options)
     company_ = Company::load(vfs, city.path, seed, city.catalog.location());
     createTransit(seed, options.allDoors);
     transit_->setRealisticWear(options.realisticWear);
+    if(map.services && map.services->runtime) setHour(map.services->runtime->hour);
     loadLines();
 
     // Citizens: the saved number, or everyone who has a home.
@@ -188,11 +206,36 @@ Simulation::Simulation(const Vfs& vfs, const City& city, const Options& options)
             for (const std::uint16_t n : p.def->places.homes) homes += n;
         population = static_cast<std::size_t>(homes * rules_.homeMultiplier);
     }
+    if(!map.citizenIdentities.empty()) population=map.citizenIdentities.size();
     const auto tint = [this](std::uint16_t model, std::uint32_t id) {
         const ObjectDef* def = kinds_[traffic_->models()[model].units[0].kind].def;
         return def->colorMap.empty() ? Vec3{1, 1, 1} : palettes_.pick(def->colorMap, id, 77);
     };
     citizens_ = std::make_unique<Citizens>(city, rules_, *network_, parkingSpots(vfs, city), std::move(choices), population, tint, seed + 2, mask);
+    bool identitiesRestored=false;
+    if(!map.citizenIdentities.empty()) {
+        auto identities=map.citizenIdentities;
+        std::vector<std::uint32_t> placement(map.items.size(),Citizens::kNowhere);
+        for(std::uint32_t i=0;i<city.placements.size();++i) placement[city.placements[i].item]=i;
+        for(auto& identity:identities)
+            for(auto* item:{&identity.home,&identity.work})
+                if(*item!=Citizens::kNowhere) *item=placement[*item];
+        identitiesRestored=citizens_->restoreIdentities(identities);
+        if(!identitiesRestored) log::warning("save: citizen identities could not be restored");
+    }
+    if (map.citizenIdentities.empty() && map.nativeCitizens.size() == population && population) {
+        auto native = map.nativeCitizens;
+        std::vector<std::uint32_t> placement(map.items.size(), Citizens::kNowhere);
+        for (std::uint32_t i = 0; i < city.placements.size(); ++i) placement[city.placements[i].item] = i;
+        for (auto& citizen : native)
+            for (auto* item : {&citizen.home, &citizen.work, &citizen.start, &citizen.target})
+                if (*item != Citizens::kNowhere) *item = placement[*item];
+        if (citizens_->restoreNativeCitizens(native, !options.presimulate)) {
+            if (options.presimulate) citizens_->resetNativeTraffic();
+            else { restoreNativeDrivers(native); restoreNativeLines(); nativeTrafficRestored_ = true; }
+        } else log::warning("save: native citizen identities could not be restored");
+    }
+    if(identitiesRestored) restoreDrivers();
     if (options.servicesTraffic) createServices(mask);
     realistic_ = options.realisticCity;
     suggestedDrivers_ = static_cast<std::size_t>(static_cast<float>(citizens_->owners()) * driverShare(CitizenRules::carMultiplier(population)));
@@ -236,17 +279,68 @@ Simulation::Simulation(const Vfs& vfs, const City& city, const Options& options)
     pedestrians_ = std::make_unique<Pedestrians>(std::move(pavements), std::move(people), std::move(cellWeights), seed + 1);
 
     pedestrians_->setModelMask(mask);
+    if (identitiesRestored || !map.nativeCitizens.empty()) {
+        std::array<std::vector<int>, kCitizenKinds> characterChoices;
+        for (const auto& character : rules_.characters) {
+            int model = -1;
+            for (std::size_t i = 0; i < pedestrians_->models().size(); ++i)
+                if (walkerModel(static_cast<std::uint16_t>(i)) == character.model) { model = static_cast<int>(i); break; }
+            characterChoices[character.citizen].push_back(model);
+        }
+        std::vector<int> nativeModels(citizens_->count(), -1);
+        for (std::uint32_t i = 0; i < citizens_->count(); ++i) {
+            const auto choice = citizens_->characterChoice(i);
+            const auto& models = characterChoices[citizens_->info(i).kind];
+            if (choice < models.size()) nativeModels[i] = models[choice];
+        }
+        pedestrians_->setNativeModels(std::move(nativeModels));
+    }
+    if(identitiesRestored) restoreWalkers();
     // The saved scenarios show about twice as many people as citizens on the
     // way somewhere. The others stand around attractions; here they stroll.
-    if (walkable > 0) pedestrians_->setStrollers(citizens_->count() / 50);
+    if(map.strollers) {
+        pedestrians_->restoreRandomState(map.pedestrianRandomState);
+        std::unordered_map<std::string,std::uint16_t> models;
+        for(std::size_t i=0;i<pedestrians_->models().size();++i) models.try_emplace(walkerModel(static_cast<std::uint16_t>(i)),static_cast<std::uint16_t>(i));
+        for(const auto& saved:*map.strollers) {
+            auto person=saved.person;
+            const auto model=models.find(saved.model);
+            if(model!=models.end()) {
+                person.model=model->second;
+                if(pedestrians_->restoreStroller(person)) continue;
+            }
+            log::warning("save: stroller could not be restored");
+        }
+    } else if (walkable > 0 && (!nativeTrafficRestored_ || map.nativeWalkers.empty())) pedestrians_->setStrollers(citizens_->count() / 50);
     findEntrances();
-    setDrivers(suggestedDrivers_);
+    if(identitiesRestored) restorePassengers();
+    if (nativeTrafficRestored_) { restoreNativePassengers(); restoreNativeWalkers(); }
+    if(identitiesRestored && !map.citizenSchedules.empty()) {
+        auto schedules=map.citizenSchedules;
+        std::vector<std::uint32_t> placement(map.items.size(),Citizens::kNowhere);
+        for(std::uint32_t i=0;i<city.placements.size();++i) placement[city.placements[i].item]=i;
+        for(auto& schedule:schedules)
+            for(auto* item:{&schedule.trip.start,&schedule.trip.target})
+                if(*item!=Citizens::kNowhere) *item=placement[*item];
+        std::unordered_map<std::string,int> modelIndices;
+        for(std::size_t i=0;i<traffic_->models().size();++i)
+            modelIndices.try_emplace(carModel(static_cast<int>(i)),static_cast<int>(i));
+        if(!citizens_->restoreSchedules(schedules,map.citizenDrivers,[&](const std::string& name) {
+            const auto found=modelIndices.find(name);
+            return found==modelIndices.end() ? -1 : found->second;
+        })) log::warning("save: some citizen models or parking places could not be restored");
+    } else if (nativeTrafficRestored_) citizens_->setDrivers(suggestedDrivers_, false);
+    else setDrivers(suggestedDrivers_);
     // The game's presimulate.script turns events off meanwhile: nobody pays.
-    if (options.presimulate) {
+    if (options.presimulate && map.citizenSchedules.empty()) {
         paying_ = false;
         for (float t = 0; t < kPresimulated; t += kCoarseStep) step(kCoarseStep);
         paying_ = true;
     }
+    if(map.services) restoreServices();
+    if(map.world && !world_->restore(*map.world,[this](const auto& names){return worldComposition(names);}))
+        log::warning("save: some autonomous vehicles could not be restored");
+    if (!map.world && nativeTrafficRestored_) restoreNativeWorld();
     animateKinds();
     collectAgents();
     log::info("simulation: " + std::to_string(network_->lanes().size()) + " lanes, " + std::to_string(static_cast<int>(network_->connectedShare() * 1000) / 10.0).substr(0, 4) +
@@ -365,15 +459,504 @@ void Simulation::loadLines() {
             const auto& types = transit_->types();
             const auto type = std::find_if(types.begin(), types.end(), [&](const auto& t) { return !v.units.empty() && t.name == v.units.front(); });
             if (type == types.end()) log::warning("a saved line uses an unknown vehicle: " + (v.units.empty() ? std::string("none") : v.units.front()));
-            else if (transit_->line(id)->stops.size() > 1) {
+            else if (saved.history || transit_->line(id)->stops.size() > 1) {
                 // The map keeps the vehicle's attractiveness, which is the model's times its condition.
                 const ObjectDef* def = city_.catalog.find(type->name);
                 const float condition = def && def->attractiveness > 0 && v.attractiveness > 0 ? std::clamp(v.attractiveness / def->attractiveness, 0.0f, 1.0f) : 1.0f;
-                transit_->addVehicle(id, static_cast<std::uint16_t>(type - types.begin()), v.lastStop, condition, v.distance);
+                if (transit_->addVehicle(id, static_cast<std::uint16_t>(type - types.begin()), v.lastStop, condition, v.distance) && v.history)
+                    transit_->restoreVehicleHistory(id, transit_->line(id)->vehicles.size() - 1, *v.history);
             }
         }
         transit_->setServiceHours(id, saved.serviceStart, saved.serviceEnd);
         transit_->setActive(id, saved.active, *traffic_);
+        if(saved.history) {
+            const auto& h=*saved.history;
+            std::map<std::uint32_t,Transit::Line::Use> use;
+            for(const auto& u:h.use)
+                if(const auto site=siteOf(city_.map.items[u.item]);site!=Transit::kNone)
+                    use[site]={static_cast<std::size_t>(u.carried),u.waited};
+            transit_->restoreLineHistory(id,h.closed,h.serviceOpen,h.customTicket?std::optional<float>(saved.ticket):std::nullopt,
+                                         h.carried,h.changed,h.waited,std::move(use));
+        }
+
+        if (transit_->line(id)->vehicles.size() == saved.vehicles.size())
+            for (std::size_t i=0; i<saved.vehicles.size(); ++i)
+                if (saved.vehicles[i].motion && !transit_->restoreVehicleMotion(id,i,*saved.vehicles[i].motion,*traffic_))
+                    log::warning("save: vehicle route could not be restored; restarting at its stop");
+    }
+}
+
+void Simulation::restorePassengers() {
+    const auto& map=city_.map;
+    if(transit_->lines().size()!=map.lines.size()) {
+        if(!map.passengers.empty()) log::warning("save: passenger line mapping is incomplete");
+        return;
+    }
+    std::vector<std::uint32_t> placement(map.items.size(),Citizens::kNowhere), site(map.items.size(),Transit::kNone);
+    for(std::uint32_t i=0;i<city_.placements.size();++i) placement[city_.placements[i].item]=i;
+    for(const auto& [stop,item]:stopItems_) if(item<site.size()) site[item]=stop;
+    for(const auto& saved:map.passengers) {
+        auto p=saved;
+        p.ride.start=placement[p.ride.start]; p.ride.target=placement[p.ride.target];
+        if(!p.pendingArrival) p.line=transit_->lines()[p.line].id;
+        p.destination=site[p.destination];
+        if(p.stop!=Transit::kNone) p.stop=site[p.stop];
+        for(auto& leg:p.rest) { leg.line=transit_->lines()[leg.line].id; leg.from=site[leg.from]; leg.to=site[leg.to]; }
+        if(citizens_->restoreRide(p.ride,false) && transit_->restorePassenger(p,false)) {
+            citizens_->restoreRide(p.ride);
+            transit_->restorePassenger(p);
+            for(const auto& savedWalk:p.walks) {
+                DoorWalk walk; walk.citizen=p.ride.citizen; walk.kind=p.kind;
+                walk.walked=savedWalk.walked; walk.length=savedWalk.length; walk.speed=savedWalk.speed;
+                walk.delay=savedWalk.delay; walk.stairs=savedWalk.stairs;
+                for(const auto& point:savedWalk.points) walk.points.push_back({point[0],point[1],point[2]});
+                doorWalks_.push_back(std::move(walk));
+            }
+        } else log::warning("save: passenger journey could not be restored");
+    }
+}
+
+void Simulation::restoreNativePassengers() {
+    const auto& map = city_.map;
+    if (map.lines.size() != transit_->lines().size()) return;
+    struct StopRef { std::uint32_t line, site; };
+    struct VehicleRef { std::uint32_t line, index; };
+    std::vector<StopRef> stops;
+    std::vector<VehicleRef> vehicles;
+    for (std::size_t i = 0; i < map.lines.size(); ++i) {
+        const auto& saved = map.lines[i];
+        const auto& line = transit_->lines()[i];
+        if (saved.stops.size() != line.stops.size() || saved.vehicles.size() != line.vehicles.size()) return;
+        for (auto site : line.stops) stops.push_back({line.id, site});
+        for (std::uint32_t j = 0; j < line.vehicles.size(); ++j) vehicles.push_back({line.id, j});
+    }
+    std::vector<std::uint32_t> placement(map.items.size(), Citizens::kNowhere);
+    for (std::uint32_t i = 0; i < city_.placements.size(); ++i) placement[city_.placements[i].item] = i;
+    std::unordered_map<std::string, std::uint16_t> walkerModels;
+    for (std::size_t i = 0; i < pedestrians_->models().size(); ++i)
+        walkerModels.try_emplace(walkerModel(static_cast<std::uint16_t>(i)), static_cast<std::uint16_t>(i));
+    std::size_t aboard = 0, queued = 0, walking = 0, arriving = 0;
+    for (std::uint32_t id = 0; id < map.nativeCitizens.size(); ++id) {
+        auto record = map.nativeCitizens[id];
+        const auto& path = record.routeStops;
+        if ((record.flags & 0xf0) != 0x30 || path.empty() || record.routeCursor > path.size() ||
+            record.lineVehicle > vehicles.size() || record.waitingStop > stops.size()) continue;
+        if (std::any_of(path.begin(), path.end(), [&](auto s) { return !s || s > stops.size(); })) continue;
+        if (record.start == Citizens::kNowhere || record.target == Citizens::kNowhere) continue;
+        record.start = placement[record.start]; record.target = placement[record.target];
+        if (record.home != Citizens::kNowhere) record.home = placement[record.home];
+        if (record.work != Citizens::kNowhere) record.work = placement[record.work];
+        const auto trip = Citizens::nativeTrip(id, record);
+        if (!trip) continue;
+        SavedPassenger passenger; passenger.ride = *trip;
+        passenger.kind = static_cast<std::uint8_t>(record.flags & 7);
+        const auto ref = [&](std::size_t index) -> const StopRef& { return stops[path[index] - 1]; };
+        std::size_t cursor = record.routeCursor;
+        const auto paidBefore = [&](std::size_t stopIndex) {
+            std::uint8_t paid = 0;
+            for (std::size_t j = 0; j < stopIndex; ++j)
+                paid |= static_cast<std::uint8_t>(1u << transit_->line(ref(j).line)->transport);
+            return paid;
+        };
+        const auto legsFrom = [&](std::size_t firstStop) {
+            std::vector<SavedPassenger::Leg> legs;
+            for (std::size_t j = firstStop; j < path.size();) {
+                const auto first = j;
+                while (j + 1 < path.size() && ref(j + 1).line == ref(first).line) ++j;
+                if (j > first && ref(first).site != ref(j).site)
+                    legs.push_back({ref(first).line, ref(first).site, ref(j).site});
+                ++j;
+            }
+            return legs;
+        };
+        if (!record.lineVehicle && !record.waitingStop) {
+            if (!record.walker || record.walker > map.nativeWalkers.size() || record.target == Citizens::kNowhere) continue;
+            const auto& walker = map.nativeWalkers[record.walker - 1];
+            const auto model = walkerModels.find(walker.model);
+            if (model == walkerModels.end()) continue;
+            SavedWalker saved; saved.trip = *trip; saved.kind = passenger.kind;
+            saved.journey = legsFrom(cursor);
+            if (saved.journey.size() > Transit::kMaxLegs) continue;
+            saved.journeyPaid = paidBefore(cursor);
+            Vec3 destination = city_.placements[record.target].position;
+            if (saved.journey.empty()) {
+                saved.state = static_cast<std::uint8_t>(Citizens::State::FromStop);
+                saved.used = saved.journeyPaid;
+            } else {
+                saved.state = static_cast<std::uint8_t>(Citizens::State::ToStop);
+                destination = transit_->walkPoint(saved.journey.front().from, walker.position);
+                saved.stopPoint = destination;
+            }
+            if (!citizens_->restoreWalking(saved, false) ||
+                !pedestrians_->resumeNativeWalk(id, model->second, walker.position, walker.yaw, destination)) continue;
+            citizens_->restoreWalking(saved);
+            ++walking;
+            continue;
+        }
+        if (record.lineVehicle) {
+            const auto& vehicle = vehicles[record.lineVehicle - 1];
+            passenger.line = vehicle.line; passenger.vehicle = vehicle.index;
+            // Aboard, the cursor is after the last stop left. At a transfer
+            // it may already point at the next line.
+            if (cursor && ref(cursor - 1).line == passenger.line) --cursor;
+            else if (cursor >= path.size() || ref(cursor).line != passenger.line) continue;
+        } else {
+            const auto& stop = stops[record.waitingStop - 1];
+            passenger.line = stop.line; passenger.stop = stop.site;
+            passenger.since = static_cast<float>(record.waited);
+            if (cursor >= path.size() || path[cursor] != record.waitingStop) continue;
+        }
+        std::size_t end = cursor;
+        while (end + 1 < path.size() && ref(end + 1).line == passenger.line) ++end;
+        passenger.destination = ref(end).site;
+        passenger.paid = paidBefore(cursor);
+        if (record.lineVehicle) passenger.paid |= static_cast<std::uint8_t>(1u << transit_->line(passenger.line)->transport);
+        passenger.restPaid = passenger.paid;
+        passenger.rest = legsFrom(end + 1);
+        if (passenger.rest.size() > Transit::kMaxLegs - 1) continue;
+        if (!record.lineVehicle && passenger.stop == passenger.destination) {
+            // Only the current stop remains on this leg: proceed to the next
+            // walk or transfer instead of boarding a vehicle to the same stop.
+            passenger.pendingArrival = true; passenger.line = Transit::kNone;
+            if (record.walker && record.walker <= map.nativeWalkers.size()) {
+                const auto& p = map.nativeWalkers[record.walker - 1].position;
+                passenger.arrivalFrom = std::array<float, 3>{p.x, p.y, p.z};
+            }
+        }
+        if (!citizens_->restoreRide(passenger.ride, false) || !transit_->restorePassenger(passenger, false)) continue;
+        citizens_->restoreRide(passenger.ride);
+        transit_->restorePassenger(passenger);
+        if (record.lineVehicle) ++aboard; else if (passenger.pendingArrival) ++arriving; else ++queued;
+    }
+    log::info("save: resumed " + std::to_string(aboard) + " native aboard passengers and " + std::to_string(queued) + " waiting, " + std::to_string(walking) + " walking, " + std::to_string(arriving) + " arrivals");
+}
+
+void Simulation::restoreNativeWalkers() {
+    const auto& map = city_.map;
+    if (map.nativeWalkers.empty()) return;
+    std::unordered_map<std::string, std::uint16_t> models;
+    for (std::size_t i = 0; i < pedestrians_->models().size(); ++i)
+        models.try_emplace(walkerModel(static_cast<std::uint16_t>(i)), static_cast<std::uint16_t>(i));
+    std::vector<std::uint32_t> placement(map.items.size(), Citizens::kNowhere);
+    for (std::uint32_t i = 0; i < city_.placements.size(); ++i) placement[city_.placements[i].item] = i;
+    std::unordered_set<std::uint32_t> referenced;
+    std::size_t walking = 0, strollers = 0;
+    for (std::uint32_t id = 0; id < map.nativeCitizens.size(); ++id) {
+        auto record = map.nativeCitizens[id];
+        if (!record.walker || record.walker > map.nativeWalkers.size() || !referenced.insert(record.walker).second) continue;
+        const auto state = record.flags & 0x3f0;
+        if ((state != 0x10 && state != 0x120 && state != 0x220) || record.start == Citizens::kNowhere || record.target == Citizens::kNowhere) continue;
+        const auto& walker = map.nativeWalkers[record.walker - 1];
+        const auto model = models.find(walker.model);
+        record.start = placement[record.start]; record.target = placement[record.target];
+        if (record.home != Citizens::kNowhere) record.home = placement[record.home];
+        if (record.work != Citizens::kNowhere) record.work = placement[record.work];
+        const auto trip = Citizens::nativeTrip(id, record);
+        if (!trip || model == models.end() || record.target == Citizens::kNowhere || record.start == Citizens::kNowhere) continue;
+        SavedWalker saved; saved.trip = *trip; saved.kind = static_cast<std::uint8_t>(record.flags & 7);
+        Vec3 destination = city_.placements[record.target].position;
+        if (state == 0x120) {
+            saved.state = static_cast<std::uint8_t>(Citizens::State::ToCar);
+            const auto segment = citizens_->roadAccess(record.start);
+            const Vec3 kerb = segment == RoadNetwork::kNone ? city_.placements[record.start].position : network_->segments()[segment].to;
+            destination = citizens_->parkingPosition(id).value_or(kerb);
+        } else if (state == 0x220) saved.state = static_cast<std::uint8_t>(Citizens::State::FromCar);
+        if (!citizens_->restoreWalking(saved, false) ||
+            !pedestrians_->resumeNativeWalk(id, model->second, walker.position, walker.yaw, destination)) continue;
+        citizens_->restoreWalking(saved);
+        ++walking;
+    }
+    for (std::uint32_t i = 0; i < map.nativeWalkers.size(); ++i) {
+        if (referenced.contains(i + 1)) continue;
+        const auto& walker = map.nativeWalkers[i];
+        const auto model = models.find(walker.model);
+        if (model != models.end() && pedestrians_->resumeNativeStroller(model->second, walker.position, walker.yaw)) ++strollers;
+    }
+    if (!strollers) pedestrians_->setStrollers(citizens_->count() / 50);
+    log::info("save: resumed " + std::to_string(walking) + " native pedestrians and " + std::to_string(strollers) + " strollers");
+}
+
+void Simulation::restoreServices() {
+    const auto& state=*city_.map.services;
+    clock_=state.clock; fireClock_=state.fireClock; nextServiceCall_=state.nextCall;
+    nextFire_=state.nextFire; fireForced_=state.forced;
+    fireRandom_.restoreState(state.fireRandom); serviceRandom_.restoreState(state.serviceRandom);
+    std::vector<std::uint32_t> placements(city_.map.items.size(),Citizens::kNowhere);
+    for(std::uint32_t i=0;i<city_.placements.size();++i) placements[city_.placements[i].item]=i;
+    std::unordered_map<std::string,std::uint16_t> models;
+    for(std::size_t i=0;i<traffic_->models().size();++i) models.try_emplace(carModel(static_cast<int>(i)),static_cast<std::uint16_t>(i));
+    std::unordered_map<std::uint32_t,std::uint32_t> cars;
+    for(const auto& saved:state.cars) {
+        const auto model=models.find(saved.model);
+        if(model==models.end()) continue;
+        const auto id=traffic_->restoreMotion(model->second,saved.motion,Traffic::kNone,saved.tint,true,saved.emergency);
+        if(id!=Traffic::kNone) cars.emplace(saved.id,id);
+    }
+    std::unordered_set<std::uint32_t> used;
+    for(const auto& saved:state.calls) {
+        const auto base=std::find_if(serviceBases_.begin(),serviceBases_.end(),[&](const auto& b){
+            return b.placement==placements[saved.base] && static_cast<unsigned>(b.duty)==saved.duty;
+        });
+        const auto car=cars.find(saved.car);
+        if(base==serviceBases_.end() || car==cars.end() || placements[saved.target]==Citizens::kNowhere) continue;
+        serviceCalls_.push_back({car->second,static_cast<std::uint32_t>(base-serviceBases_.begin()),placements[saved.target],saved.age,saved.stopTime,saved.returning});
+        used.insert(car->second);
+    }
+    for(const auto& saved:state.fires) {
+        if(placements[saved.building]==Citizens::kNowhere) continue;
+        Fire fire; fire.id=saved.id; fire.placement=placements[saved.building]; fire.position=saved.position;
+        fire.left=saved.left; fire.age=saved.age; fire.fighting=saved.fighting; fire.dispatched=saved.dispatched;
+        if(fire.dispatched) {
+            fire.station=traffic_->resolveSegment(saved.station);
+            if(fire.station==Traffic::kNone) fire.dispatched=false;
+            else for(const auto& [key,halt]:saved.waiting) {
+                const auto segment=traffic_->resolveSegment(key);
+                if(segment!=Traffic::kNone && halt>=0 && halt<=network_->segments()[segment].length)
+                    fire.waiting.emplace_back(segment,halt);
+            }
+        }
+        for(const auto old:saved.engines)
+            if(const auto found=cars.find(old);found!=cars.end()) {
+                fire.engines.push_back(found->second); used.insert(found->second);
+            }
+        fires_.push_back(std::move(fire));
+    }
+    for(const auto old:state.returning) if(const auto found=cars.find(old);found!=cars.end()) {
+        returningEngines_.push_back(found->second); used.insert(found->second);
+    }
+    for(const auto& [old,id]:cars) if(!used.contains(id)) traffic_->remove(id);
+    if(used.size()!=state.cars.size()) log::warning("save: some service vehicles could not be restored");
+    if(state.runtime) {
+        citizens_->setDate(state.runtime->citizenDate,state.runtime->dayLength);
+        if(state.runtime->realisticTime) citizens_->restoreClock(hour_,dayInfo(state.runtime->citizenDate,city_.location.region));
+        citizens_->restoreRandomState(state.runtime->citizensRandom);
+        traffic_->restoreRandomState(state.runtime->trafficRandom);
+        transit_->restoreRandomState(state.runtime->transitRandom);
+    }
+}
+
+void Simulation::resetNativeTraffic() {
+    if (!nativeTrafficRestored_) return;
+    // The original presimulation script requests this only when beginning a
+    // campaign. A resumed game keeps its imported road vehicles.
+    std::vector<std::uint32_t> driving;
+    for (const auto& car : traffic_->cars())
+        if (car.driver != Traffic::kNone) driving.push_back(car.id);
+    for (const auto id : driving) traffic_->remove(id);
+    transit_->resetNativeTraffic(*traffic_, city_.map.lines);
+    pedestrians_->resetNativeTraffic();
+    pedestrians_->setStrollers(citizens_->count() / 50);
+    citizens_->resetNativeTraffic(true);
+    world_->clearNativeVehicles();
+    nativeTrafficRestored_ = false;
+}
+
+std::optional<VehicleMotion> Simulation::nativeMotion(const GridMap::NativeVehicle& vehicle, std::uint32_t destination, float halt,
+                                                       RoadNetwork::Way way, std::uint32_t variety) {
+    if (destination == RoadNetwork::kNone) return std::nullopt;
+    auto path = network_->resolveNativePath(vehicle, way);
+    if (!path && way == RoadNetwork::Air) {
+        const auto& map = city_.map;
+        path = network_->resolveNativeHelicopter(vehicle,
+            {map.width * map.cellSize * 0.5f, 0, map.depth * map.cellSize * 0.5f}, destination);
+    }
+    if (!path) return std::nullopt;
+    auto route = network_->route(path->segments.back(), destination, variety);
+    while (route.empty() && path->segments.size() > path->at + 1) {
+        path->segments.pop_back();
+        route = network_->route(path->segments.back(), destination, variety);
+    }
+    if (route.empty()) return std::nullopt;
+    VehicleMotion state;
+    for (auto segment : path->segments) state.path.push_back(traffic_->savedSegment(segment));
+    state.at = static_cast<std::uint32_t>(path->at);
+    for (std::size_t i = path->at; i < path->segments.size(); ++i) state.route.push_back(traffic_->savedSegment(path->segments[i]));
+    state.planned = static_cast<std::uint32_t>(state.route.size());
+    for (std::size_t i = 1; i < route.size(); ++i) state.route.push_back(traffic_->savedSegment(route[i]));
+    state.s = path->distance;
+    state.speed = vehicle.speed * city_.map.cellSize;
+    state.halt = halt;
+    return state;
+}
+
+void Simulation::restoreNativeLines() {
+    const auto& map = city_.map;
+    if (transit_->lines().size() != map.lines.size()) return;
+    for (std::size_t i = 0; i < map.lines.size(); ++i) {
+        const auto& saved = map.lines[i];
+        const auto& line = transit_->lines()[i];
+        if (line.vehicles.size() != saved.vehicles.size() || line.stops.size() != saved.stops.size() || line.stops.empty()) continue;
+        std::map<std::uint32_t, Transit::Line::Use> use;
+        for (const auto& u : saved.nativeHistory.use)
+            if (const auto site = siteOf(u.item); site != Transit::kNone)
+                use[site] = {static_cast<std::size_t>(u.carried), u.waited};
+        transit_->restoreLineHistory(line.id, line.closed, line.serviceOpen,
+            std::isfinite(saved.ticket) && saved.ticket >= 0 ? std::optional<float>(saved.ticket) : std::nullopt,
+            saved.nativeHistory.carried, 0, saved.nativeHistory.waited, std::move(use));
+        for (std::size_t j = 0; j < saved.vehicles.size(); ++j) {
+            const auto& record = saved.vehicles[j];
+            transit_->setCondition(line.id, j, line.vehicles[j].condition, std::nullopt, record.nativeCarried);
+            if (!record.nativeVehicle || record.nativeVehicle > map.nativeVehicles.size() || !line.active) continue;
+            const auto next = record.nativeStandingStop ? record.nativeStandingStop : record.nativeNextStop;
+            if (!next || next > line.stops.size()) continue;
+            const auto stop = line.stops[next - 1];
+            const auto& site = transit_->sites()[stop];
+            std::optional<VehicleMotion> motion;
+            if (!record.nativeStandingStop) {
+                const auto& vehicle = map.nativeVehicles[record.nativeVehicle - 1];
+                motion = nativeMotion(vehicle, site.segment, site.halt, site.way, 0);
+                if (!motion && site.alternative != RoadNetwork::kNone)
+                    motion = nativeMotion(vehicle, site.alternative, site.alternativeHalt, site.way, 0);
+            }
+            transit_->restoreNativeVehicle(line.id, j, stop,
+                std::isfinite(record.nativeTimer) ? record.nativeTimer : 0, motion, *traffic_);
+        }
+    }
+}
+
+void Simulation::restoreNativeWorld() {
+    const auto& map = city_.map;
+    world_->prepareNativeFlights(map);
+    std::unordered_set<std::uint32_t> following;
+    for (const auto& vehicle : map.nativeVehicles)
+        if (vehicle.nextUnit) following.insert(vehicle.nextUnit);
+    std::size_t resumed = 0, trains = 0, boats = 0, resumedBoats = 0, planes = 0, resumedPlanes = 0;
+    for (std::uint32_t head = 1; head <= map.nativeVehicles.size(); ++head) {
+        const auto& vehicle = map.nativeVehicles[head - 1];
+        if (following.contains(head) || vehicle.leader) continue;
+        if (vehicle.model.starts_with("aircraft")) {
+            ++planes;
+            if (world_->restoreNativePlane(map, head, worldComposition(map.nativeComposition(head)))) ++resumedPlanes;
+            continue;
+        }
+        if ((vehicle.current >> 24) == 0x7f && (vehicle.model == "tug-01-a" || vehicle.model.starts_with("cargo-ship"))) {
+            ++boats;
+            if (world_->restoreNativeBoat(map, head, worldComposition(map.nativeComposition(head)))) ++resumedBoats;
+            continue;
+        }
+        if (vehicle.model != "steam-locomotive" && vehicle.model != "diesel-locomotive" && vehicle.model != "eltrain-engine") continue;
+        ++trains;
+        auto names = map.nativeComposition(head);
+        if (names.empty()) continue;
+        const bool passenger = std::any_of(names.begin(), names.end(), [](const auto& name) {
+            return name.starts_with("passenger-carriage") || name == "eltrain-carriage";
+        });
+        if (names.size() > 1 && names.front() == "eltrain-engine" && names.back() == names.front()) names.back().insert(0, "!");
+        const auto kind = passenger ? WorldVehicles::Kind::PassengerTrain : WorldVehicles::Kind::CargoTrain;
+        if (world_->restoreNativeTrain(map, head, kind, worldComposition(names))) ++resumed;
+    }
+    if (resumed || resumedBoats || resumedPlanes) world_->setEnabled(true);
+    log::info("save: resumed " + std::to_string(resumed) + " of " + std::to_string(trains) + " native autonomous trains");
+    log::info("save: resumed " + std::to_string(resumedBoats) + " of " + std::to_string(boats) + " native autonomous boats");
+    log::info("save: resumed " + std::to_string(resumedPlanes) + " of " + std::to_string(planes) + " native autonomous aircraft");
+}
+
+void Simulation::restoreNativeDrivers(const std::vector<GridMap::NativeCitizen>& citizens) {
+    const auto& vehicles = city_.map.nativeVehicles;
+    if (vehicles.empty()) return;
+    std::unordered_map<std::string, std::uint16_t> models;
+    std::map<std::vector<std::string>, std::uint16_t> compositions;
+    for (std::size_t i = 0; i < traffic_->models().size(); ++i) {
+        models.try_emplace(carModel(static_cast<int>(i)), static_cast<std::uint16_t>(i));
+        compositions.try_emplace(carUnits(static_cast<int>(i)), static_cast<std::uint16_t>(i));
+    }
+    std::unordered_set<std::uint32_t> used;
+    std::size_t driving = 0;
+    for (std::uint32_t id = 0; id < citizens.size(); ++id) {
+        const auto& record = citizens[id];
+        if ((record.flags & 0x3f0) != 0x20 || !record.vehicle || record.vehicle > vehicles.size()) continue;
+        ++driving;
+        if (used.contains(record.vehicle)) continue;
+        const auto& vehicle = vehicles[record.vehicle - 1];
+        const auto model = compositions.find(city_.map.nativeComposition(record.vehicle));
+        const auto trip = Citizens::nativeTrip(id, record);
+        if (model == compositions.end() || !trip || !citizens_->restoreDriving(*trip, model->second, -1, false)) continue;
+        const auto state = nativeMotion(vehicle, citizens_->roadAccess(record.target), 0, RoadNetwork::Road, record.id);
+        if (!state) continue;
+        const auto& def = *kinds_[traffic_->models()[model->second].units.front().kind].def;
+        const Vec3 tint = def.colorMap.empty() ? Vec3{1, 1, 1} : palettes_.pick(def.colorMap, id, 77);
+        const int ownedModel = citizens_->info(id).car;
+        if (traffic_->restoreMotion(model->second, *state, id, tint) == Traffic::kNone) continue;
+        citizens_->restoreDriving(*trip, model->second, ownedModel);
+        used.insert(record.vehicle);
+    }
+    log::info("save: resumed " + std::to_string(used.size()) + " of " + std::to_string(driving) + " native drivers");
+    std::size_t parked = 0, parking = 0;
+    for (std::size_t i = 0; i < traffic_->models().size(); ++i)
+        if (const auto kind = traffic_->models()[i].parkedKind)
+            models.try_emplace(kinds_[*kind].def->name, static_cast<std::uint16_t>(i));
+    for (std::uint32_t id = 0; id < citizens.size(); ++id) {
+        const auto& record = citizens[id];
+        if (!(record.flags & 0x100000) || !record.vehicle || record.vehicle > vehicles.size()) continue;
+        ++parking;
+        if (used.contains(record.vehicle)) continue;
+        const auto& vehicle = vehicles[record.vehicle - 1];
+        const auto model = models.find(vehicle.model);
+        if (model != models.end() && !vehicle.next && citizens_->restoreNativeParking(id, model->second, vehicle.current)) {
+            ++parked;
+            used.insert(record.vehicle);
+        }
+    }
+    log::info("save: resumed " + std::to_string(parked) + " of " + std::to_string(parking) + " native parked vehicles");
+}
+
+void Simulation::restoreDrivers() {
+    const auto& map=city_.map;
+    std::vector<std::uint32_t> placement(map.items.size(),Citizens::kNowhere);
+    for(std::uint32_t i=0;i<city_.placements.size();++i) placement[city_.placements[i].item]=i;
+    std::unordered_map<std::string,int> models;
+    std::map<std::vector<std::string>, int> compositions;
+    for(std::size_t i=0;i<traffic_->models().size();++i) {
+        models.try_emplace(carModel(static_cast<int>(i)),static_cast<int>(i));
+        compositions.try_emplace(carUnits(static_cast<int>(i)),static_cast<int>(i));
+    }
+    for(const auto& saved:map.drivers) {
+        auto trip=saved.trip;
+        trip.start=placement[trip.start]; trip.target=placement[trip.target];
+        const auto head=models.find(saved.model), own=models.find(saved.ownedModel);
+        const auto composition = compositions.find(saved.units);
+        const int model = saved.units.empty() ? (head == models.end() ? -1 : head->second) :
+            (composition == compositions.end() ? -1 : composition->second);
+        const int owned=own==models.end() ? -1 : own->second;
+        if(model<0 || (!saved.ownedModel.empty() && owned<0) ||
+           !citizens_->restoreDriving(trip,model,owned,false)) {
+            log::warning("save: driver identity could not be restored");
+            continue;
+        }
+        if(saved.motion && traffic_->restoreMotion(static_cast<std::uint16_t>(model),*saved.motion,trip.citizen,saved.tint)==Traffic::kNone) {
+            log::warning("save: private vehicle route could not be restored");
+            continue;
+        }
+        citizens_->restoreDriving(trip,model,owned);
+        if(!saved.motion) traffic_->restoreArrival(trip.citizen);
+    }
+}
+
+void Simulation::restoreWalkers() {
+    const auto& map=city_.map;
+    std::vector<std::uint32_t> placement(map.items.size(),Citizens::kNowhere), site(map.items.size(),Transit::kNone);
+    for(std::uint32_t i=0;i<city_.placements.size();++i) placement[city_.placements[i].item]=i;
+    for(const auto& [stop,item]:stopItems_) if(item<site.size()) site[item]=stop;
+    for(const auto& saved:map.walkers) {
+        auto walker=saved;
+        walker.trip.start=placement[walker.trip.start]; walker.trip.target=placement[walker.trip.target];
+        bool valid=walker.journey.empty() || transit_->lines().size()==map.lines.size();
+        for(auto& leg:walker.journey) {
+            if(!valid || leg.line>=transit_->lines().size()) { valid=false; break; }
+            leg.line=transit_->lines()[leg.line].id; leg.from=site[leg.from]; leg.to=site[leg.to];
+            const auto* line=transit_->line(leg.line);
+            if(std::find(line->stops.begin(),line->stops.end(),leg.from)==line->stops.end() || std::find(line->stops.begin(),line->stops.end(),leg.to)==line->stops.end()) { valid=false; break; }
+        }
+        if(walker.phase!=2) {
+            bool modelFound=false;
+            for(std::size_t i=0;i<pedestrians_->models().size();++i) if(walkerModel(static_cast<std::uint16_t>(i))==walker.model) {
+                walker.person.model=static_cast<std::uint16_t>(i); modelFound=true; break;
+            }
+            valid=valid && modelFound;
+        }
+        if(valid && citizens_->restoreWalking(walker,false) && pedestrians_->restoreWalk(walker.person,walker.phase,false)) {
+            citizens_->restoreWalking(walker); pedestrians_->restoreWalk(walker.person,walker.phase);
+        } else log::warning("save: pedestrian journey could not be restored");
     }
 }
 
@@ -1580,6 +2163,14 @@ std::string Simulation::carModel(int model) const {
     return kinds_[models[static_cast<std::size_t>(model)].units.front().kind].def->name;
 }
 
+std::vector<std::string> Simulation::carUnits(int model) const {
+    std::vector<std::string> units;
+    const auto& models = traffic_->models();
+    if (model < 0 || static_cast<std::size_t>(model) >= models.size()) return units;
+    for (const auto& unit : models[model].units) units.push_back(kinds_[unit.kind].def->name);
+    return units;
+}
+
 std::string Simulation::walkerModel(std::uint16_t model) const {
     const auto& models = pedestrians_->models();
     return model < models.size() ? kinds_[models[model].kind].def->name : std::string();
@@ -1599,37 +2190,42 @@ std::optional<std::pair<Vec3, float>> Simulation::vehiclePlace(std::uint32_t id)
     return {};
 }
 
+WorldVehicles::Composition Simulation::worldComposition(const std::vector<std::string>& names) {
+    WorldVehicles::Composition c;
+    for (const std::string& written : names) {
+        const bool reversed = written.starts_with("!");
+        const ObjectDef* def = city_.catalog.find(reversed ? written.substr(1) : written);
+        if (!def) {
+            c.clear();
+            break;
+        }
+        const auto [it, added] = worldKinds_.try_emplace(def, static_cast<std::uint16_t>(kinds_.size()));
+        if (added) kinds_.push_back({def, {}});
+        WorldVehicles::Unit u;
+        u.kind = it->second;
+        // Models without bumpers in their script: half their length each way (*assumed*).
+        const float half = std::max(1.0f, static_cast<float>(def->length) * city_.map.cellSize / 2);
+        u.front = def->frontOffset > 0 ? def->frontOffset : half;
+        u.rear = def->rearOffset > 0 ? def->rearOffset : half;
+        u.speed = def->speed;
+        u.acceleration = def->acceleration;
+        u.reversed = reversed;
+        u.frontAnchor = def->frontAnchor;
+        u.rearAnchor = def->rearAnchor;
+        u.height = def->height;
+        c.push_back(u);
+    }
+    return c;
+}
+
 std::size_t Simulation::setWorldVehicles(WorldVehicles::Kind kind, const std::vector<std::vector<std::string>>& compositions) {
     std::vector<WorldVehicles::Composition> made;
-    for (const auto& names : compositions) {
-        WorldVehicles::Composition c;
-        for (const std::string& written : names) {
-            const bool reversed = written.starts_with("!");
-            const ObjectDef* def = city_.catalog.find(reversed ? written.substr(1) : written);
-            if (!def) {
-                c.clear();
-                break;
-            }
-            const auto [it, added] = worldKinds_.try_emplace(def, static_cast<std::uint16_t>(kinds_.size()));
-            if (added) kinds_.push_back({def, {}});
-            WorldVehicles::Unit u;
-            u.kind = it->second;
-            // Models without bumpers in their script: half their length each way (*assumed*).
-            const float half = std::max(1.0f, static_cast<float>(def->length) * city_.map.cellSize / 2);
-            u.front = def->frontOffset > 0 ? def->frontOffset : half;
-            u.rear = def->rearOffset > 0 ? def->rearOffset : half;
-            u.speed = def->speed;
-            u.acceleration = def->acceleration;
-            u.reversed = reversed;
-            u.frontAnchor = def->frontAnchor;
-            u.rearAnchor = def->rearAnchor;
-            u.height = def->height;
-            c.push_back(u);
-        }
-        if (!c.empty()) made.push_back(std::move(c));
+    for(const auto& names:compositions) {
+        auto c=worldComposition(names);
+        if(!c.empty()) made.push_back(std::move(c));
     }
-    const std::size_t kept = made.size();
-    world_->setCompositions(kind, std::move(made));
+    const auto kept=made.size();
+    world_->setCompositions(kind,std::move(made));
     animateKinds();
     return kept;
 }
@@ -2331,6 +2927,12 @@ GridMap Simulation::saveMap() const {
             if (it != siteItem.end()) saved.stops.push_back(it->second);
             else log::warning("save: a stop of a line has no object to keep it");
         }
+        saved.history.emplace();
+        auto& history=*saved.history;
+        history.closed=l.closed; history.serviceOpen=l.serviceOpen; history.customTicket=l.ticket.has_value();
+        history.carried=l.carried; history.changed=l.changed; history.waited=l.waited;
+        for(const auto& [site,use]:l.use) if(const auto found=siteItem.find(site);found!=siteItem.end())
+            history.use.push_back({found->second,use.carried,use.waited});
         for (const Transit::Vehicle& v : l.vehicles) {
             GridMap::SavedLine::Vehicle out;
             const Transit::VehicleType& type = transit_->types()[v.type];
@@ -2341,10 +2943,179 @@ GridMap Simulation::saveMap() const {
             out.lastStop = at == l.stops.end() ? 0 : static_cast<std::uint32_t>(at - l.stops.begin());
             out.attractiveness = type.attractiveness * v.condition;
             out.distance = static_cast<float>(v.metres);
+            out.history = static_cast<const VehicleHistory&>(v);
+            out.motion = traffic_->saveMotion(v.car);
+            if (out.motion) {
+                auto& m=*out.motion;
+                m.standing=v.standing; m.finishingService=v.finishingService; m.failing=v.failing;
+                m.timer=v.timer; m.exchange=v.exchange; m.stood=v.stood; m.broken=v.broken;
+            }
             saved.vehicles.push_back(std::move(out));
         }
         map.lines.push_back(std::move(saved));
     }
+    // Rider identities and their remaining journeys use saved item/line indices.
+    std::unordered_map<std::uint32_t,std::uint32_t> savedLine;
+    for(std::uint32_t i=0;i<transit_->lines().size();++i) savedLine[transit_->lines()[i].id]=i;
+    const auto savePassenger=[&](SavedPassenger p,const Transit::Journey& rest) {
+        const auto ride=citizens_->saveRide(p.ride.citizen);
+        if(!ride) return;
+        p.ride=*ride;
+        for(auto* placement:{&p.ride.start,&p.ride.target}) {
+            const auto item=city_.placements[*placement].item;
+            if(item>=kept.size() || kept[item]==kNoItem) return;
+            *placement=kept[item];
+        }
+        const auto stopItem=[&](std::uint32_t& stop) {
+            const auto found=siteItem.find(stop);
+            if(found==siteItem.end()) return false;
+            stop=found->second; return true;
+        };
+        if(!stopItem(p.destination) || (p.stop!=Transit::kNone && !stopItem(p.stop))) return;
+        if(!p.pendingArrival) {
+            if(!savedLine.contains(p.line)) return;
+            p.line=savedLine.at(p.line);
+        }
+        p.restPaid=rest.paid;
+        for(std::size_t i=0;i<rest.count;++i) {
+            SavedPassenger::Leg leg{rest.legs[i].line,rest.legs[i].from,rest.legs[i].to};
+            if(!savedLine.contains(leg.line) || !stopItem(leg.from) || !stopItem(leg.to)) return;
+            leg.line=savedLine.at(leg.line); p.rest.push_back(leg);
+        }
+        for(const auto& walk:doorWalks_) if(walk.citizen==p.ride.citizen) {
+            SavedPassenger::Walk out;
+            out.walked=walk.walked; out.length=walk.length; out.speed=walk.speed; out.delay=walk.delay; out.stairs=walk.stairs;
+            for(const auto point:walk.points) out.points.push_back({point.x,point.y,point.z});
+            p.walks.push_back(std::move(out));
+        }
+        map.passengers.push_back(std::move(p));
+    };
+    for(std::uint32_t stop=0;stop<transit_->stops().size();++stop)
+        for(const auto& waiting:transit_->stops()[stop].queue) {
+            SavedPassenger p; p.ride.citizen=waiting.citizen; p.line=waiting.line; p.stop=stop;
+            p.destination=waiting.to; p.kind=waiting.kind; p.paid=waiting.paid; p.since=waiting.since;
+            savePassenger(p,waiting.rest);
+        }
+    for(const auto& line:transit_->lines())
+        for(std::uint32_t vehicle=0;vehicle<line.vehicles.size();++vehicle)
+            for(const auto& aboard:line.vehicles[vehicle].aboard) {
+                SavedPassenger p; p.ride.citizen=aboard.citizen; p.line=line.id; p.vehicle=vehicle;
+                p.destination=aboard.to; p.kind=aboard.kind; p.paid=aboard.paid;
+                savePassenger(p,aboard.rest);
+            }
+    for(const auto& pending:transit_->pendingArrivals()) {
+        const auto& arrival=pending.arrival;
+        SavedPassenger p; p.ride.citizen=arrival.citizen; p.line=Transit::kNone;
+        p.pendingArrival=true; p.arrivalHeld=pending.delayed; p.arrivalDelay=pending.left; p.stop=p.destination=arrival.stop;
+        p.kind=citizens_->info(arrival.citizen).kind; p.paid=arrival.used;
+        if(arrival.from) p.arrivalFrom=std::array<float,3>{arrival.from->x,arrival.from->y,arrival.from->z};
+        savePassenger(p,arrival.next);
+    }
+    for(const auto& [person,phase]:pedestrians_->saveWalks()) {
+        const auto saved=citizens_->saveWalking(person.citizen);
+        if(!saved) continue;
+        auto walker=*saved; walker.person=person; walker.phase=phase;
+        if(phase!=2) walker.model=walkerModel(person.model);
+        bool valid=true;
+        for(auto* placement:{&walker.trip.start,&walker.trip.target}) {
+            const auto item=city_.placements[*placement].item;
+            if(item>=kept.size() || kept[item]==kNoItem) { valid=false; break; }
+            *placement=kept[item];
+        }
+        for(auto& leg:walker.journey) {
+            const auto from=siteItem.find(leg.from), to=siteItem.find(leg.to);
+            if(!savedLine.contains(leg.line) || from==siteItem.end() || to==siteItem.end()) { valid=false; break; }
+            leg.line=savedLine.at(leg.line); leg.from=from->second; leg.to=to->second;
+        }
+        if(valid) map.walkers.push_back(std::move(walker));
+    }
+    const auto saveDriver=[&](std::uint32_t id,const Traffic::Car* car) {
+        const auto trip=citizens_->saveDriving(id);
+        if(!trip) return;
+        SavedDriver driver; driver.trip=*trip;
+        for(auto* placement:{&driver.trip.start,&driver.trip.target}) {
+            const auto item=city_.placements[*placement].item;
+            if(item>=kept.size() || kept[item]==kNoItem) return;
+            *placement=kept[item];
+        }
+        driver.model=carModel(car ? car->model : citizens_->drivingModel(id));
+        driver.ownedModel=carModel(citizens_->info(id).car);
+        auto units = carUnits(car ? car->model : citizens_->drivingModel(id));
+        if (units.size() > 1) driver.units = std::move(units);
+        if(driver.model.empty()) return;
+        if(car) {
+            driver.motion=traffic_->saveMotion(car->id);
+            if(!driver.motion) return;
+            driver.tint=car->tint;
+        }
+        map.drivers.push_back(std::move(driver));
+    };
+    for(const auto& car:traffic_->cars())
+        if(!car.service && car.driver!=Traffic::kNone) saveDriver(car.driver,&car);
+    for(const auto driver:traffic_->pendingArrivals()) saveDriver(driver,nullptr);
+    map.citizenSchedules=citizens_->saveSchedules([this](int model){return carModel(model);});
+    map.citizenDrivers=static_cast<std::uint32_t>(citizens_->drivers());
+    for(auto& schedule:map.citizenSchedules)
+        for(auto* placement:{&schedule.trip.start,&schedule.trip.target}) {
+            if(*placement==Citizens::kNowhere) continue;
+            const auto item=city_.placements[*placement].item;
+            *placement=item<kept.size() ? kept[item] : kNoItem;
+        }
+    map.services.emplace();
+    auto& services=*map.services;
+    services.runtime=SavedServices::Runtime{hour_,citizens_->randomState(),traffic_->randomState(),transit_->randomState(),
+        citizens_->realisticTime(),static_cast<std::uint32_t>(citizens_->gameDate()),citizens_->dayLength()};
+    services.clock=clock_; services.fireClock=fireClock_; services.nextCall=nextServiceCall_;
+    services.nextFire=nextFire_; services.forced=fireForced_;
+    services.fireRandom=fireRandom_.state(); services.serviceRandom=serviceRandom_.state();
+    std::unordered_set<std::uint32_t> savedCars;
+    const auto saveServiceCar=[&](std::uint32_t id) {
+        if(savedCars.contains(id)) return true;
+        const auto* car=traffic_->find(id);
+        if(!car) return false;
+        const auto motion=traffic_->saveMotion(id);
+        if(!motion) return false;
+        services.cars.push_back({id,carModel(car->model),*motion,car->tint,car->emergency});
+        savedCars.insert(id); return true;
+    };
+    const auto itemOfPlacement=[&](std::uint32_t placement) {
+        const auto item=city_.placements[placement].item;
+        return item<kept.size() ? kept[item] : kNoItem;
+    };
+    for(const auto& call:serviceCalls_) {
+        const auto& base=serviceBases_[call.base];
+        const auto from=itemOfPlacement(base.placement), target=itemOfPlacement(call.target);
+        if(from!=kNoItem && target!=kNoItem && saveServiceCar(call.car))
+            services.calls.push_back({call.car,from,target,static_cast<std::uint32_t>(base.duty),call.age,call.stopTime,call.returning});
+    }
+    for(const auto& fire:fires_) {
+        SavedServices::Fire saved; saved.building=itemOfPlacement(fire.placement);
+        if(saved.building==kNoItem) continue;
+        saved.id=fire.id; saved.position=fire.position; saved.left=fire.left; saved.age=fire.age;
+        saved.fighting=fire.fighting; saved.dispatched=fire.dispatched;
+        if(fire.dispatched) {
+            saved.station=traffic_->savedSegment(fire.station);
+            for(const auto& [segment,halt]:fire.waiting) saved.waiting.emplace_back(traffic_->savedSegment(segment),halt);
+        }
+        for(const auto id:fire.engines) if(saveServiceCar(id)) saved.engines.push_back(id);
+        services.fires.push_back(std::move(saved));
+    }
+    for(const auto id:returningEngines_) if(saveServiceCar(id)) services.returning.push_back(id);
+    map.strollers.emplace();
+    map.pedestrianRandomState=pedestrians_->randomState();
+    for(const auto& person:pedestrians_->people()) if(person.citizen==Pedestrians::kStroller) {
+        SavedWalker stroller; stroller.trip.citizen=Pedestrians::kStroller;
+        stroller.person=person; stroller.model=walkerModel(person.model);
+        map.strollers->push_back(std::move(stroller));
+    }
+    map.world=world_->save([this](std::uint16_t kind){return kinds_[kind].def->name;});
+    map.citizenIdentities=citizens_->saveIdentities();
+    for(auto& identity:map.citizenIdentities)
+        for(auto* placement:{&identity.home,&identity.work}) {
+            if(*placement==Citizens::kNowhere) continue;
+            const auto item=city_.placements[*placement].item;
+            *placement=item<kept.size() ? kept[item] : kNoItem;
+        }
     return map;
 }
 

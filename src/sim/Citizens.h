@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
+#include "formats/CitizenSchedule.h"
+#include "formats/SavedPassenger.h"
+#include "formats/CitizenIdentity.h"
 #include "game/City.h"
 #include "game/Calendar.h"
 #include "game/CitizenRules.h"
@@ -22,6 +25,7 @@ struct ParkingSpot {
     Vec3 position;
     float yaw = 0;
     bool taken = false;
+    std::uint32_t nativeReference = 0;
 };
 
 /// Everyone who lives in the city. A citizen has a home, perhaps a job and a
@@ -32,6 +36,8 @@ struct ParkingSpot {
 /// its saved games store; docs/formats/grid.md has the measurements.
 class Citizens {
 public:
+    std::uint64_t randomState() const { return random_.state(); }
+    void restoreRandomState(std::uint64_t state) { random_.restoreState(state); }
     /// What the traffic model knows as `model`, and who uses it.
     struct Choice {
         int model = -1; ///< -1: no car
@@ -39,9 +45,10 @@ public:
         Visit duty = Visit::None; ///< set for lorries, deliveries and emergencies
         int citizen = 0;
         unsigned eras = ~0u; ///< bits of the model mask it is for
+        std::uint32_t nativeIndex = 0xffffffffu; ///< original generic choice in script order
     };
     /// Riding: waiting at a stop, or aboard.
-    enum class State : std::uint8_t { Idle, Walking, Driving, ToStop, Riding, FromStop };
+    enum class State : std::uint8_t { Idle, Walking, Driving, ToStop, Riding, FromStop, ToCar, FromCar };
     using Tint = std::function<Vec3(std::uint16_t model, std::uint32_t id)>;
 
     /// Longest walk shown, in a straight line (FUN_100d18f0). Further away a
@@ -66,7 +73,7 @@ public:
     void setModelMask(unsigned mask) { modelMask_ = mask; }
 
     /// Number of car owners that use their car.
-    void setDrivers(std::size_t count);
+    void setDrivers(std::size_t count, bool assignParking = true);
     /// economy.script: the weight of prices follows the economy.
     void setPriceMultiplier(float m) { priceMultiplier_ = m; }
     void step(float seconds, Traffic& traffic, Pedestrians& pedestrians, Transit& transit);
@@ -87,6 +94,9 @@ public:
     void setClock(float hour, const DayInfo& day);
     void clearClock();
     bool realisticTime() const { return realistic_; }
+    long gameDate() const { return date_; }
+    float dayLength() const { return dayLength_; }
+    void restoreClock(float hour, const DayInfo& day) { realistic_=true; hour_=hour; day_=day; }
     /// Seconds of play that many hours of the day last (realistic time).
     float secondsOf(float hours) const { return hoursFrom(hours); }
 
@@ -137,6 +147,28 @@ public:
         bool angry = false; ///< walking away from a stop after waiting too long
     };
     Info info(std::uint32_t citizen) const;
+    std::uint32_t identifier(std::uint32_t citizen) const {
+        const auto id = citizens_.at(citizen).identifier;
+        return id == kNone ? CitizenIdentity::generatedId(citizen) : id;
+    }
+    std::uint32_t characterChoice(std::uint32_t citizen) const { return citizens_.at(citizen).characterChoice; }
+    std::optional<CitizenRide> saveRide(std::uint32_t citizen,bool walking=false, bool driving=false) const;
+    std::optional<CitizenRide> saveDriving(std::uint32_t citizen) const;
+    bool restoreDriving(const CitizenRide& ride, int model, int ownedModel, bool apply=true);
+    bool restoreNativeParking(std::uint32_t citizen, int model, std::uint32_t reference);
+    std::optional<Vec3> parkingPosition(std::uint32_t citizen) const;
+    int drivingModel(std::uint32_t citizen) const { return citizens_.at(citizen).vehicle; }
+    bool restoreRide(const CitizenRide& ride, bool apply=true, bool preserveParking=false);
+    std::optional<SavedWalker> saveWalking(std::uint32_t citizen) const;
+    bool restoreWalking(const SavedWalker& walker,bool apply=true);
+    std::vector<CitizenSchedule> saveSchedules(const std::function<std::string(int)>& modelName) const;
+    bool restoreSchedules(const std::vector<CitizenSchedule>& schedules, std::size_t driverCount,
+                          const std::function<int(const std::string&)>& modelIndex);
+    std::vector<CitizenIdentity> saveIdentities() const;
+    bool restoreIdentities(const std::vector<CitizenIdentity>& identities);
+    bool restoreNativeCitizens(const std::vector<GridMap::NativeCitizen>& citizens, bool restoreOwnership = true);
+    void resetNativeTraffic(bool redrawOwnership = false);
+    static std::optional<CitizenRide> nativeTrip(std::uint32_t id, const GridMap::NativeCitizen& record);
     /// Someone who reached the way into a metro station on foot (`at`, an
     /// entrance) and goes down to the platform, since the last call.
     struct Descent { std::uint32_t citizen = 0; std::uint8_t kind = 0; Vec3 at; };
@@ -183,6 +215,8 @@ private:
     };
     struct Citizen {
         std::uint32_t home = kNone, work = kNone, place = kNone, target = kNone, spot = kNone;
+        std::uint32_t identifier = kNone;
+        std::uint32_t characterChoice = kNone;
         float timer = 0;          ///< seconds until the next departure is allowed
         float eagerness = 0;      ///< uses the car if below the share of drivers
         std::int16_t car = -1;    ///< own car

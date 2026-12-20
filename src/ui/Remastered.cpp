@@ -40,7 +40,7 @@ $dayMinutesText = "Length of a day: ";
 $fixedDayText = "24 min (realistic time)";
 $seasonsText = "Seasons (trees, grass and snow follow the date)";
 $weatherText = "Weather";
-$weatherNames = ["Off (as the original)", "Changing", "Clear", "Cloudy", "Rain", "Storm", "Snow", "Fog"];
+$weatherNames = ["Off (as the original)", "Changing", "Clear", "Cloudy", "Rain", "Storm", "Snow", "Fog", "Partly cloudy", "Overcast"];
 $titleText = "GENERAL";
 $interfaceText = "Interface";
 $worldText = "World";
@@ -65,7 +65,7 @@ if (MAIN.$language == "fr") {
   $fixedDayText = "24 min (temps réaliste)";
   $seasonsText = "Saisons (arbres, herbe et neige suivent la date)";
   $weatherText = "Météo";
-  $weatherNames = ["Désactivée (comme l'original)", "Changeante", "Beau temps", "Nuageux", "Pluie", "Orage", "Neige", "Brouillard"];
+  $weatherNames = ["Désactivée (comme l'original)", "Changeante", "Beau temps", "Nuageux", "Pluie", "Orage", "Neige", "Brouillard", "Éclaircies", "Ciel couvert"];
   $titleText = "GÉNÉRAL";
   $interfaceText = "Interface";
   $worldText = "Monde";
@@ -91,7 +91,7 @@ if (MAIN.$language == "de") {
   $fixedDayText = "24 min (realistische Zeit)";
   $seasonsText = "Jahreszeiten (Bäume, Gras und Schnee folgen dem Datum)";
   $weatherText = "Wetter";
-  $weatherNames = ["Aus (wie das Original)", "Wechselnd", "Klar", "Bewölkt", "Regen", "Gewitter", "Schnee", "Nebel"];
+  $weatherNames = ["Aus (wie das Original)", "Wechselnd", "Klar", "Bewölkt", "Regen", "Gewitter", "Schnee", "Nebel", "Heiter bis wolkig", "Bedeckt"];
   $titleText = "ALLGEMEIN";
   $interfaceText = "Oberfläche";
   $worldText = "Welt";
@@ -117,7 +117,7 @@ if (MAIN.$language == "es") {
   $fixedDayText = "24 min (tiempo realista)";
   $seasonsText = "Estaciones (árboles, hierba y nieve siguen la fecha)";
   $weatherText = "Tiempo";
-  $weatherNames = ["Desactivado (como el original)", "Cambiante", "Despejado", "Nublado", "Lluvia", "Tormenta", "Nieve", "Niebla"];
+  $weatherNames = ["Desactivado (como el original)", "Cambiante", "Despejado", "Nublado", "Lluvia", "Tormenta", "Nieve", "Niebla", "Parcialmente nublado", "Cubierto"];
   $titleText = "GENERAL";
   $interfaceText = "Interfaz";
   $worldText = "Mundo";

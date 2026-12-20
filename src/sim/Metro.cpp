@@ -473,6 +473,17 @@ MetroLayout::Plan MetroLayout::plan(Vec3 from, Vec3 to, Kind kind, int level) co
     struct Step {
         int x, z, back, forward;
     };
+    // The track that the start node already has, as the heights below take it:
+    // underground at whatever depth it lies.
+    const auto startNode = [&](int nx, int nz) -> const Node* {
+        if (kind != Kind::Subway) {
+            const Node* n = node(nx, nz, false, 0);
+            return n && !n->slope && (n->kind == Kind::Mono) == (kind == Kind::Mono) ? n : nullptr;
+        }
+        for (const auto& [k, other] : nodes_)
+            if ((k & 0xFFFFFFFFu) == (key(nx, nz, true, 0) & 0xFFFFFFFFu) && (k >> 32 & 1) && !other.slope) return &other;
+        return nullptr;
+    };
     std::vector<Step> steps;
     int x = sx, z = sz, dx = 0, dz = 0;
     for (int guard = 0;; ++guard) {
@@ -494,6 +505,20 @@ MetroLayout::Plan MetroLayout::plan(Vec3 from, Vec3 to, Kind kind, int level) co
             else dx = sign(tx - x);
         }
         int forward = direction(dx, dz);
+        if (steps.empty() && forward >= 0) {
+            // FUN_100f4790, at the start: on a dead end (a single connection
+            // e, such as the end of a station), a first step 45 or 90 degrees
+            // off it on one side becomes e - 3 and on the other e + 3, so that
+            // the track goes on from the dead end turning by 45 degrees at most.
+            if (const Node* at = startNode(sx, sz); at && std::popcount(at->connections) == 1) {
+                const int e = std::countr_zero(at->connections);
+                const int d = (forward - e) & 7;
+                if (d == 6 || d == 7) forward = (e - 3) & 7;
+                else if (d == 1 || d == 2) forward = (e + 3) & 7;
+                dx = kDx[forward];
+                dz = kDz[forward];
+            }
+        }
         if (back >= 0 && forward >= 0) {
             const int d = (back - forward) & 7;
             if (d == 1 || d == 2) forward = (back - 3) & 7;
@@ -586,7 +611,10 @@ MetroLayout::Plan MetroLayout::plan(Vec3 from, Vec3 to, Kind kind, int level) co
     int run = h[0];
     for (std::size_t i = 0; i < n; ++i) {
         if (!capable(i)) {
-            run = h[i];
+            // FUN_100f2550: a piece joined to a track there (flag 2) gives its
+            // height; one that has no slope model takes the height reached.
+            if (joined[i]) run = h[i];
+            else h[i] = run;
             continue;
         }
         const int before = i ? h[i - 1] : h[i], after = i + 1 < n ? h[i + 1] : h[i];

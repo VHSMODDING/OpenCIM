@@ -155,6 +155,11 @@ public:
     /// sight goes through. Roads and railways of the city are left out.
     /// `ways`: the roads and railways too (renaming a street).
     Simulation::Thing pickThing(float x, float y, bool ways = false) const;
+    /// Under the ground (GSystem.dll FUN_100b8020 with a height given): the
+    /// closest underground item whose box the line of sight goes through, the
+    /// point taken into its cells and at its height. The metro tools lay their
+    /// tracks from there.
+    std::optional<Vec3> pickUnderground(float x, float y) const;
     /// What the player points at: a vehicle, a stop or a building.
     std::shared_ptr<GridThing> pick(float x, float y, bool stopsOnly, int transport = -1);
     /// Size of the main view in window points, if there is one.
@@ -249,6 +254,8 @@ public:
     bool call(script::Interpreter& in, const std::string& name, const std::vector<Value>& args, Value& result) override;
     /// Gives the simulation what the scripts have set.
     void apply();
+
+    void adopt(const SavedWorld& snapshot) { enabled_=snapshot.enabled; compositions_=snapshot.compositions; }
 
 private:
     Grid& grid_;

@@ -48,6 +48,7 @@ Value Grid::get(Interpreter& in, const std::string& name) {
     if (name == "vehicles") return object(world_);
     if (name == "lines") return object(lines_);
     if (name == "timeSpeed") return Value(timeSpeed_);
+    if (name == "hasSavedSchedules") return Value(city_ && !city_->map.citizenSchedules.empty());
     if (name == "disableEvents") return Value(disableEvents_);
     if (name == "realisticTime") return Value(realisticTime_);
     if (name == "holiday") {
@@ -584,7 +585,9 @@ bool Grid::load(Interpreter& in, const std::string& path, std::optional<std::uin
     ran_ = false;
     sim_->setScripted(true); // money, prices and wear are the scripts' business
     std::static_pointer_cast<GridCitizens>(citizens_)->apply();
-    std::static_pointer_cast<GridWorldVehicles>(world_)->apply();
+    const auto worldControl=std::static_pointer_cast<GridWorldVehicles>(world_);
+    if(city_->map.world) worldControl->adopt(*city_->map.world);
+    else worldControl->apply();
     width_ = static_cast<int>(city_->map.width);
     length_ = static_cast<int>(city_->map.depth);
     makeLines();
@@ -677,7 +680,7 @@ void Grid::readClock(Interpreter& in) {
     clockHour_ = static_cast<float>(time.toFloat() / 3600000.0);
     Citizens& citizens = sim_->citizens();
     citizens.setDate(clockDate_, dayLength_);
-    if (!realisticTime_) return;
+    if (!realisticTime_) { citizens.clearClock(); return; }
     // The date runs with the day and night cycle: speed 10000 of the scripts
     // stands for one day in dayLength_ seconds.
     const double scale = 86400.0 / dayLength_ / 10000.0;
@@ -1170,6 +1173,54 @@ Simulation::Thing Grid::pickThing(float x, float y, bool ways) const {
     return whole && (ways || !cityWay(*whole->def)) ? sim_->wholeOf(best) : Simulation::kNothing;
 }
 
+std::optional<Vec3> Grid::pickUnderground(float x, float y) const {
+    const auto ray = sight(x, y);
+    if (!ray || !sim_ || !city_) return std::nullopt;
+    const Vec3 eye = projection()->eye;
+    const float cell = city_->map.cellSize;
+    float nearest = 3000;
+    std::optional<Vec3> best;
+    const auto consider = [&](const Placement& p) {
+        const ObjectDef& def = *p.def;
+        // FUN_100b8020: only the items flagged as underground (0x8000), boxes
+        // at most 0x400 high.
+        if (!def.tunnel) return;
+        const float step = def.generatedDiagonal ? 1.41421356f : 1.0f;
+        const float hx = static_cast<float>(def.width) * step * cell / 2, hz = static_cast<float>(def.length) * step * cell / 2;
+        const float bottom = p.position.y - static_cast<float>(def.negHeight) * cell;
+        const float top = p.position.y + std::max(std::min(static_cast<float>(def.height), 4.0f) * cell, 0.6f);
+        const Vec3 d = eye - p.position;
+        const float c = std::cos(p.yaw), s = std::sin(p.yaw);
+        const float from[3] = {d.x * c - d.z * s, eye.y, d.x * s + d.z * c}, along[3] = {ray->x * c - ray->z * s, ray->y, ray->x * s + ray->z * c};
+        const float low[3] = {-hx, bottom, -hz}, high[3] = {hx, top, hz};
+        float in = 0, out = nearest;
+        for (int a = 0; a < 3; ++a) {
+            if (std::abs(along[a]) < 1e-6f) {
+                if (from[a] < low[a] || from[a] > high[a]) return;
+                continue;
+            }
+            const float t0 = (low[a] - from[a]) / along[a], t1 = (high[a] - from[a]) / along[a];
+            in = std::max(in, std::min(t0, t1));
+            out = std::min(out, std::max(t0, t1));
+        }
+        if (in > out || in >= nearest) return;
+        nearest = in;
+        // The cell where the line enters the box, kept inside the item's
+        // cells; the height is the item's own.
+        const float lx = std::clamp(from[0] + along[0] * in, -hx + cell / 2, hx - cell / 2);
+        const float lz = std::clamp(from[2] + along[2] * in, -hz + cell / 2, hz - cell / 2);
+        best = Vec3{p.position.x + lx * c + lz * s, p.position.y, p.position.z - lx * s + lz * c};
+    };
+    for (const Placement& p : city_->placements)
+        if (sim_->standing(p.item)) consider(p);
+    for (const Simulation::Thing t : sim_->builtThings())
+        if (const auto p = sim_->standing(t)) consider(*p);
+    for (const auto& st : stops_)
+        if (const Simulation::Thing t = sim_->thingOf(st->site); t == (Simulation::kStopThing | st->site))
+            if (const auto p = sim_->standing(t)) consider(*p);
+    return best;
+}
+
 const std::vector<std::pair<std::uint32_t, std::uint32_t>>& Grid::dataOverlay() {
     const auto it = props.find("viewMode");
     const std::int64_t mode = it != props.end() && it->second.isNumber() ? it->second.toInt() : 0;
@@ -1533,6 +1584,11 @@ void GridCitizens::apply() {
 }
 
 bool GridCitizens::call(Interpreter& in, const std::string& name, const Args& a, Value& result) {
+    if (name == "resetTraffic") {
+        if (auto* simulation = grid_.simulation()) simulation->resetNativeTraffic();
+        result = Value();
+        return true;
+    }
     const Simulation* s = grid_.simulation();
     const auto real = [&](std::size_t i) { return static_cast<float>(arg(a, i).toFloat()); };
     if (name == "setPriceSignificance" || name == "setReasonProbability") {
@@ -1584,7 +1640,7 @@ bool GridCitizens::call(Interpreter& in, const std::string& name, const Args& a,
             id = random_.below(static_cast<std::uint32_t>(all));
         } else {
             for (std::uint32_t i = 0; i < all && !id; ++i)
-                if (GridCitizen::idNumber(i) == arg(a, 0).toInt()) id = i;
+                if (s->citizens().identifier(i) == arg(a, 0).toInt()) id = i;
         }
         if (id) result = object(grid_.citizen(*id));
         return true;

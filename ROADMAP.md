@@ -2,6 +2,8 @@
 
 A version is done when its features have been tested with the real game files.
 
+The active completion checklist is in [Stabilisation before 1.0](docs/STABILIZATION.md).
+
 - [x] **0.0.1 Foundation**: build system, game detection, archives, log, tests
 - [x] **0.0.2 Asset Explorer**: format parsers, file explorer, city viewer, command-line tool
 - [ ] **0.1 First City**: faithful look
@@ -33,10 +35,10 @@ A version is done when its features have been tested with the real game files.
   - [x] Original fonts, icons, cursors and interface sounds
 - [ ] **0.8 Compatibility**: game scripts, scenarios, campaigns, original saved games, map editor
   - [x] Single scenarios and the campaign start from the game's menus
-  - [x] A finished scenario leads to the next one of the campaign
+  - [x] A finished scenario leads to the next one of the campaign (Berlin final objective reached through gameplay, saved, resumed and followed by scenario 2)
   - [x] The city grows with its timeline (`.timeline`) at the start and during the game
-  - [ ] Every objective of the scenarios checked by playing: each task starts and its condition is checked without a script error; reaching each one is still to be tried
-  - [ ] Original saved games with their passengers, citizens and vehicles under way
+  - [ ] Every objective of the scenarios checked by playing: each task starts and its condition is checked without a script error; Berlin transport, interconnected lines, modernization, fleet petitions and the final passenger-and-cash objective completed; scenario 4 wage and vehicle-sale objectives completed; 45 pure road-route objectives and seven line-count objective instances also fulfilled by building lines; ten cash-balance objectives fulfilled with company funds and bank loans; other objectives still need gameplay verification
+  - [ ] Original saved games with their passengers, citizens and vehicles under way: all 32 installed native save packages load via the game menu; partial state import validated; native ownership, parking, car-access walks, water routes, dynamic flight geometry and both native helicopters supported; some motion and complete interoperability remain open
   - [x] Map editor (`editor.script`)
     - [x] Stage 1: new map, buildings, props and markers (with their turns and "b" models), bulldozer, renaming, saving (`.grid`, `.dds`, `.scenario`), loading, save and play
     - [x] Stage 2: terrain, water, pavements, fields, ruins, trees

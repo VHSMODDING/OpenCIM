@@ -9,6 +9,7 @@
 #include "core/Text.h"
 #include "game/VehicleCapacity.h"
 #include "game/RealisticCity.h"
+#include "game/Calendar.h"
 
 #include <backends/imgui_impl_opengl3.h>
 #include <backends/imgui_impl_sdl3.h>
@@ -32,6 +33,13 @@ int dayIndex(CivilDate d) {
     constexpr int before[] = {0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334};
     const bool leap = d.year % 4 == 0 && (d.year % 100 != 0 || d.year % 400 == 0);
     return before[std::clamp(d.month, 1, 12) - 1] + d.day - 1 + (leap && d.month > 2 ? 1 : 0);
+}
+
+void illuminateWindows(Atmosphere& atmosphere, float hour, long date, std::string_view region) {
+    const WindowActivity activity = windowActivityAt(hour, dayInfo(date, region), date);
+    atmosphere.windowShare = activity.share;
+    atmosphere.windowParty = activity.party;
+    atmosphere.windowNight = activity.night;
 }
 
 // Remastered night lighting is available throughout the sandbox timeline.
@@ -124,6 +132,7 @@ App::App(AppOptions options) : options_(std::move(options)) {
         if (roundTrip.year != date.year || roundTrip.month != date.month || roundTrip.day != date.day)
             throw std::runtime_error("invalid calendar date for --date");
         screenshotDay_ = dayIndex(date);
+        screenshotDate_ = ui::dayOfDate(date.year, date.month, date.day);
     }
     if (!SDL_Init(SDL_INIT_VIDEO)) fail("cannot initialise SDL");
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 4);
@@ -419,20 +428,26 @@ void App::updateLight(double elapsed) {
     if (!city_) {
         // Asset previews support the same day/night lighting when an hour is
         // explicitly requested (for inspecting DLC vehicle materials).
-        if (remastered_.dayNight && options_.hour >= 0) {
+        if (options_.hour >= 0) {
             render_.light = lightingAt(Location{}, options_.hour);
             render_.atmosphere.windows = render_.atmosphere.headlights = true;
+            illuminateWindows(render_.atmosphere, options_.hour, screenshotDate_.value_or(windowDate_), "");
             illuminateLandmarks(render_.atmosphere, options_.hour, render_.light.darkness, screenshotDay_.value_or(dayOfYear_), landmarkDaySeconds_);
         } else render_.light = {};
     }
     else if (simulation_ && remastered_.changesSky()) {
-        advanceRemastered(*city_, dayIndex(simulation_->company().date()), speed_, elapsed);
+        const CivilDate date = simulation_->company().date();
+        windowDate_ = screenshotDate_.value_or(ui::dayOfDate(date.year, date.month, date.day));
+        advanceRemastered(*city_, dayIndex(date), speed_, elapsed);
         applyRemasteredLighting(city_->location);
         render_.overview = mode_ == Mode::Enhanced;
         finishLight(*city_, elapsed, dayNightOn());
     } else if (dayAndNight_ && mode_ == Mode::Enhanced) {
         render_.light = lightingAt(city_->location, simulation_->hour());
         render_.atmosphere.windows = render_.atmosphere.headlights = true;
+        const CivilDate date = simulation_->company().date();
+        illuminateWindows(render_.atmosphere, simulation_->hour(),
+                          screenshotDate_.value_or(ui::dayOfDate(date.year, date.month, date.day)), city_->location.region);
         illuminateLandmarks(render_.atmosphere, simulation_->hour(), render_.light.darkness, screenshotDay_.value_or(dayIndex(simulation_->company().date())),
                             1440.0f / std::max(1, speed_));
         finishLight(*city_, elapsed, true);
@@ -712,25 +727,6 @@ bool App::drawUiScene(int pixelsW, int pixelsH, float seconds) {
     return true;
 }
 
-namespace {
-
-/// Realistic time: the share of windows lit, as people come home, go to bed
-/// and get up (OpenCiM's own; 0.62 otherwise, the share of the enhanced picture).
-float windowShare(float hour, const DayInfo& day) {
-    constexpr float kHours[] = {0, 1, 3, 5, 6, 7, 8, 9, 16, 18, 20, 22, 23, 24};
-    constexpr float kShare[] = {0.30f, 0.18f, 0.08f, 0.08f, 0.22f, 0.45f, 0.40f, 0.25f, 0.30f, 0.60f, 0.78f, 0.62f, 0.42f, 0.30f};
-    std::size_t i = 1;
-    while (i + 1 < std::size(kHours) && hour > kHours[i]) ++i;
-    const float t = std::clamp((hour - kHours[i - 1]) / (kHours[i] - kHours[i - 1]), 0.0f, 1.0f);
-    float share = kShare[i - 1] + (kShare[i] - kShare[i - 1]) * t;
-    if (day.dayOff() && hour >= 6 && hour < 10) share *= 0.7f;           // a lie-in
-    if (day.holiday == "newYearsEve" && (hour >= 20 || hour < 2)) share = 0.85f;
-    if (day.holiday == "christmasEve" && hour >= 17) share = std::min(0.9f, share + 0.15f);
-    return share;
-}
-
-} // namespace
-
 void App::applyRemasteredLighting(const Location& location) {
     render_.light = dayNightOn() ? lightingAt(location, dayHour_, dayOfYear_) : classicLighting(location);
     render_.fogStart = 300; // the game's engine.script
@@ -743,6 +739,8 @@ void App::applyRemasteredLighting(const Location& location) {
         render_.light = weather_.apply(render_.light);
         Atmosphere& a = render_.atmosphere;
         a.sky = true;
+        a.sunDirection = dayNightOn() ? skySunAt(location, dayHour_, dayOfYear_)
+                                     : render_.light.toSun * (render_.light.darkness > 0.5f ? -1.0f : 1.0f);
         a.clouds = sky.clouds;
         a.rain = sky.rain;
         a.snow = sky.snow;
@@ -759,7 +757,7 @@ void App::applyRemasteredLighting(const Location& location) {
         a.dry = sky.season.dry;
         // A free camera or seasonal foliage alone must keep vanilla lighting.
         a.windows = a.headlights = dayNightOn() || remastered_.weather != RemasteredSettings::WeatherOff;
-        if (clockHour_) a.windowShare = windowShare(dayHour_, day_);
+        if (dayNightOn()) illuminateWindows(a, dayHour_, screenshotDate_.value_or(windowDate_), location.region);
         illuminateLandmarks(a, dayHour_, render_.light.darkness, dayOfYear_, landmarkDaySeconds_);
         // Deep blue overhead by day, dark at night, grey under clouds and in the mist.
         const float day = 1 - render_.light.darkness;
@@ -787,9 +785,9 @@ void App::updateRemastered(double elapsed) {
     const auto grid = ui_ ? ui_->grid() : nullptr;
     if (!grid || !grid->city()) return;
     clockHour_.reset();
+    windowDate_ = grid->clockDate();
     if (grid->realisticTime()) {
         clockHour_ = grid->clockHour();
-        day_ = grid->day();
     }
     advanceRemastered(*grid->city(), gameDayOfYear(), grid->timeSpeed(), elapsed);
 }
@@ -1308,7 +1306,9 @@ int App::takeScreenshot() {
         }
     }
     updateLight();
+    render_.underground = options_.underground;
     stats_ = renderer_->draw(camera_, w, h, options_.renderTime, render_);
+    render_.underground = false;
     const bool ok = saveScreenshot(w, h, options_.screenshot);
     log::info(std::to_string(stats_.instances) + " objects, " + std::to_string(stats_.drawCalls) + " draw calls, " + std::to_string(stats_.triangles) + " triangles");
     return ok ? 0 : 1;

@@ -47,6 +47,8 @@ public:
         state_ ^= state_ >> 27;
         return static_cast<std::uint32_t>((state_ * 0x2545F4914F6CDD1Dull) >> 32);
     }
+    std::uint64_t state() const { return state_; }
+    void restoreState(std::uint64_t state) { if(state) state_=state; }
     float unit() { return static_cast<float>(next() >> 8) / 16777216.0f; } ///< [0, 1)
     float range(float a, float b) { return a + (b - a) * unit(); }
     std::uint32_t below(std::uint32_t n) { return static_cast<std::uint32_t>((std::uint64_t(next()) * n) >> 32); }

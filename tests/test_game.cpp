@@ -404,6 +404,64 @@ TEST_CASE("the editor's ground tools follow the engine's rules") {
     CHECK((a(14, 24) & terrain::kWater) != 0); // its own corner is still deep
 }
 
+TEST_CASE("window occupancy falls overnight and rises again before dawn") {
+    const DayInfo monday = dayInfo(ui::dayOfDate(2024, 1, 8), "france");
+    const auto share = [&](float hour) { return windowActivityAt(hour, monday).share; };
+    CHECK(share(20) > .8f);
+    CHECK(share(20) > share(22));
+    CHECK(share(22) > share(0));
+    CHECK(share(0) > share(2));
+    CHECK(share(2) > share(4));
+    CHECK(share(4) < .05f);
+    CHECK(share(7) > share(5));
+    CHECK(share(7) > .5f);
+    CHECK(share(24) == doctest::Approx(share(0)));
+    CHECK(share(-1) == doctest::Approx(share(23)));
+}
+
+TEST_CASE("weekend windows stay lit later and party nights survive midnight") {
+    const long fridayDate = ui::dayOfDate(2024, 1, 5);
+    const auto activity = [&](int offset, float hour) {
+        const long date = fridayDate + offset;
+        return windowActivityAt(hour, dayInfo(date, "france"), date);
+    };
+    CHECK(activity(0, 23).share > activity(3, 23).share);
+    CHECK(activity(1, 1).share > activity(3, 1).share);
+    CHECK(activity(2, 1).share > activity(3, 1).share);
+    CHECK(activity(1, 7).share < activity(3, 7).share);
+    CHECK(activity(1, 9).share > activity(1, 7).share);
+    for (int offset : {0, 1}) {
+        CHECK(activity(offset, 23.9999f).share == doctest::Approx(activity(offset + 1, 0).share));
+        CHECK(activity(offset, 23.9999f).night == activity(offset + 1, 0).night);
+        CHECK(activity(offset, 22).party == 1);
+        CHECK(activity(offset + 1, 1).party == 1);
+        CHECK(activity(offset + 1, 3).party > 0);
+        CHECK(activity(offset + 1, 4).party == 0);
+    }
+    CHECK(activity(0, 19).party == 0);
+    CHECK(activity(2, 22).party == 0); // Sunday evening precedes a workday.
+    CHECK(activity(3, 1).party == 0);
+    CHECK(activity(2, 23.9999f).share == doctest::Approx(activity(3, 0).share));
+}
+
+TEST_CASE("window schedules remain bounded through the week and respect the New Year date") {
+    for (int weekday = 0; weekday < 7; ++weekday) {
+        DayInfo day;
+        day.weekday = weekday;
+        for (int minute = 0; minute < 1440; ++minute) {
+            const auto activity = windowActivityAt(static_cast<float>(minute) / 60, day);
+            CHECK(activity.share >= 0);
+            CHECK(activity.share <= 1);
+            CHECK(activity.party >= 0);
+            CHECK(activity.party <= 1);
+        }
+    }
+    const long eve = ui::dayOfDate(2024, 12, 31);
+    CHECK(windowActivityAt(1, dayInfo(eve, "france")).share < .2f);
+    CHECK(windowActivityAt(23, dayInfo(eve, "france")).share >= .85f);
+    CHECK(windowActivityAt(1, dayInfo(eve + 1, "france")).share >= .85f);
+}
+
 TEST_CASE("animated signs exclude residential windows and unrelated glowing objects") {
     CHECK(signProfile("addons/tokyo/ad-props/wall_ad01.object", true) == SignProfile::Billboard);
     CHECK(signProfile("metro/objects/ad-props/roofad01.object", true) == SignProfile::Billboard);

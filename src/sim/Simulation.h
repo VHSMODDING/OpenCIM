@@ -67,6 +67,7 @@ public:
     void update(float seconds);
     /// Number of citizens who drive. Only some are on the road at a time.
     void setDrivers(std::size_t count);
+    void resetNativeTraffic();
     /// Share of the car owners who drive for economy.script's carMultiplier.
     float driverShare(float carMultiplier) const;
     static constexpr float kRealisticWalk = 800; ///< metres walked in view, realistic city
@@ -304,8 +305,9 @@ public:
     /// Items of the map taken away since the start, to hide: replaced tracks, trees.
     const std::vector<std::uint32_t>& removedItems() const { return removedItems_; }
     /// The city as it stands now, for a saved game: what was built and taken
-    /// away, the stops and their names, the lines and their vehicles. The people
-    /// and the traffic are not kept (assumed acceptable: the city fills again).
+    /// away, stops and their names, lines and their vehicles' history/motion.
+    /// Static citizen identities, queues and aboard passengers are retained;
+    /// citizen walks and driving trips are retained; idle plans are not yet kept.
     /// The constructor brings its lines back.
     GridMap saveMap() const;
     void setLineActive(std::uint32_t line, bool active) { transit_->setActive(line, active, *traffic_); }
@@ -375,6 +377,19 @@ private:
     /// The fire engine of the era (the first of game.script's list that runs then).
     std::uint16_t fireEngineModel() const;
     void loadLines();
+    void restorePassengers();
+    void restoreWalkers();
+    void restoreDrivers();
+    std::vector<std::string> carUnits(int model) const;
+    void restoreNativeDrivers(const std::vector<GridMap::NativeCitizen>& citizens);
+    void restoreNativePassengers();
+    void restoreNativeWalkers();
+    std::optional<VehicleMotion> nativeMotion(const GridMap::NativeVehicle& vehicle, std::uint32_t destination, float halt, RoadNetwork::Way way, std::uint32_t variety);
+    void restoreNativeLines();
+    void restoreNativeWorld();
+    bool nativeTrafficRestored_ = false;
+    void restoreServices();
+    WorldVehicles::Composition worldComposition(const std::vector<std::string>& names);
     void closeMonth();
     void collectAgents();
     float density(float x, float z) const; ///< share of built ground around, 0 to 1

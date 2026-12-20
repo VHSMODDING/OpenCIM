@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
+#include "formats/SavedPassenger.h"
+#include "formats/VehicleHistory.h"
 #include "sim/RoadNetwork.h"
 #include "sim/Traffic.h"
 
@@ -23,6 +25,8 @@ namespace ocim {
 /// long people take to board is this project's own choice.
 class Transit {
 public:
+    std::uint64_t randomState() const { return random_.state(); }
+    void restoreRandomState(std::uint64_t state) { random_.restoreState(state); }
     static constexpr std::uint32_t kNone = 0xFFFFFFFF;
     /// A stop's catchment area, the most one walks to it in a straight line
     /// (FUN_10119070 sets 100 m for bus and tram stops, 150 m for the others;
@@ -130,7 +134,7 @@ public:
         Journey rest{}; ///< lines to take after this one
         std::uint8_t paid = 0; ///< kinds of line taken so far, this one included
     };
-    struct Vehicle {
+    struct Vehicle : VehicleHistory {
         std::uint32_t id = 0;        ///< never given twice
         std::uint16_t type = 0;
         std::uint32_t car = kNone;   ///< in Traffic, none while it waits for room on the road
@@ -140,18 +144,9 @@ public:
         float timer = 0, exchange = 0;
         float stood = 0;             ///< seconds since it stopped there
         std::vector<Passenger> aboard;
-        std::size_t carried = 0;
-        float condition = 1;         ///< 1 when new
-        double metres = 0;           ///< driven since it was bought
-        std::int64_t earned = 0, earnedLastMonth = 0; ///< cents
         bool failing = false;        ///< breaks down at the next stop
         float broken = 0;            ///< seconds until it is repaired
-        int breakdowns = 0;
-        /// Maintenance level of its kind (0 to 100) for the realistic wear,
-        /// as the game's scripts gave it; below 0: not given, 50 is used.
-        float upkeep = -1;
-        double monthStart = 0;       ///< metres at the start of the month
-        double worn = -1;            ///< realistic wear left, in metres; below 0: not known (Company::realisticWear)
+
     };
     /// From one stop of a line to the next.
     struct Hop {
@@ -263,6 +258,13 @@ public:
     void shorten(std::uint32_t line, std::size_t index);
     /// Puts a line back as it was before a stop was tried on it.
     void restore(std::uint32_t line, std::vector<std::uint32_t> stops, bool closed);
+    bool restoreVehicleMotion(std::uint32_t line, std::size_t index, const VehicleMotion& state, Traffic& traffic);
+    bool restoreNativeVehicle(std::uint32_t line, std::size_t index, std::uint32_t stop, float timer,
+                              const std::optional<VehicleMotion>& motion, Traffic& traffic);
+    void resetNativeTraffic(Traffic& traffic, const std::vector<GridMap::SavedLine>& saved);
+    void restoreLineHistory(std::uint32_t id,bool closed,bool serviceOpen,std::optional<float> ticket,
+                            std::size_t carried,std::size_t changed,double waited,std::map<std::uint32_t,Line::Use> use);
+    void restoreVehicleHistory(std::uint32_t line, std::size_t index, const VehicleHistory& history);
     /// FUN_10119b90: two stops change places.
     void swapStops(std::uint32_t line, std::size_t a, std::size_t b);
     /// Its vehicles go to the depot.
@@ -319,8 +321,11 @@ public:
     static float distance(Vec3 a, Vec3 b) { return std::sqrt((a.x - b.x) * (a.x - b.x) + (a.z - b.z) * (a.z - b.z)); }
     /// A citizen has come to the first stop of a journey.
     void wait(std::uint32_t citizen, std::uint8_t kind, const Journey& journey);
+    bool restorePassenger(const SavedPassenger& passenger, bool apply=true);
     void step(float seconds, Traffic& traffic);
     /// Who got off, and who does not want to wait any longer, since the last call.
+    struct PendingArrival { Arrival arrival; float left=0; bool delayed=false; };
+    std::vector<PendingArrival> pendingArrivals() const;
     std::vector<Arrival> takeArrivals() { return std::exchange(arrivals_, {}); }
     std::vector<std::uint32_t> takeDeserters() { return std::exchange(deserters_, {}); }
     /// Among the deserters, those whose patience ran out, and the stop they
@@ -400,10 +405,7 @@ private:
     std::vector<Boarding> boardings_;
     std::vector<DoorUse> doorUses_;
     std::vector<DoorEvent> doorEvents_;
-    struct Held {
-        Arrival arrival;
-        float left = 0;
-    };
+    using Held=PendingArrival;
     std::vector<Held> held_;
     std::vector<Vec3> entrances_;
     std::vector<std::uint32_t> raised_;

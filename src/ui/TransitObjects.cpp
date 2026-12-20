@@ -606,7 +606,7 @@ Value GridCharacter::get(Interpreter& in, const std::string& name) {
 bool GridCharacter::call(Interpreter& in, const std::string& name, const Args& a, Value& result) {
     if (name == "getID") {
         // The citizen's number, as for names and portraits; a passer-by has its walk's.
-        result = Value(citizen != Pedestrians::kStroller ? GridCitizen::idNumber(citizen) : static_cast<std::int64_t>(serial));
+        result = Value(sim() && citizen < sim()->citizens().count() ? static_cast<std::int64_t>(sim()->citizens().identifier(citizen)) : static_cast<std::int64_t>(serial));
         return true;
     }
     if (name != "getCitizen") return GridThing::call(in, name, a, result);
@@ -621,7 +621,7 @@ std::shared_ptr<GridThing> GridCitizen::carrier() {
     using State = Citizens::State;
     const State state = sim()->citizens().info(id).state;
     if (state == State::Idle) return nullptr;
-    if (state == State::Walking || state == State::ToStop || state == State::FromStop) return grid()->walkerOf(id);
+    if (state == State::Walking || state == State::ToStop || state == State::FromStop || state == State::ToCar || state == State::FromCar) return grid()->walkerOf(id);
     if (state == State::Driving) return grid()->carOf(id);
     for (const auto& line : sim()->transit().lines())
         for (const auto& v : line.vehicles)
@@ -650,7 +650,7 @@ bool GridCitizen::call(Interpreter& in, const std::string& name, const Args& a, 
     const auto building = [&](std::uint32_t p) { return p == Citizens::kNowhere ? Value() : object(grid()->building(p)); };
     result = Value();
     if (name == "getID") {
-        result = Value(idNumber(id));
+        result = Value(static_cast<std::int64_t>(s->citizens().identifier(id)));
     } else if (name == "getClass") {
         result = count(info.kind);
     } else if (name == "getState") {
@@ -660,6 +660,8 @@ bool GridCitizen::call(Interpreter& in, const std::string& name, const Args& a, 
         if (info.state == State::Walking) state = 16;
         else if (info.state != State::Idle) state = 48;
         if (info.state == State::Driving) state = 32;
+        if (info.state == State::ToCar) state = 0x120;
+        if (info.state == State::FromCar) state = 0x220;
         result = whole(ride ? 48 : state);
     } else if (name == "getStart") {
         result = building(ride ? ride->start : info.start);

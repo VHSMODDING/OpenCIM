@@ -4,7 +4,6 @@
 #include "app/CompanyPanel.h"
 #include "app/LinePanel.h"
 #include "app/Soundscape.h"
-#include "game/Calendar.h"
 #include "game/City.h"
 #include "game/GraphicsSettings.h"
 #include "game/Weather.h"
@@ -37,6 +36,7 @@ struct AppOptions {
     /// Metro to build before a screenshot: "ground|subway|elevated,x,z,x,z" for
     /// tracks, "station NAME,x,z,quarter turns" for a station; ';' between them.
     std::vector<std::string> metro;
+    bool underground = false; ///< the screenshot shows the underground view
     int width = 1440, height = 900;
     bool benchmark = false;  ///< time the drawing of the map at several heights, then exit
     std::string graphics;    ///< settings for screenshots and benchmarks, as in settings.script
@@ -131,10 +131,11 @@ private:
     float dayHour_ = 8.5f;          ///< the clock of the day and night, 0 to 24
     int dayOfYear_ = 180;
     std::optional<int> screenshotDay_;
+    std::optional<long> screenshotDate_;
+    long windowDate_ = 0;
     float landmarkDaySeconds_ = 1440;
     /// Realistic time: the hour of the game's own clock, which the light then follows.
     std::optional<float> clockHour_;
-    DayInfo day_;                   ///< realistic time: the kind of day
     bool dayNightOn() const { return remastered_.dayNight || clockHour_.has_value(); }
     bool uiCityDrawn_ = false; ///< the city was drawn in this frame
 

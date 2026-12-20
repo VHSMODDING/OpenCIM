@@ -1692,3 +1692,108 @@ Still open:
 - `getTextHeight` still counts the lines wrapped in the control's width: the petition panel sizes its text with it (*assumed*: 0x100a80a0 also asks the font, and how it knows the width was not found).
 - Checks: new installation test (a 100-wide control as the ticker, widened to more than 200 pixels, then one line). Full suite: everything passes except the London city trains check (`rails <= 2`, 4 found): the city's trains use neither the text measure nor the wear.
 - Still open: the yellow square shown when a citizen gives a task was not reproduced yet.
+
+### 2026-12-20 - World vehicle collision bodies follow the rendered units
+
+- Reproduced four train overlaps in London's existing installation test. Collision bodies followed the rail curve while rendered carriages are rigid between their bogie poses. Body sampling now uses the same unit poses as rendering, including reversed units and pitch.
+- The existing 600-second checks now report zero train overlaps in London, Amsterdam and scenario 1, without relaxing their thresholds. Boat and road checks remain within their existing limits. Unit suite passes.
+- The broader completion checklist is tracked in `docs/STABILIZATION.md`; scenario gameplay, full saves and platform validation remain open.
+
+### 2026-12-20 - Preserve vehicle history in OpenCiM saves
+
+- Vehicle records optionally carry the versioned OpenCiM chunk `0x4f435602`, version 1: exact condition, double-precision mileage, realistic wear, maintenance, month-start mileage, both earnings counters, carried count and breakdown count. Original maps without the extension retain their old loading behaviour. Invalid numeric histories are rejected.
+- Format round-trip tests cover precise mileage, negative earnings and old records. The real-game tram line save/load test restores the history, then verifies that the tram continues to run (75 assertions pass). This is vehicle history persistence, not full in-flight traffic or citizen restoration.
+
+### 2026-12-20 - Resume OpenCiM line vehicles between stops
+
+- Added versioned vehicle chunk `0x4f435603` for service vehicle motion: current path, remaining route, progress, speed, reversal, stop/exchange/breakdown timers and pending arrivals. Segment geometry is remapped after rebuilding the network; unresolved geometry logs a warning and retains the old stop-based restart.
+- Synthetic tests check continued movement, remapping reordered graph indices, pending arrival delivery and invalid-state rejection. The installation tram test compares all unit poses immediately after reload (under 1 mm) and exact speed, then checks continued circulation. Citizen traffic, passenger identities and original-game in-flight records are not yet restored.
+
+### 2026-12-20 - Preserve citizen identities before restoring passengers
+
+- Added versioned OpenCiM identity table `0x4f435701`: population, citizen category, home, workplace and job duty, in citizen-ID order. Building references are remapped through saved items; free workplace slots are reconstructed in linear time from restored assignments. Legacy maps without this table retain their old loading behaviour.
+- Verified the Berlin tram save/load round trip across all 30,255 citizens: same categories and home/work positions after item renumbering, plus resumed tram motion. Format tests reject invalid categories and references. Static identities are now retained; plans, journeys, private car ownership, passengers and queues remain open.
+
+### 2026-12-20 - Restore queued and aboard passengers in OpenCiM saves
+
+- Added versioned root chunk `0x4f435702` for aboard passengers and queues, with stable citizen identity, trip endpoints, remaining plan, destination, transfer legs, paid-ticket masks and waiting duration. Lines and stops are remapped after loading; citizen/route validation occurs before either side is applied.
+- The real Berlin tram round-trip test restores an explicitly queued passenger (137.25 s waiting) and an aboard passenger with a transfer, checks their preserved states, then verifies both arrive at the intended workplace. The same test still checks all 30,255 citizen identities and the tram pose/speed. Unit tests cover round trips, fares, transfers, duplicate citizens, bad references and nonfinite waiting times.
+- Private cars, walks, door transitions, pending arrival notifications and original-game in-flight state remain open.
+
+### 2026-12-20 - Preserve door walks and pending passenger arrivals
+
+- Passenger extension version 2 retains ready arrivals, held arrivals with their remaining delay/exit point, and short boarding/alighting/exit-stair walks with their exact paths and progress. An expired hold remains distinct from a ready notification, preserving the Citizens/Transit update order. Version 1 remains readable.
+- Verified a real scenario-1 bus-door snapshot/reload with identical paths/progress; synthetic tests cover a 2.5-second hold, an expired zero-second hold and notification consumption exactly once. The tram save/load test now covers four rider states and their final destinations (128,480 assertions pass). Unit suite and whitespace checks pass.
+- General walks, stop-access walks, private cars and original-game in-flight records remain open.
+
+### 2026-12-20 - Preserve citizen walks and stop-access journeys
+
+- Added versioned OpenCiM walking chunk `0x4f435703`, preserving citizen trip/plan, ordinary/to-stop/from-stop state, model name, position, animation, remaining pavement cells, kerb waiting, steering state and connection/ticket metadata. Pending searches and ready arrivals retain their update phase. Saving waits for searches but does not settle them or advance the simulation.
+- Synthetic tests compare active and pending-search walks step by step and verify arrival delivery once. The real tram save/reload checks all saved walker poses, animations, paths and logical states (133,362 assertions). A native bus-door snapshot includes 356 ordinary walkers, 23 walking to a stop and one walking from a stop; state and connection checks pass (2,043 assertions). Unit suite passes.
+- Private driving, idle citizens' plans, decorative strollers and native original-game in-flight save blocks remain open.
+
+### 2026-12-20 - Preserve citizen driving trips
+
+- Versioned root chunk `0x4f435704` preserves the driver trip, owned and current model names, tint and existing geometry-based motion record, or a pending road arrival. Traffic restores a non-service car with the original citizen identity. Reservations are reacquired on update.
+- Berlin round trip restores 674 road vehicles including the tram, with checks of driver identity, model, route, progress, speed and tint (140,099 assertions pass). Synthetic test verifies a restored private driver arrives exactly once. Unit suite passes.
+- Idle schedules, parked cars, autonomous service/world vehicles and native save records remain open.
+
+### 2026-12-20 - Preserve citizen schedules and parked cars
+
+- Added root chunk `0x4f435705` for idle plans, present/target buildings, timers, model ownership and use, eagerness, parking geometry and driver count. Restores parking assignments without duplicates after restoring active trips. The initial traffic warm-up is skipped for snapshots with schedules.
+- Berlin round trip verifies all 30,255 schedules, 2,897 drivers and 622 occupied parking places, with the existing motion and passenger checks (435,657 assertions). Unit suite passes. Autonomous traffic, decorative strollers, global simulation state and original save blocks remain open.
+
+### 2026-12-20 - Preserve world vehicles and decorative walkers
+
+- Added root chunks `0x4f435706` and `0x4f435707`: autonomous train/airplane/boat routes, units, motion, dwell, flight phase, spawning compositions and random state; decorative walker poses, models and pedestrian random state. UI world controls adopt the saved compositions and enabled flag.
+- London integration after 600 seconds checks the saved world unit positions, model compositions, route and progress, and decorative walkers (5,799 assertions pass). Unit suite passes. Emergency/service vehicles, global simulation state and original-game save blocks remain open.
+
+### 2026-12-20 - Preserve emergency services, line statistics and simulation runtime
+
+- Added versioned root chunk `0x4f435708` for service/emergency vehicles, calls, fires, returning engines, clocks and random states; later versions retain the hour and citizen clock mode. Routes and item references resolve against the rebuilt city.
+- Added line child chunk `0x4f435302` for explicit fares, closed/service state, passenger/transfer counts and per-stop waiting statistics. Older formats retain their previous loading behaviour.
+- Berlin tram and fire-response round trips pass together (436,170 assertions); the first full local installation and unit suite passes in 466.94 s.
+
+### 2026-12-20 - Visual and distribution recheck
+
+- Refined church glass with coloured medallions, lead seams and distance filtering; increased night ambient slightly. The asset preview now honours an explicit screenshot hour.
+- Inspected new captures with installed content at noon and 23:00 in London, plus Buckingham Palace, the Gothic church and the tram 11 DLC model. These are samples of the full rendering validation.
+- Built and verified a local Apple Silicon application bundle and ZIP with the release workflow layout, ad-hoc signature and minimum deployment target 15.0. Documented the existing content interface and added coverage for conditional patches in the archive tests.
+
+### 2026-12-20 - Native save records and campaign continuation
+
+- Checked the original installed scenario records (902,639 citizens, 48,508 vehicles, 33,795 walkers). Native citizen identifiers and idle schedules, connected road vehicle states, line vehicles, passenger queues, onboard riders and pedestrian poses are partially restored. Remaining paths use the existing route search; original parking and unresolved motion states remain incomplete. The original campaign warm-up script resets imported traffic when preparing a fresh scenario.
+- Berlin's transport petition is fulfilled using the original scenario and line scripts. Its reward, active line, vehicle and completed objective survive an actual GS save and reload through the original menu (42 assertions).
+- Rendered all 49 installed maps at noon and 23:00 and audited 965 window atlases without processing failures. Build and tests verified under Rosetta, with a London screenshot; Windows application, CLI and tests cross-compiled. Intel and Linux packaging workflows added. Runtime checks on native Intel Macs, Windows, Linux and Steam Deck are pending.
+
+### 2026-12-20 - Native player-save continuation and objective completion
+
+- Read native character and owned-car indices directly from the original ordered script lists; checked all 902,639 native citizens and 5,518 vehicle-unit links. Reserved native street and garage parking, including motorcycle and scooter parked variants; restored car-access walks, elapsed queue waiting time and articulated private vehicle compositions. Identity, walker, schedule and driver extensions remain backward readable.
+- Matched more connected native road segments (Berlin 919/1,035 and London 1,252/1,459 drivers). Original autonomous trains are only partially restored; native aircraft and water routes remain unresolved.
+- Completed 45 pure road-route objectives through built working lines across the twelve campaigns, plus connected lines, fleet expansion, modernization, salary and vehicle-sale objectives; retained the original callbacks and reward handling.
+- Full intermediate suite passed (223 tests, 1,428,208 assertions); latest traffic, collision, native state and Berlin objective tests passed (1,098,707 assertions).
+
+### 2026-12-20 - Original route directions, waterways and flight geometry
+
+- The saved segment list leads towards the citizen's destination; the adjacent reference in the fixed header is towards the rear. Forward adjacency is now matched against the rebuilt network. Berlin resumes 1,019/1,035 native drivers and London 1,435/1,459. Same-segment linked-unit distances confirm the positive forward coordinate.
+- All 11,000 native water-route reference pairs match the generated waterways in reverse insertion order. Berlin's seven and London's three native boats are resumed. The 11,201 original dynamic aircraft path records provide endpoints, conjugate quaternions, lengths and speed limits; native flight paths are restored and retained in world extension v2. Berlin resumes 12/14 native trains and 1/2 aircraft, London 18/29 trains and 1/1 aircraft. Some world and private routes remain unresolved.
+- The 32 original packages loaded through the game menu following the road direction correction. The remaining package and regression checks include the new water and flight geometry.
+
+- Final menu test: all 32 native packages load; 24,678/25,661 drivers, all 16,411 parked vehicles, 215/407 autonomous trains, 293/301 boats and 37/51 aircraft resumed. The package and native state integration test passes 1,121,403 assertions, including water reference connectivity and aircraft save/reload. Scenario tests complete 45 route objectives and seven line-count objective instances through real line construction (429 assertions), along with the additional fleet, modernization and company actions already validated.
+
+### 2026-12-20 - Native train entries, helicopter continuation and financial objectives
+
+- Matched train tail tracks to the locomotive and consist length, including the original negative offsets of units still outside the starting lane. All 32 native packages still load. Restored 314/407 autonomous trains (24/29 in London 1990), 24,678/25,661 drivers, 16,411/16,411 parked vehicles, 293/301 boats and 37/51 autonomous aircraft. The direct native and package tests passed 1,121,405 assertions. A further direct test checked the positions, speeds and compositions of restored world vehicles after an OpenCiM save/reload.
+- Restored both original scenario 6 helicopters in mid-flight to within 0.13 m of their native positions, with their recorded speed. The test verifies position and speed after a save/reload and continued flight.
+- Achieved all ten pure cash-balance objectives through the original company and bank panel, 45 road-route objectives and seven line-count objectives across the twelve scenarios. Berlin's final objective succeeded through 125 real passenger arrivals and the required cash balance, and remained completed after reload. Accepting the original end-of-scenario petition starts the second campaign scenario (92 assertions). The 149 unit tests and targeted vehicle collision test passed.
+
+### 2026-12-20 - Subway tunnels join the stations, underground view as the engine draws it
+
+- Tunnels refused to join a station's end. Checked in GSystem.dll and fixed three differences:
+  - FUN_100f4790, at the start of a drag on a dead end (a station's end) with connection e: a first step 45 or 90 degrees off it becomes e - 3 or e + 3, so the track leaves the dead end turning by 45 degrees at most. OpenCiM kept the raw direction towards the pointer and refused the 90 degree turn.
+  - FUN_100f2550, forward pass: a piece without a slope model takes the height reached, a piece joined to an existing track gives its own. OpenCiM let the free end keep the tool's depth, so a tunnel leaving a station towards another level was refused ("cannot reach the height").
+  - FUN_100b8020 with a height given: under the ground the track tool first takes the underground item under the pointer (its cells, its height), then the plane of the tool's depth (`Grid::pickUnderground`).
+- Arriving at 90 degrees onto a dead end stays refused, as in the engine (no piece has those connections).
+- Underground view: roads and buildings are not drawn there and the ground has holes under fully covered cells (FUN_100d6ab0, 0xf00), through which the engine shows the viewport's clear colour 0xFF373028 (engine.script). OpenCiM showed the fog colour, so roads and buildings appeared as glowing white shapes. The clear colour is now the engine's brown under the ground.
+- Checked with a scratch exploration on Berlin (two stations, both ends, 8 directions, levels -2/-3/-4, both drag directions): every drag leaving a station now passes, except through the station itself or under water. Ramp `metro_subway_ground`: tunnels leave and reach its underground end; ground tracks from its ground end; elevated tracks from a ground dead end and into it climb and come down by 0x80 a piece; a subway track under a ground end does not join it.
+- New installation tests: the subway tool in the original interface lays a tunnel from a station's end pointed at its own depth while the tool is one level above (fails without the start rule), and tunnels leave a station towards the three depths in five directions with slopes of at most 0x80. `opencim --underground` takes screenshots of the underground view.

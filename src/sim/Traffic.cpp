@@ -10,6 +10,12 @@
 namespace ocim {
 namespace {
 
+VehicleMotion::Segment segmentKey(const RoadNetwork::Segment& s) {
+    return {s.from.x,s.from.y,s.from.z,s.to.x,s.to.y,s.to.z,
+            s.fromTangent.x,s.fromTangent.y,s.fromTangent.z,
+            s.toTangent.x,s.toTangent.y,s.toTangent.z,static_cast<float>(s.way)};
+}
+
 constexpr float kLookAhead = 80;     // metres
 constexpr float kStandingGap = 1.8f; // metres between bumpers
 constexpr float kBraking = 8;        // m/s^2
@@ -34,6 +40,7 @@ Traffic::Traffic(const RoadNetwork& network, std::vector<Model> models, std::uin
 }
 
 void Traffic::grow() {
+    restoreSegments_.clear();
     head_.resize(network_.segments().size(), kNone);
     holders_.resize(network_.lanes().size());
     queues_.resize(network_.lanes().size());
@@ -204,6 +211,62 @@ std::uint16_t Traffic::addModel(Model model) {
     longest_ = std::max(longest_, lengths_.back());
     models_.push_back(std::move(model));
     return static_cast<std::uint16_t>(models_.size() - 1);
+}
+
+std::optional<VehicleMotion> Traffic::saveMotion(std::uint32_t id) const {
+    const Car* car = find(id);
+    if (!car || (!car->service && car->driver == kNone)) return std::nullopt;
+    VehicleMotion state;
+    for (const auto segment : car->path) state.path.push_back(segmentKey(network_.segments()[segment]));
+    for (const auto segment : car->route) state.route.push_back(segmentKey(network_.segments()[segment]));
+    state.at = static_cast<std::uint32_t>(car->at); state.planned = static_cast<std::uint32_t>(car->planned);
+    state.s=car->s; state.speed=car->speed; state.halt=car->halt; state.waiting=car->waiting;
+    state.stalled=car->stalled; state.age=car->age; state.load=car->load;
+    state.halted=car->halted; state.reversed=car->reversed; state.throughTurn=car->throughTurn;
+    return state;
+}
+
+VehicleMotion::Segment Traffic::savedSegment(std::uint32_t segment) const {
+    return segmentKey(network_.segments().at(segment));
+}
+
+std::uint32_t Traffic::resolveSegment(const VehicleMotion::Segment& key) {
+    if(restoreSegments_.empty())
+        for(std::uint32_t i=0;i<network_.segments().size();++i)
+            restoreSegments_.try_emplace(segmentKey(network_.segments()[i]),i);
+    const auto found=restoreSegments_.find(key);
+    return found==restoreSegments_.end() ? kNone : found->second;
+}
+
+std::uint32_t Traffic::restoreMotion(std::uint16_t model, const VehicleMotion& state, std::uint32_t driver, Vec3 tint, bool emergencyService, bool emergency) {
+    if (model >= models_.size() || state.at >= state.path.size() || state.route.empty() || state.planned > state.route.size()) return kNone;
+    if (restoreSegments_.empty())
+        for (std::uint32_t i=0; i<network_.segments().size(); ++i)
+            restoreSegments_.try_emplace(segmentKey(network_.segments()[i]),i);
+    Car car;
+    const auto remap = [&](const auto& keys, auto& ids) {
+        for (const auto& key : keys) {
+            const auto found=restoreSegments_.find(key);
+            if (found==restoreSegments_.end()) return false;
+            ids.push_back(found->second);
+        }
+        return true;
+    };
+    if (!remap(state.path,car.path) || !remap(state.route,car.route)) return kNone;
+    if (!std::isfinite(state.s) || state.s < 0 || state.s > network_.segments()[car.path[state.at]].length + 0.1f ||
+        !std::isfinite(state.speed) || state.speed < 0) return kNone;
+    car.driver=driver; car.model=model; car.id=nextId_++; car.service=driver==kNone; car.tint=tint;
+    car.emergencyService=emergencyService; car.emergency=emergency;
+    car.at=state.at; car.planned=state.planned;
+    car.s=state.s; car.speed=state.speed; car.halt=state.halt; car.waiting=state.waiting;
+    car.stalled=state.stalled; car.age=state.age; car.load=state.load;
+    car.halted=state.halted; car.reversed=state.reversed; car.throughTurn=state.throughTurn;
+    cars_.push_back(std::move(car));
+    index(); // Crossing reservations are acquired again by the normal traffic step.
+    // Traffic steps after Transit: a save may fall between arrival and its
+    // consumption by Transit on the next frame. Keep that notification.
+    if(driver==kNone && !emergencyService && state.halted && !state.standing) halts_.push_back(cars_.back().id);
+    return cars_.back().id;
 }
 
 std::uint32_t Traffic::launch(std::uint16_t model, std::uint32_t segment, float halt, Vec3 tint, bool emergency) {

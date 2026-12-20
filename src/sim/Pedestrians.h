@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
+#include "formats/SavedWalker.h"
 #include "game/City.h"
 #include "sim/Agent.h"
 #include "sim/RoadNetwork.h"
@@ -77,25 +78,13 @@ public:
             return kinds;
         }
     };
-    struct Person {
-        std::uint16_t model = 0;
-        int x = 0, z = 0;     ///< cell being walked to
-        int dx = 0, dz = 1;   ///< step that led there
-        Vec3 position;
-        float yaw = 0, phase = 0, side = 0;
-        std::uint32_t citizen = kStroller;
-        std::vector<std::uint32_t> path; ///< cells still to reach, last first
-        float waited = 0;                ///< seconds at the kerb
-        float age = 0;                   ///< seconds since setting out
-        std::uint32_t serial = 0;        ///< the same as long as the walk lasts
-        float heading = 0;               ///< yaw towards the goal below
-        float aimX = 1e30f, aimZ = 1e30f; ///< goal the heading was worked out for
-    };
+    using Person=PedestrianMotion;
 
     Pedestrians(Pavements pavements, std::vector<Model> models, std::vector<float> cellWeights, std::uint64_t seed);
     ~Pedestrians();
     /// The eras of the people who set out from now on.
     void setModelMask(unsigned mask) { modelMask_ = mask; }
+    void setNativeModels(std::vector<int> models) { nativeModels_ = std::move(models); }
     /// Number of passers-by without a destination.
     void setStrollers(std::size_t count);
     /// Sends a citizen from one building to another. False without a way.
@@ -111,6 +100,14 @@ public:
     std::vector<std::uint32_t> takeArrivals() { return std::exchange(arrivals_, {}); }
 
     const std::vector<Person>& people() const { return people_; }
+    std::vector<std::pair<Person,std::uint8_t>> saveWalks() const;
+    bool restoreStroller(const Person& person);
+    bool resumeNativeWalk(std::uint32_t citizen, std::uint16_t model, Vec3 position, float yaw, Vec3 destination);
+    bool resumeNativeStroller(std::uint16_t model, Vec3 position, float yaw);
+    void resetNativeTraffic();
+    std::uint64_t randomState() const { return random_.state(); }
+    void restoreRandomState(std::uint64_t state) { random_.restoreState(state); }
+    bool restoreWalk(const Person& person,std::uint8_t phase,bool apply=true);
     const std::vector<Model>& models() const { return models_; }
     const Pavements& pavements() const { return pavements_; }
     Agent agent(const Person& person) const; ///< at height 0
@@ -148,6 +145,7 @@ private:
     };
     Pavements pavements_;
     std::vector<Model> models_;
+    std::vector<int> nativeModels_;
     std::vector<std::unique_ptr<Soon>> soon_;
     // Join workers before their pending jobs and pavement graph are freed.
     std::unique_ptr<Workers> workers_;

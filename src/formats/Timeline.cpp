@@ -156,11 +156,57 @@ public:
             items.push_back(item);
             labels.push_back(std::move(map_.labels[i]));
         }
+        std::vector<std::uint32_t> globalStops{0};
+        std::uint32_t nextGlobal = 1;
         for (GridMap::SavedLine& line : map_.lines) {
             std::vector<std::uint32_t> stops;
-            for (const std::uint32_t s : line.stops)
-                if (s < moved.size() && moved[s] != 0xFFFFFFFF) stops.push_back(moved[s]);
+            std::vector<std::uint32_t> localStops{0};
+            for (const std::uint32_t s : line.stops) {
+                if (s < moved.size() && moved[s] != 0xffffffffu) {
+                    stops.push_back(moved[s]);
+                    localStops.push_back(static_cast<std::uint32_t>(stops.size()));
+                    globalStops.push_back(nextGlobal++);
+                } else {
+                    localStops.push_back(0);
+                    globalStops.push_back(0);
+                }
+            }
+            const auto remapStop = [&](std::uint32_t ref) { return ref < localStops.size() ? localStops[ref] : 0u; };
+            for (auto& vehicle : line.vehicles) {
+                const auto last = remapStop(vehicle.lastStop + 1);
+                vehicle.lastStop = last ? last - 1 : 0;
+                vehicle.nativeNextStop = remapStop(vehicle.nativeNextStop);
+                vehicle.nativeStandingStop = remapStop(vehicle.nativeStandingStop);
+            }
+            const auto history = [&](GridMap::SavedLine::History& data) {
+                std::erase_if(data.use, [&](const auto& use) { return use.item >= moved.size() || moved[use.item] == 0xffffffffu; });
+                for (auto& use : data.use) use.item = moved[use.item];
+            };
+            history(line.nativeHistory);
+            if (line.history) history(*line.history);
             line.stops = std::move(stops);
+        }
+        const auto globalStop = [&](std::uint32_t ref) { return ref < globalStops.size() ? globalStops[ref] : 0u; };
+        for (auto& citizen : map_.nativeCitizens) {
+            for (auto* reference : {&citizen.home, &citizen.work, &citizen.start, &citizen.target})
+                *reference = *reference < moved.size() ? moved[*reference] : 0xffffffffu;
+            citizen.waitingStop = globalStop(citizen.waitingStop);
+            for (auto& stop : citizen.routeStops) stop = globalStop(stop);
+            if (std::find(citizen.routeStops.begin(), citizen.routeStops.end(), 0u) != citizen.routeStops.end()) {
+                citizen.routeStops.clear();
+                citizen.routeCursor = 0;
+            }
+        }
+        const auto remapSegment = [&](std::uint32_t reference) {
+            if (reference < 256 || reference >= 0x80000000u) return reference;
+            const auto index = (reference >> 8) - 1;
+            if (index >= moved.size() || moved[index] == 0xffffffffu) return 0u;
+            return ((moved[index] + 1) << 8) | (reference & 255);
+        };
+        for (auto& vehicle : map_.nativeVehicles) {
+            vehicle.current = remapSegment(vehicle.current);
+            vehicle.next = remapSegment(vehicle.next);
+            for (auto& segment : vehicle.routeAhead) segment = remapSegment(segment);
         }
         map_.items = std::move(items);
         map_.labels = std::move(labels);

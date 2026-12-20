@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <map>
 #include <unordered_map>
 
 namespace ocim {
@@ -130,9 +131,10 @@ std::int16_t Citizens::drawVehicle(const Citizen& c, Visit duty) {
     return static_cast<std::int16_t>(model);
 }
 
-void Citizens::setDrivers(std::size_t count) {
+void Citizens::setDrivers(std::size_t count, bool assignParking) {
     drivers_ = std::min(count, owners_);
     share_ = owners_ ? static_cast<float>(drivers_) / static_cast<float>(owners_) : 0;
+    if (!assignParking) return;
     for (Citizen& c : citizens_) {
         if (c.state != State::Idle || c.car < 0) continue;
         if (c.eagerness >= share_) unpark(c);
@@ -336,6 +338,305 @@ Citizens::Info Citizens::info(std::uint32_t citizen) const {
     const Citizen& c = citizens_.at(citizen);
     const auto place = [&](std::uint32_t b) { return b == kNone ? kNowhere : buildings_[b].placement; };
     return {c.kind, c.state, c.car, place(c.home), place(c.work), place(c.place), place(c.state == State::Idle || c.angry ? c.place : c.target), c.angry};
+}
+
+std::optional<CitizenRide> Citizens::saveRide(std::uint32_t id,bool walking,bool driving) const {
+    if(id>=citizens_.size()) return std::nullopt;
+    const auto& c=citizens_[id];
+    const bool onFoot = c.state == State::Walking || c.state == State::ToStop || c.state == State::FromStop || c.state == State::ToCar || c.state == State::FromCar;
+    const bool matches=driving ? c.state==State::Driving : walking ? onFoot : c.state==State::Riding;
+    if(!matches || c.place==kNone || c.target==kNone) return std::nullopt;
+    CitizenRide r; r.citizen=id; r.start=buildings_[c.place].placement; r.target=buildings_[c.target].placement;
+    r.timer=c.timer; r.planned=c.planned; r.going=static_cast<std::uint8_t>(c.going); r.tries=c.tries;
+    for(std::size_t i=0;i<r.plan.size();++i) r.plan[i]=static_cast<std::uint8_t>(c.plan[i]);
+    return r;
+}
+
+std::optional<CitizenRide> Citizens::saveDriving(std::uint32_t id) const {
+    return saveRide(id,false,true);
+}
+
+bool Citizens::restoreDriving(const CitizenRide& trip,int model,int ownedModel,bool apply) {
+    if(model<0 || !restoreRide(trip,false)) return false;
+    if(!apply) return true;
+    restoreRide(trip);
+    auto& citizen=citizens_[trip.citizen];
+    if(citizen.car>=0) --owners_;
+    citizen.car=static_cast<std::int16_t>(ownedModel);
+    if(citizen.car>=0) ++owners_;
+    citizen.vehicle=static_cast<std::int16_t>(model);
+    citizen.state=State::Driving;
+    return true;
+}
+
+bool Citizens::restoreNativeParking(std::uint32_t id, int model, std::uint32_t reference) {
+    auto& citizen = citizens_.at(id);
+    if (citizen.state == State::Driving || model < 0 || !reference) return false;
+    const auto spot = std::find_if(parking_.begin(), parking_.end(), [&](const ParkingSpot& place) {
+        return place.nativeReference == reference && !place.taken;
+    });
+    if (spot == parking_.end()) return false;
+    unpark(citizen);
+    citizen.vehicle = static_cast<std::int16_t>(model);
+    citizen.spot = static_cast<std::uint32_t>(spot - parking_.begin());
+    spot->taken = true;
+    ++parked_;
+    return true;
+}
+
+std::optional<Vec3> Citizens::parkingPosition(std::uint32_t id) const {
+    const auto spot = citizens_.at(id).spot;
+    return spot == kNone ? std::nullopt : std::optional<Vec3>(parking_[spot].position);
+}
+
+bool Citizens::restoreRide(const CitizenRide& r,bool apply,bool preserveParking) {
+    if(r.citizen>=citizens_.size() || r.planned>kMaxPlan || r.going>5 || !std::isfinite(r.timer)) return false;
+    const auto start=byPlacement_.find(r.start), target=byPlacement_.find(r.target);
+    if(start==byPlacement_.end() || target==byPlacement_.end()) return false;
+    for(const auto stop:r.plan) if(stop>5) return false;
+    auto& c=citizens_[r.citizen];
+    if(c.state!=State::Idle) return false;
+    if(!apply) return true;
+    if (!preserveParking) unpark(c);
+    c.place=start->second; c.target=target->second; c.state=State::Riding; c.angry=false;
+    c.timer=r.timer; c.planned=r.planned; c.going=static_cast<Stop>(r.going); c.tries=r.tries;
+    for(std::size_t i=0;i<r.plan.size();++i) c.plan[i]=static_cast<Stop>(r.plan[i]);
+    return true;
+}
+
+std::optional<SavedWalker> Citizens::saveWalking(std::uint32_t id) const {
+    const auto trip=saveRide(id,true);
+    if(!trip) return std::nullopt;
+    const auto& c=citizens_[id]; SavedWalker out; out.trip=*trip;
+    out.state=static_cast<std::uint8_t>(c.state); out.kind=c.kind; out.angry=c.angry;
+    if(const auto used=used_.find(id);used!=used_.end()) out.used=used->second;
+    if(const auto point=stopPoints_.find(id);point!=stopPoints_.end()) out.stopPoint=point->second;
+    if(const auto journey=journeys_.find(id);journey!=journeys_.end()) {
+        out.journeyPaid=journey->second.paid;
+        for(std::size_t i=0;i<journey->second.count;++i) {
+            const auto& leg=journey->second.legs[i]; out.journey.push_back({leg.line,leg.from,leg.to});
+        }
+    }
+    return out;
+}
+
+bool Citizens::restoreWalking(const SavedWalker& saved,bool apply) {
+    if(saved.state!=1 && saved.state!=3 && saved.state!=5 && saved.state!=6 && saved.state!=7) return false;
+    if(saved.journey.size()>Transit::kMaxLegs || (saved.state==3 && saved.journey.empty())) return false;
+    if(!restoreRide(saved.trip,false)) return false;
+    if(!apply) return true;
+    restoreRide(saved.trip, true, saved.state == 6 || saved.state == 7); auto& c=citizens_[saved.trip.citizen];
+    c.state=static_cast<State>(saved.state); c.angry=saved.angry;
+    if(c.state==State::ToStop) {
+        Transit::Journey journey; journey.paid=saved.journeyPaid;
+        for(const auto& leg:saved.journey) journey.add({leg.line,leg.from,leg.to});
+        journeys_[saved.trip.citizen]=journey;
+        if(saved.stopPoint) stopPoints_[saved.trip.citizen]=*saved.stopPoint;
+    }
+    if(c.state==State::FromStop) used_[saved.trip.citizen]=saved.used;
+    return true;
+}
+
+std::vector<CitizenSchedule> Citizens::saveSchedules(const std::function<std::string(int)>& modelName) const {
+    std::vector<CitizenSchedule> out;
+    out.reserve(citizens_.size());
+    const auto placement=[&](std::uint32_t index) { return index==kNone ? kNowhere : buildings_[index].placement; };
+    for(std::uint32_t id=0;id<citizens_.size();++id) {
+        const auto& c=citizens_[id];
+        CitizenSchedule saved;
+        saved.trip.citizen=id; saved.trip.start=placement(c.place); saved.trip.target=placement(c.target);
+        saved.trip.timer=c.timer; saved.trip.planned=c.planned; saved.trip.going=static_cast<std::uint8_t>(c.going); saved.trip.tries=c.tries;
+        for(std::size_t i=0;i<c.plan.size();++i) saved.trip.plan[i]=static_cast<std::uint8_t>(c.plan[i]);
+        saved.ownedModel=modelName(c.car); saved.vehicleModel=modelName(c.vehicle);
+        saved.eagerness=c.eagerness; saved.state=static_cast<std::uint8_t>(c.state);
+        if(c.spot!=kNone) {
+            const auto& spot=parking_[c.spot];
+            saved.parking=std::array<float,4>{spot.position.x,spot.position.y,spot.position.z,spot.yaw};
+        }
+        out.push_back(std::move(saved));
+    }
+    return out;
+}
+
+bool Citizens::restoreSchedules(const std::vector<CitizenSchedule>& schedules,std::size_t driverCount,
+                               const std::function<int(const std::string&)>& modelIndex) {
+    if(schedules.size()!=citizens_.size()) return false;
+    std::map<std::array<float,4>,std::vector<std::uint32_t>> spots;
+    for(std::uint32_t i=0;i<parking_.size();++i) {
+        auto& spot=parking_[i]; spot.taken=false;
+        spots[{spot.position.x,spot.position.y,spot.position.z,spot.yaw}].push_back(i);
+    }
+    parked_=owners_=0;
+    bool complete=true;
+    for(std::size_t i=0;i<schedules.size();++i) {
+        const auto& saved=schedules[i]; auto& c=citizens_[i]; c.spot=kNone;
+        const auto model=[&](const std::string& name) {
+            const int index=name.empty() ? -1 : modelIndex(name);
+            if(!name.empty() && index<0) complete=false;
+            return static_cast<std::int16_t>(index);
+        };
+        c.car=model(saved.ownedModel);
+        if (c.state != State::Driving) c.vehicle=model(saved.vehicleModel);
+        owners_+=c.car>=0; c.eagerness=saved.eagerness;
+        // Active journeys have already been restored by their own records.
+        // If one failed to load, keep the citizen safely idle at home.
+        if(c.state==State::Idle && saved.state==0) {
+            const auto place=byPlacement_.find(saved.trip.start), target=byPlacement_.find(saved.trip.target);
+            c.place=place==byPlacement_.end() ? c.home : place->second;
+            c.target=target==byPlacement_.end() ? kNone : target->second;
+            c.timer=saved.trip.timer; c.planned=saved.trip.planned;
+            c.going=static_cast<Stop>(saved.trip.going); c.tries=c.target==kNone ? 0 : saved.trip.tries;
+            for(std::size_t j=0;j<c.plan.size();++j) c.plan[j]=static_cast<Stop>(saved.trip.plan[j]);
+        }
+        if(saved.parking && c.vehicle>=0 && c.state!=State::Driving) {
+            const auto found=spots.find(*saved.parking);
+            if(found!=spots.end() && !found->second.empty()) {
+                c.spot=found->second.back(); found->second.pop_back();
+                parking_[c.spot].taken=true; ++parked_;
+            } else complete=false;
+        }
+    }
+    drivers_=std::min(driverCount,owners_);
+    share_=owners_ ? static_cast<float>(drivers_)/static_cast<float>(owners_) : 0;
+    return complete;
+}
+
+std::vector<CitizenIdentity> Citizens::saveIdentities() const {
+    std::vector<CitizenIdentity> out;
+    for(const auto& citizen:citizens_) {
+        const auto placement=[&](std::uint32_t index) { return index==kNone ? kNowhere : buildings_[index].placement; };
+        out.push_back({placement(citizen.home),placement(citizen.work),citizen.kind,static_cast<std::uint8_t>(citizen.duty),citizen.identifier,citizen.characterChoice});
+    }
+    return out;
+}
+
+bool Citizens::restoreIdentities(const std::vector<CitizenIdentity>& identities) {
+    if(identities.size()!=citizens_.size()) return false;
+    for(const auto& citizen:citizens_)
+        if(citizen.state!=State::Idle || citizen.spot!=kNone) return false;
+    const auto building=[&](std::uint32_t placement) {
+        const auto found=byPlacement_.find(placement);
+        return found==byPlacement_.end() ? kNone : found->second;
+    };
+    for(const auto& identity:identities)
+        if(identity.kind>=kCitizenKinds || identity.duty>static_cast<unsigned>(Visit::Army) ||
+           (identity.home!=kNowhere && building(identity.home)==kNone) ||
+           (identity.work!=kNowhere && building(identity.work)==kNone)) return false;
+    for(auto& pool:freeWork_) pool.clear();
+    std::vector<std::array<std::uint16_t,kCitizenKinds>> remaining;
+    for(const auto& b:buildings_) remaining.push_back(b.works);
+    owners_=0;
+    for(std::size_t i=0;i<identities.size();++i) {
+        auto& c=citizens_[i]; const auto& identity=identities[i];
+        if(identity.home!=kNowhere) c.home=building(identity.home);
+        c.work=building(identity.work); c.kind=identity.kind; c.identifier=identity.identifier; c.characterChoice=identity.characterChoice;
+        c.duty=c.work==kNone ? Visit::None : static_cast<Visit>(identity.duty); c.place=c.home; c.target=kNone;
+        c.state=State::Idle; c.spot=kNone; c.angry=false; c.tries=0;
+        if(c.work!=kNone && remaining[c.work][c.kind]>0) --remaining[c.work][c.kind];
+        c.car=c.vehicle=drawVehicle(c,Visit::None); owners_+=c.car>=0;
+        makePlan(c);
+    }
+    for(std::uint32_t i=0;i<remaining.size();++i)
+        for(std::size_t kind=0;kind<kCitizenKinds;++kind)
+            freeWork_[kind].insert(freeWork_[kind].end(),remaining[i][kind],i);
+    drivers_=owners_;
+    return true;
+}
+
+bool Citizens::restoreNativeCitizens(const std::vector<GridMap::NativeCitizen>& saved, bool restoreOwnership) {
+    std::vector<CitizenIdentity> identities;
+    identities.reserve(saved.size());
+    const auto duty = [](std::uint32_t flags) {
+        switch ((flags >> 12) & 15) {
+        case 6: return Visit::HeavyIndustrial;
+        case 7: return Visit::Delivery;
+        case 9: return Visit::Injury;
+        case 10: return Visit::Fire;
+        case 11: return Visit::Police;
+        case 12: return Visit::Army;
+        default: return Visit::None;
+        }
+    };
+    for (const auto& record : saved) {
+        const auto building = [&](std::uint32_t placement) {
+            return byPlacement_.contains(placement) ? placement : kNowhere;
+        };
+        identities.push_back({building(record.home), building(record.work),
+            static_cast<std::uint8_t>(record.flags & 7), static_cast<std::uint8_t>(duty(record.flags)), record.id, record.characterChoice});
+    }
+    if (!restoreIdentities(identities)) return false;
+
+    if (restoreOwnership) owners_ = 0;
+    for (std::size_t i = 0; i < saved.size(); ++i) {
+        const auto& record = saved[i];
+        auto& citizen = citizens_[i];
+        if (restoreOwnership) {
+            citizen.car = citizen.vehicle = -1;
+            if (record.ownedChoice != kNone)
+                for (const auto& choice : choices_)
+                    if (choice.duty == Visit::None && choice.citizen == citizen.kind && choice.nativeIndex == record.ownedChoice) {
+                        citizen.car = citizen.vehicle = static_cast<std::int16_t>(choice.model);
+                        break;
+                    }
+            owners_ += citizen.car >= 0;
+        }
+        const auto start = byPlacement_.find(record.start);
+        if (start != byPlacement_.end()) citizen.place = start->second;
+        if ((record.flags & 0xf0) != 0) continue;
+        if (const auto trip = nativeTrip(static_cast<std::uint32_t>(i), record)) {
+            citizen.timer = trip->timer;
+            citizen.planned = trip->planned;
+            for (std::size_t j = 0; j < trip->planned; ++j) citizen.plan[j] = static_cast<Stop>(trip->plan[j]);
+        }
+    }
+    if (restoreOwnership) drivers_ = owners_;
+    return true;
+}
+
+void Citizens::resetNativeTraffic(bool redrawOwnership) {
+    journeys_.clear(); used_.clear(); stopPoints_.clear();
+    const float previousShare = share_;
+    if (redrawOwnership) owners_ = 0;
+    for (auto& citizen : citizens_) {
+        unpark(citizen);
+        if (redrawOwnership) {
+            citizen.car = drawVehicle(citizen, Visit::None);
+            owners_ += citizen.car >= 0;
+        }
+        citizen.state = State::Idle; citizen.place = citizen.home; citizen.target = kNone;
+        citizen.tries = 0; citizen.vehicle = citizen.car; citizen.angry = false;
+        makePlan(citizen);
+        // Start at a place in a fresh plan, as for a new city.
+        for (std::uint32_t k = random_.below(citizen.planned); k > 0 && citizen.planned > 1; --k) --citizen.planned;
+        if (const auto at = destination(citizen, citizen.plan[citizen.planned - 1]); at != kNone) citizen.place = at;
+        --citizen.planned;
+        const float lo = rules_.minCycle * rules_.minCycle, hi = rules_.maxCycle * rules_.maxCycle;
+        citizen.timer = random_.unit() * std::sqrt(lo + random_.unit() * (hi - lo));
+    }
+    setDrivers(redrawOwnership ? static_cast<std::size_t>(previousShare * static_cast<float>(owners_)) : drivers_);
+}
+
+std::optional<CitizenRide> Citizens::nativeTrip(std::uint32_t id, const GridMap::NativeCitizen& record) {
+    CitizenRide trip;
+    trip.citizen = id; trip.start = record.start; trip.target = record.target;
+    trip.timer = static_cast<float>(record.timer);
+    trip.going = static_cast<std::uint8_t>(record.target == record.work && record.work != kNowhere ? Stop::Work : Stop::Home);
+    // The original plan stores the next visit in its lowest six bits.
+    for (auto visits = record.plan; visits; visits >>= 6) {
+        Stop stop;
+        switch (visits & 63) {
+        case 1: stop = Stop::Home; break;
+        case 2: stop = Stop::Work; break;
+        case 3: stop = Stop::Shopping; break;
+        case 4: stop = Stop::Leisure; break;
+        case 6: case 7: case 9: case 10: case 11: case 12: stop = Stop::Duty; break;
+        default: return std::nullopt;
+        }
+        if (trip.planned == trip.plan.size()) return std::nullopt;
+        trip.plan[trip.planned++] = static_cast<std::uint8_t>(stop);
+    }
+    std::reverse(trip.plan.begin(), trip.plan.begin() + trip.planned);
+    return trip;
 }
 
 bool Citizens::ride(std::uint32_t id, const Transit::Journey& chosen, Pedestrians& pedestrians, Transit& transit) {
@@ -579,6 +880,26 @@ void Citizens::step(float seconds, Traffic& traffic, Pedestrians& pedestrians, T
             endRide(i);
             continue;
         }
+        if (c.state == State::ToCar) {
+            if (c.vehicle < 0 && c.duty != Visit::None) c.vehicle = drawVehicle(c, c.duty);
+            if (c.vehicle >= 0 && buildings_[c.place].segment != kNone && buildings_[c.target].segment != kNone &&
+                traffic.depart(i, static_cast<std::uint16_t>(c.vehicle), buildings_[c.place].segment, buildings_[c.target].segment,
+                               tint_(static_cast<std::uint16_t>(c.vehicle), i))) {
+                unpark(c);
+                c.state = State::Driving;
+                continue;
+            }
+            const auto from = parkingPosition(i).value_or(buildings_[c.place].position);
+            if (pedestrians.departSoon(i, c.kind, from, buildings_[c.target].position)) {
+                c.state = State::Walking;
+                continue;
+            }
+        }
+        if (c.state == State::FromCar) {
+            ++driven_;
+            arrive(c);
+            continue;
+        }
         ++walked_;
         arrive(c);
     }
@@ -803,7 +1124,7 @@ void Citizens::appendParked(const Traffic& traffic, std::vector<Agent>& out) con
         const auto model = static_cast<std::uint16_t>(c.vehicle);
         const auto& units = traffic.models()[model].units;
         if (units.size() > 1 || units[0].front + units[0].rear > 6.5f) continue; // too long for a spot
-        out.push_back({units[0].kind, 0, parking_[c.spot].position, parking_[c.spot].yaw, 0, tint_(model, i)});
+        out.push_back({traffic.models()[model].parkedKind.value_or(units[0].kind), 0, parking_[c.spot].position, parking_[c.spot].yaw, 0, tint_(model, i)});
     }
 }
 

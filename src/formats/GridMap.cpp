@@ -1,7 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "formats/GridMap.h"
+#include "formats/ServicesCodec.h"
+#include "formats/WorldCodec.h"
+#include "formats/WalkerCodec.h"
+#include "formats/PassengerCodec.h"
+#include <unordered_set>
+#include "formats/VehicleMotionCodec.h"
 
 #include <algorithm>
+#include <bit>
+#include <cmath>
 #include <cstring>
 
 namespace ocim {
@@ -65,13 +73,140 @@ void parseItems(GridMap& map, ByteReader r) {
     if (map.names.size() != nameCount || map.items.size() != itemCount) throw FormatError("grid: incomplete item section");
 }
 
+void parseNativeVehicles(GridMap& map, ByteReader r) {
+    const auto nameCount = r.u32(), count = r.u32();
+    if (!count) return;
+    if (count > r.remaining() / 96) throw FormatError("grid: truncated native vehicle table");
+    std::vector<std::string> names;
+    map.nativeVehicles.reserve(count);
+    while (!r.atEnd()) {
+        const auto type = r.u32();
+        ByteReader c(r.view(r.u32()));
+        if (type == 0x07040100) names = splitNames(c.view(c.remaining()), nameCount);
+        if (type != 0x07040200) continue;
+        if (c.remaining() < 88) throw FormatError("grid: truncated native vehicle");
+        const auto model = c.u16();
+        if (model >= names.size()) throw FormatError("grid: unknown native vehicle model");
+        GridMap::NativeVehicle vehicle;
+        vehicle.model = names[model];
+        c.skip(10); vehicle.distance = static_cast<float>(std::bit_cast<std::int32_t>(c.u32())) / 65536.0f;
+        vehicle.nextUnit = c.u32(); vehicle.leader = c.u32(); vehicle.speed = c.f32();
+        if (vehicle.nextUnit > count || vehicle.leader > count) throw FormatError("grid: invalid native vehicle composition");
+        c.skip(40); vehicle.current = c.u32(); vehicle.next = c.u32();
+        c.skip(12);
+        if (!std::isfinite(vehicle.speed) || vehicle.speed < 0) throw FormatError("grid: invalid native vehicle speed");
+        bool ended = false;
+        while (c.remaining() >= 4) {
+            const auto segment = c.u32();
+            if (segment == 0x07030100) { ended = true; break; }
+            if (segment == 0x07030200) {
+                ByteReader flight(c.view(c.u32()));
+                if (flight.remaining() != 84) throw FormatError("grid: invalid native flight segment");
+                flight.skip(12);
+                GridMap::NativeVehicle::FlightSegment leg;
+                const auto position = [&]() {
+                    const Vec3 p{flight.f32(), flight.f32(), flight.f32()};
+                    if (!std::isfinite(p.x) || !std::isfinite(p.y) || !std::isfinite(p.z)) throw FormatError("grid: invalid flight position");
+                    return p;
+                };
+                const auto direction = [&]() {
+                    const float x = -flight.f32(), y = -flight.f32(), z = -flight.f32(), w = flight.f32();
+                    const Vec3 tangent{-2 * (x * z + y * w), -2 * (y * z - x * w), 2 * (x * x + y * y) - 1};
+                    if (!std::isfinite(tangent.x) || !std::isfinite(tangent.y) || !std::isfinite(tangent.z)) throw FormatError("grid: invalid flight orientation");
+                    return normalize(tangent);
+                };
+                leg.from = position(); leg.fromTangent = direction();
+                leg.to = position(); leg.toTangent = direction();
+                leg.length = flight.f32(); leg.speedLimit = flight.f32();
+                if (!std::isfinite(leg.length) || leg.length <= 0 || !std::isfinite(leg.speedLimit) || leg.speedLimit <= 0)
+                    throw FormatError("grid: invalid native flight segment speed or length");
+                vehicle.flight.push_back(leg);
+                continue;
+            }
+            vehicle.routeAhead.push_back(segment);
+        }
+        if (!ended) throw FormatError("grid: truncated native vehicle route");
+        map.nativeVehicles.push_back(std::move(vehicle));
+    }
+    if (map.nativeVehicles.size() != count) throw FormatError("grid: native vehicle count mismatch");
+}
+
+void parseNativeWalkers(GridMap& map, ByteReader r) {
+    const auto nameCount = r.u32(), count = r.u32();
+    if (!count) return;
+    if (count > r.remaining() / 84) throw FormatError("grid: truncated native walker table");
+    std::vector<std::string> names;
+    map.nativeWalkers.reserve(count);
+    while (!r.atEnd()) {
+        const auto type = r.u32();
+        ByteReader c(r.view(r.u32()));
+        if (type == 0x07050100) names = splitNames(c.view(c.remaining()), nameCount);
+        if (type != 0x07050200) continue;
+        if (c.remaining() < 76) throw FormatError("grid: truncated native walker");
+        const auto model = c.u16();
+        if (model >= names.size()) throw FormatError("grid: unknown native walker model");
+        c.skip(46);
+        GridMap::NativeWalker walker;
+        walker.model = names[model];
+        walker.position = {c.f32(), c.f32(), c.f32()};
+        c.skip(12); walker.yaw = -c.f32();
+        if (!std::isfinite(walker.position.x) || !std::isfinite(walker.position.y) ||
+            !std::isfinite(walker.position.z) || !std::isfinite(walker.yaw))
+            throw FormatError("grid: invalid native walker pose");
+        walker.position.x += static_cast<float>(map.width) * map.cellSize * 0.5f;
+        walker.position.z += static_cast<float>(map.depth) * map.cellSize * 0.5f;
+        map.nativeWalkers.push_back(std::move(walker));
+    }
+    if (map.nativeWalkers.size() != count) throw FormatError("grid: native walker count mismatch");
+}
+
+void parseNativeCitizens(GridMap& map, ByteReader r) {
+    map.citizens = r.u32();
+    // Some older maps only provide a population count.
+    if (!map.citizens || r.remaining() < 35 * 4) return;
+    r.skip(35 * 4);
+    if (map.citizens > r.remaining() / 72) throw FormatError("grid: truncated native citizen table");
+    map.nativeCitizens.reserve(map.citizens);
+    std::unordered_set<std::uint32_t> ids;
+    const auto item = [](std::uint32_t reference) { return reference ? reference - 1 : 0xffffffffu; };
+    while (!r.atEnd()) {
+        const auto type = r.u32();
+        ByteReader c(r.view(r.u32()));
+        if (type != 0x07070100) continue;
+        if (c.remaining() < 64) throw FormatError("grid: truncated native citizen");
+        GridMap::NativeCitizen citizen;
+        citizen.flags = c.u32(); citizen.id = c.u32();
+        citizen.plan = c.u32(); c.skip(4); citizen.timer = c.u32(); citizen.waited = c.u32();
+        citizen.walker = c.u32(); citizen.vehicle = c.u32();
+        citizen.waitingStop = c.u32(); citizen.lineVehicle = c.u32();
+        citizen.home = item(c.u32()); citizen.work = item(c.u32());
+        citizen.start = item(c.u32()); citizen.target = item(c.u32());
+        citizen.characterChoice = c.u32(); citizen.ownedChoice = c.u32();
+        if (c.remaining() >= 8 && (citizen.flags & 0xf0) == 0x30) {
+            const auto type = c.u32();
+            ByteReader route(c.view(c.u32()));
+            if (type == 0x07061000) {
+                route.skip(4); // original route cost
+                const auto count = route.u32();
+                citizen.routeCursor = route.u32();
+                if (count > route.remaining() / 4 || citizen.routeCursor > count) throw FormatError("grid: invalid native passenger route");
+                for (std::uint32_t i = 0; i < count; ++i) citizen.routeStops.push_back(route.u32());
+            }
+        }
+        if ((citizen.flags & 7) >= 7 || !ids.insert(citizen.id).second)
+            throw FormatError("grid: invalid native citizen identity");
+        map.nativeCitizens.push_back(citizen);
+    }
+    if (map.nativeCitizens.size() != map.citizens) throw FormatError("grid: native citizen count mismatch");
+}
+
 GridMap::SavedLine parseLine(ByteReader r, const std::vector<std::string>& names, std::size_t itemCount) {
     GridMap::SavedLine line;
     r.skip(4); // unknown
     line.type = r.u32();
     r.skip(16); // unknown, vehicles, stops, average wait
     line.ticket = r.f32();
-    r.skip(4); // passengers
+    line.nativeHistory.carried = r.u32(); // verified sum of vehicle passenger counts
     line.active = r.u32() != 0;
     while (!r.atEnd()) {
         const std::uint32_t type = r.u32();
@@ -82,23 +217,74 @@ GridMap::SavedLine parseLine(ByteReader r, const std::vector<std::string>& names
             if (start >= 1440 || end >= 1440) throw FormatError("grid: invalid service hours");
             line.serviceStart = static_cast<int>(start);
             line.serviceEnd = static_cast<int>(end);
+        } else if(type==0x4f435302) {
+            if(c.u32()!=1) continue;
+            GridMap::SavedLine::History history;
+            const auto flags=c.u32();
+            if(flags&~7u) throw FormatError("grid: invalid line history");
+            history.closed=flags&1; history.serviceOpen=flags&2; history.customTicket=flags&4;
+            if(history.customTicket && (!std::isfinite(line.ticket) || line.ticket<0)) throw FormatError("grid: invalid line ticket");
+            const auto u64=[&]() { const auto low=c.u32(); return std::uint64_t(low)|(std::uint64_t(c.u32())<<32); };
+            const auto f64=[&]() { const auto value=std::bit_cast<double>(u64()); if(!std::isfinite(value) || value<0) throw FormatError("grid: invalid line waiting time"); return value; };
+            history.carried=u64(); history.changed=u64(); history.waited=f64();
+            const auto n=c.u32();
+            if(n>c.remaining()/20) throw FormatError("grid: invalid line history stops");
+            for(std::uint32_t i=0;i<n;++i) {
+                GridMap::SavedLine::History::Use use;
+                use.item=c.u32(); use.carried=u64(); use.waited=f64();
+                if(use.item>=itemCount) throw FormatError("grid: invalid line history stop");
+                history.use.push_back(use);
+            }
+            line.history=std::move(history);
         } else if (type == 0x07060220) {
             const std::uint32_t item = c.u32(); // counted from 1
             if (!item || item > itemCount) throw FormatError("grid: a line stops at an unknown item");
             line.stops.push_back(item - 1);
+            if (c.remaining() >= 16) {
+                c.skip(8); // unknown, seconds since last visit
+                const auto carried = c.u32(), waited = c.u32();
+                line.nativeHistory.use.push_back({item - 1, carried, static_cast<double>(waited)});
+                line.nativeHistory.waited += waited;
+            }
         } else if (type == 0x07060210) {
             GridMap::SavedLine::Vehicle v;
-            c.skip(4);
+            v.nativeVehicle = c.u32();
             if (const std::uint32_t last = c.u32()) v.lastStop = last - 1;
-            c.skip(32);
+            v.nativeNextStop = c.u32(); v.nativeStandingStop = c.u32(); v.nativeTimer = c.f32();
+            c.skip(20);
             v.attractiveness = c.f32();
             v.distance = c.f32();
             const std::uint32_t units = c.u32();
-            c.skip(8);
+            c.skip(4); v.nativeCarried = c.u32();
             for (std::uint32_t i = 0; i < units; ++i) {
                 const std::uint32_t name = c.u32() & 0xFFFF; // the last wagon of some trains is marked as turned round
                 if (name >= names.size()) throw FormatError("grid: a line uses an unknown vehicle");
                 v.units.push_back(names[name]);
+            }
+            // Optional OpenCiM vehicle history; original vehicle records may
+            // contain unrelated trailing state and retain their old handling.
+            while (c.remaining() >= 8) {
+                const auto extension=c.u32();
+                if(extension!=0x4f435602 && extension!=0x4f435603) break;
+                ByteReader state(c.view(c.u32()));
+                if (state.u32() != 1) continue;
+                if(extension==0x4f435603) { v.motion=readVehicleMotion(state); continue; }
+                {
+                    const auto u64 = [&]() { const auto lo = state.u32(); return std::uint64_t(lo) | (std::uint64_t(state.u32()) << 32); };
+                    const auto f64 = [&]() { return std::bit_cast<double>(u64()); };
+                    VehicleHistory h;
+                    h.condition = state.f32(); h.metres = f64(); h.carried = static_cast<std::size_t>(u64());
+                    h.earned = std::bit_cast<std::int64_t>(u64()); h.earnedLastMonth = std::bit_cast<std::int64_t>(u64());
+                    const auto failures = state.u32();
+                    if (failures > 0x7fffffff) throw FormatError("grid: invalid vehicle breakdown count");
+                    h.breakdowns = static_cast<int>(failures); h.upkeep = state.f32();
+                    h.monthStart = f64(); h.worn = f64();
+                    if (!std::isfinite(h.condition) || h.condition < 0 || h.condition > 1 ||
+                        !std::isfinite(h.metres) || h.metres < 0 || !std::isfinite(h.upkeep) || h.upkeep < -1 || h.upkeep > 100 ||
+                        !std::isfinite(h.monthStart) || h.monthStart < 0 || !std::isfinite(h.worn) || h.worn < -1)
+                        throw FormatError("grid: invalid vehicle history");
+                    v.history = h;
+                }
             }
             line.vehicles.push_back(std::move(v));
         }
@@ -148,6 +334,18 @@ public:
 };
 
 } // namespace
+
+std::vector<std::string> GridMap::nativeComposition(std::uint32_t head) const {
+    std::vector<std::string> units;
+    std::unordered_set<std::uint32_t> visited;
+    while (head) {
+        if (head > nativeVehicles.size() || !visited.insert(head).second) return {};
+        const auto& vehicle = nativeVehicles[head - 1];
+        units.push_back(vehicle.model);
+        head = vehicle.nextUnit;
+    }
+    return units;
+}
 
 Bytes GridMap::write() const {
     Writer w;
@@ -237,6 +435,16 @@ Bytes GridMap::write() const {
                 w.u32(static_cast<std::uint32_t>(l.serviceEnd));
                 w.close(hours);
             }
+            if(l.history) {
+                const auto chunk=w.open(0x4f435302); w.u32(1);
+                const auto& h=*l.history;
+                w.u32((h.closed?1u:0u)|(h.serviceOpen?2u:0u)|(h.customTicket?4u:0u));
+                const auto u64=[&](std::uint64_t value) { w.u32(static_cast<std::uint32_t>(value)); w.u32(static_cast<std::uint32_t>(value>>32)); };
+                u64(h.carried); u64(h.changed); u64(std::bit_cast<std::uint64_t>(h.waited));
+                w.u32(static_cast<std::uint32_t>(h.use.size()));
+                for(const auto& use:h.use) { w.u32(use.item); u64(use.carried); u64(std::bit_cast<std::uint64_t>(use.waited)); }
+                w.close(chunk);
+            }
             for (const std::uint32_t s : l.stops) {
                 const std::size_t stop = w.open(0x07060220);
                 w.u32(s + 1);
@@ -254,11 +462,102 @@ Bytes GridMap::write() const {
                 w.u32(0);
                 w.u32(0);
                 for (const std::string& u : v.units) w.u32(nameOf(u));
+                if (v.history) {
+                    const auto state = w.open(0x4f435602);
+                    w.u32(1);
+                    const auto u64 = [&](std::uint64_t bits) { w.u32(static_cast<std::uint32_t>(bits)); w.u32(static_cast<std::uint32_t>(bits >> 32)); };
+                    const auto f64 = [&](double value) { u64(std::bit_cast<std::uint64_t>(value)); };
+                    const auto& h = *v.history;
+                    w.f32(h.condition); f64(h.metres); u64(h.carried);
+                    u64(std::bit_cast<std::uint64_t>(h.earned)); u64(std::bit_cast<std::uint64_t>(h.earnedLastMonth));
+                    w.u32(static_cast<std::uint32_t>(h.breakdowns)); w.f32(h.upkeep);
+                    f64(h.monthStart); f64(h.worn);
+                    w.close(state);
+                }
+                if(v.motion) writeVehicleMotion(w,*v.motion);
                 w.close(at);
             }
             w.close(line);
         }
         w.close(c);
+    }
+    if (!citizenIdentities.empty()) {
+        const bool identifiers = std::any_of(citizenIdentities.begin(), citizenIdentities.end(), [](const auto& identity) { return identity.identifier != 0xffffffffu; });
+        const bool characters = std::any_of(citizenIdentities.begin(), citizenIdentities.end(), [](const auto& id) { return id.characterChoice != 0xffffffffu; });
+        const auto state=w.open(0x4f435701); w.u32(characters ? 3 : identifiers ? 2 : 1);
+        w.u32(static_cast<std::uint32_t>(citizenIdentities.size()));
+        for(const auto& identity:citizenIdentities) {
+            w.u32(identity.home); w.u32(identity.work);
+            w.u8(identity.kind); w.u8(identity.duty); w.u16(0);
+            if (identifiers || characters) w.u32(identity.identifier);
+            if (characters) w.u32(identity.characterChoice);
+        }
+        w.close(state);
+    }
+    if(!passengers.empty()) {
+        const auto state=w.open(0x4f435702); w.u32(2); w.u32(static_cast<std::uint32_t>(passengers.size()));
+        for(const auto& passenger:passengers) writePassenger(w,passenger);
+        w.close(state);
+    }
+    if(!walkers.empty()) {
+        const auto state=w.open(0x4f435703); w.u32(std::any_of(walkers.begin(), walkers.end(), [](const auto& walker) { return walker.state > 5; }) ? 2 : 1);
+        w.u32(static_cast<std::uint32_t>(walkers.size()));
+        for(const auto& walker:walkers) writeWalker(w,walker);
+        w.close(state);
+    }
+    if (!drivers.empty()) {
+        const bool compositions = std::any_of(drivers.begin(), drivers.end(), [](const auto& driver) { return !driver.units.empty(); });
+        const auto chunk=w.open(0x4f435704); w.u32(compositions ? 2 : 1); w.u32(static_cast<std::uint32_t>(drivers.size()));
+        for(const auto& driver:drivers) {
+            SavedPassenger trip; trip.ride=driver.trip;
+            writePassenger(w,trip,1);
+            for(const auto* name:{&driver.model,&driver.ownedModel}) {
+                w.u32(static_cast<std::uint32_t>(name->size()));
+                for(const char byte:*name) w.u8(static_cast<std::uint8_t>(byte));
+            }
+            if (compositions) {
+                w.u32(static_cast<std::uint32_t>(driver.units.size()));
+                for (const auto& unit : driver.units) {
+                    w.u32(static_cast<std::uint32_t>(unit.size()));
+                    for (char byte : unit) w.u8(static_cast<std::uint8_t>(byte));
+                }
+            }
+            for(float value:{driver.tint.x,driver.tint.y,driver.tint.z}) w.f32(value);
+            w.u32(driver.motion?1:0);
+            if(driver.motion) writeVehicleMotion(w,*driver.motion);
+        }
+        w.close(chunk);
+    }
+    if(!citizenSchedules.empty()) {
+        const auto chunk=w.open(0x4f435705); w.u32(std::any_of(citizenSchedules.begin(), citizenSchedules.end(), [](const auto& schedule) { return schedule.state > 5; }) ? 2 : 1);
+        w.u32(static_cast<std::uint32_t>(citizenSchedules.size())); w.u32(citizenDrivers);
+        for(const auto& schedule:citizenSchedules) {
+            SavedPassenger trip; trip.ride=schedule.trip;
+            writePassenger(w,trip,1);
+            for(const auto* name:{&schedule.ownedModel,&schedule.vehicleModel}) {
+                w.u32(static_cast<std::uint32_t>(name->size()));
+                for(const char byte:*name) w.u8(static_cast<std::uint8_t>(byte));
+            }
+            w.f32(schedule.eagerness); w.u32(schedule.state); w.u32(schedule.parking?1:0);
+            if(schedule.parking) for(const float coordinate:*schedule.parking) w.f32(coordinate);
+        }
+        w.close(chunk);
+    }
+    if(world) {
+        const bool dynamic = std::any_of(world->vehicles.begin(), world->vehicles.end(), [](const auto& vehicle) { return !vehicle.dynamicRoute.empty(); });
+        const auto chunk=w.open(0x4f435706); w.u32(dynamic ? 2 : 1);
+        writeWorld(w,*world,dynamic); w.close(chunk);
+    }
+    if(strollers) {
+        const auto chunk=w.open(0x4f435707); w.u32(1);
+        w.u32(static_cast<std::uint32_t>(pedestrianRandomState)); w.u32(static_cast<std::uint32_t>(pedestrianRandomState>>32));
+        w.u32(static_cast<std::uint32_t>(strollers->size()));
+        for(const auto& stroller:*strollers) writeWalker(w,stroller);
+        w.close(chunk);
+    }
+    if(services) {
+        const auto chunk=w.open(0x4f435708); w.u32(services->runtime?3:1);
+        writeServices(w,*services); w.close(chunk);
     }
     w.close(root);
     return std::move(w.out);
@@ -289,15 +588,162 @@ GridMap GridMap::parse(ByteView data) {
             }
         } else if (type == 0x07020000) {
             parseItems(map, c);
+        } else if (type == 0x07040000 && c.remaining() >= 8) {
+            parseNativeVehicles(map, c);
+        } else if (type == 0x07050000 && c.remaining() >= 8) {
+            parseNativeWalkers(map, c);
         } else if (type == 0x07060000) {
             parseLines(map, c);
+        } else if(type==0x4f435708) {
+            const auto version=c.u32();
+            if(version>=1 && version<=3) map.services=readServices(c,version);
+        } else if(type==0x4f435706) {
+            const auto version = c.u32();
+            if(version == 1 || version == 2) map.world=readWorld(c, version == 2);
+        } else if(type==0x4f435707) {
+            if(c.u32()!=1) continue;
+            const auto low=c.u32(); map.pedestrianRandomState=std::uint64_t(low)|(std::uint64_t(c.u32())<<32);
+            if(!map.pedestrianRandomState) throw FormatError("grid: invalid pedestrian generator state");
+            const auto count=c.u32();
+            if(count>c.remaining()/128) throw FormatError("grid: truncated strollers");
+            map.strollers.emplace();
+            for(std::uint32_t i=0;i<count;++i) {
+                auto stroller=readWalker(c);
+                if(stroller.trip.citizen!=0xffffffffu || stroller.phase!=0 || !stroller.person.path.empty() ||
+                   stroller.person.x<0 || stroller.person.z<0 || static_cast<std::uint32_t>(stroller.person.x)>=map.width ||
+                   static_cast<std::uint32_t>(stroller.person.z)>=map.depth)
+                    throw FormatError("grid: invalid stroller");
+                map.strollers->push_back(std::move(stroller));
+            }
+        } else if(type==0x4f435705) {
+            const auto version = c.u32();
+            if(version != 1 && version != 2) continue;
+            const auto count=c.u32(); map.citizenDrivers=c.u32();
+            if(count>c.remaining()/72 || map.citizenDrivers>count) throw FormatError("grid: invalid citizen schedules");
+            for(std::uint32_t i=0;i<count;++i) {
+                CitizenSchedule schedule;
+                schedule.trip=readPassenger(c,1).ride;
+                schedule.ownedModel=c.fixedString(c.u32()); schedule.vehicleModel=c.fixedString(c.u32());
+                schedule.eagerness=c.f32(); const auto state=c.u32(), parked=c.u32();
+                if(schedule.trip.citizen!=i || !std::isfinite(schedule.eagerness) || schedule.eagerness<0 || schedule.eagerness>1 || state>(version == 2 ? 7u : 5u) || parked>1)
+                    throw FormatError("grid: invalid citizen schedule");
+                schedule.state=static_cast<std::uint8_t>(state);
+                if(parked) {
+                    schedule.parking=std::array<float,4>{c.f32(),c.f32(),c.f32(),c.f32()};
+                    for(float value:*schedule.parking) if(!std::isfinite(value)) throw FormatError("grid: invalid parking position");
+                }
+                map.citizenSchedules.push_back(std::move(schedule));
+            }
+        } else if(type==0x4f435704) {
+            const auto version = c.u32();
+            if(version != 1 && version != 2) continue;
+            const auto count=c.u32();
+            if(count>c.remaining()/76) throw FormatError("grid: truncated drivers");
+            for(std::uint32_t i=0;i<count;++i) {
+                SavedDriver driver;
+                driver.trip=readPassenger(c,1).ride;
+                driver.model=c.fixedString(c.u32()); driver.ownedModel=c.fixedString(c.u32());
+                if (version == 2) {
+                    const auto units = c.u32();
+                    if (units > c.remaining() / 4) throw FormatError("grid: truncated private composition");
+                    for (std::uint32_t j = 0; j < units; ++j) driver.units.push_back(c.fixedString(c.u32()));
+                    if (!driver.units.empty() && driver.units.front() != driver.model) throw FormatError("grid: invalid private composition");
+                }
+                driver.tint={c.f32(),c.f32(),c.f32()};
+                if(driver.model.empty() || !std::isfinite(driver.tint.x) || !std::isfinite(driver.tint.y) || !std::isfinite(driver.tint.z))
+                    throw FormatError("grid: invalid driver model or tint");
+                const auto moving=c.u32();
+                if(moving>1) throw FormatError("grid: invalid driver phase");
+                if(moving) {
+                    if(c.u32()!=0x4f435603) throw FormatError("grid: missing driver motion");
+                    ByteReader motion(c.view(c.u32()));
+                    if(motion.u32()!=1) throw FormatError("grid: unknown driver motion version");
+                    driver.motion=readVehicleMotion(motion);
+                }
+                map.drivers.push_back(std::move(driver));
+            }
+        } else if(type==0x4f435703) {
+            const auto version = c.u32();
+            if(version != 1 && version != 2) continue;
+            const auto count=c.u32();
+            if(count>c.remaining()/128) throw FormatError("grid: truncated walkers");
+            for(std::uint32_t i=0;i<count;++i) map.walkers.push_back(readWalker(c, version == 2));
+        } else if(type==0x4f435702) {
+            const auto version=c.u32();
+            if(version!=1 && version!=2) continue;
+            const auto count=c.u32();
+            if(count>c.remaining()/52) throw FormatError("grid: truncated passenger table");
+            for(std::uint32_t i=0;i<count;++i) map.passengers.push_back(readPassenger(c,version));
+        } else if(type==0x4f435701) {
+            const auto version = c.u32();
+            if (version != 1 && version != 2 && version != 3) continue;
+            const auto count=c.u32();
+            const std::size_t recordSize = version == 3 ? 20 : version == 2 ? 16 : 12;
+            if(count!=c.remaining()/recordSize || c.remaining()%recordSize) throw FormatError("grid: invalid citizen identity table");
+            map.citizenIdentities.resize(count);
+            for(auto& identity:map.citizenIdentities) {
+                identity.home=c.u32(); identity.work=c.u32();
+                identity.kind=c.u8(); identity.duty=c.u8(); c.skip(2);
+                if (version >= 2) identity.identifier = c.u32();
+                if (version == 3) identity.characterChoice = c.u32();
+                if(identity.kind>=7 || identity.duty>10) throw FormatError("grid: invalid citizen identity");
+            }
         } else if (type == 0x07070000 && c.remaining() >= 4) {
-            map.citizens = c.u32();
+            parseNativeCitizens(map, c);
         }
-        // The rest of 0x0704-0x0707 is the state of a running game: traffic,
-        // people on foot and citizens. See docs/formats/grid.md.
+        // Other original running-game sections remain documented in docs/formats/grid.md.
     }
     if (map.cells.empty()) throw FormatError("grid: no cells");
+    std::unordered_set<std::uint32_t> identifiers;
+    for (std::uint32_t i = 0; i < map.citizenIdentities.size(); ++i) {
+        const auto& identity = map.citizenIdentities[i];
+        const auto identifier = identity.identifier == 0xffffffffu ? CitizenIdentity::generatedId(i) : identity.identifier;
+        if (!identifiers.insert(identifier).second) throw FormatError("grid: duplicate citizen identifier");
+    }
+    for(const auto& identity:map.citizenIdentities)
+        for(const auto item:{identity.home,identity.work})
+            if(item!=0xffffffffu && item>=map.items.size()) throw FormatError("grid: citizen refers to an unknown building");
+    for (const auto& citizen : map.nativeCitizens)
+        for (const auto item : {citizen.home, citizen.work, citizen.start, citizen.target})
+            if (item != 0xffffffffu && item >= map.items.size()) throw FormatError("grid: native citizen refers to an unknown item");
+    if(!map.citizenIdentities.empty()) map.citizens=static_cast<std::uint32_t>(map.citizenIdentities.size());
+    std::unordered_set<std::uint32_t> riding;
+    for(const auto& p:map.passengers) {
+        if(p.ride.citizen>=map.citizenIdentities.size() || !riding.insert(p.ride.citizen).second ||
+           p.kind!=map.citizenIdentities[p.ride.citizen].kind || p.ride.start>=map.items.size() || p.ride.target>=map.items.size() ||
+           p.destination>=map.items.size() ||
+           (p.pendingArrival ? (p.line!=0xffffffffu || p.vehicle!=0xffffffffu || p.stop>=map.items.size() || p.stop!=p.destination) :
+            (p.line>=map.lines.size() || (p.vehicle==0xffffffffu ? p.stop>=map.items.size() : p.vehicle>=map.lines[p.line].vehicles.size()))))
+            throw FormatError("grid: invalid passenger reference");
+        for(const auto& leg:p.rest)
+            if(leg.line>=map.lines.size() || leg.from>=map.items.size() || leg.to>=map.items.size())
+                throw FormatError("grid: invalid passenger transfer");
+    }
+    for(const auto& w:map.walkers) {
+        if(w.trip.citizen>=map.citizenIdentities.size() || !riding.insert(w.trip.citizen).second ||
+           w.kind!=map.citizenIdentities[w.trip.citizen].kind || w.trip.start>=map.items.size() || w.trip.target>=map.items.size())
+            throw FormatError("grid: invalid walker identity");
+        if(w.phase!=2 && (w.person.x<0 || w.person.z<0 || static_cast<std::uint32_t>(w.person.x)>=map.width || static_cast<std::uint32_t>(w.person.z)>=map.depth))
+            throw FormatError("grid: invalid walker cell");
+        for(const auto cell:w.person.path) if(cell>=map.cells.size()) throw FormatError("grid: walker path outside map");
+        for(const auto& leg:w.journey) if(leg.line>=map.lines.size() || leg.from>=map.items.size() || leg.to>=map.items.size())
+            throw FormatError("grid: invalid walker connection");
+    }
+    for(const auto& driver:map.drivers)
+        if(driver.trip.citizen>=map.citizenIdentities.size() || !riding.insert(driver.trip.citizen).second ||
+           driver.trip.start>=map.items.size() || driver.trip.target>=map.items.size())
+            throw FormatError("grid: invalid driver identity");
+    if(!map.citizenSchedules.empty() && map.citizenSchedules.size()!=map.citizenIdentities.size())
+        throw FormatError("grid: citizen schedule count mismatch");
+    for(const auto& schedule:map.citizenSchedules)
+        for(const auto item:{schedule.trip.start,schedule.trip.target})
+            if(item!=0xffffffffu && item>=map.items.size()) throw FormatError("grid: invalid citizen schedule building");
+    if(map.services) {
+        for(const auto& call:map.services->calls)
+            if(call.base>=map.items.size() || call.target>=map.items.size()) throw FormatError("grid: invalid service building");
+        for(const auto& fire:map.services->fires)
+            if(fire.building>=map.items.size()) throw FormatError("grid: invalid burning building");
+    }
     return map;
 }
 

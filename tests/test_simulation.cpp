@@ -109,6 +109,44 @@ TEST_CASE("cached route bounds preserve cheapest paths with congestion and added
     check(42, true);
 }
 
+TEST_CASE("clear, broken cloud and overcast skies remain distinct without producing rain") {
+    RemasteredSettings settings;
+    const Climate climate = Climate::of("germany");
+    Weather weather(42);
+    settings.weather = RemasteredSettings::WeatherClear;
+    weather.reset(settings, climate, 172, 12);
+    CHECK(weather.sky().clouds == 0);
+    settings.weather = RemasteredSettings::WeatherPartlyCloudy;
+    weather.update(300, settings, climate, 172, 12);
+    const float broken = weather.sky().clouds;
+    CHECK(broken > 0.2f);
+    CHECK(broken < 0.5f);
+    CHECK(weather.sky().rain == 0);
+    settings.weather = RemasteredSettings::WeatherOvercast;
+    weather.update(1, settings, climate, 172, 12);
+    CHECK(weather.sky().clouds > broken);
+    CHECK(weather.sky().clouds < 0.5f); // gradual transition, no one-frame jump
+    weather.update(300, settings, climate, 172, 12);
+    CHECK(weather.sky().clouds > 0.95f);
+    CHECK(weather.sky().rain == 0);
+    CHECK(weather.sky().snow == 0);
+    CHECK(weather.sky().flash == 0);
+    const Lighting noon = lightingAt(Location{}, 12, 172);
+    CHECK(weather.apply(noon).sunColor.x < noon.sunColor.x * 0.2f);
+    settings.weather = RemasteredSettings::WeatherClear;
+    weather.update(300, settings, climate, 172, 12);
+    CHECK(weather.sky().clouds < 0.001f);
+}
+
+TEST_CASE("the sky follows the actual seasonal sun instead of the night lighting moon") {
+    Location london;
+    london.region = "england";
+    CHECK(skySunAt(london, 12, 172).y > skySunAt(london, 12, 355).y);
+    CHECK(skySunAt(london, 0, 79).y < 0);
+    CHECK(lightingAt(london, 0, 79).toSun.y > 0);
+    CHECK(length(skySunAt(london, 6, 172)) == doctest::Approx(1));
+}
+
 TEST_CASE("snow showers vary and settled snow remains below freezing") {
     RemasteredSettings settings;
     settings.weather = RemasteredSettings::WeatherSnow;
@@ -401,6 +439,34 @@ TEST_CASE("walks whose way is looked for beside the simulation") {
     CHECK(arrived == std::vector<std::uint32_t>{7, 8});
 }
 
+TEST_CASE("walking snapshots preserve active pending and arrived phases without advancing the source") {
+    for(const bool pending:{false,true}) {
+        Pedestrians::Model model;
+        Pedestrians source(pavement(),{model},{},1), resumed(pavement(),{model},{},1);
+        if(pending) REQUIRE(source.departSoon(42,0,{3,0,45},{100,0,45}));
+        else { REQUIRE(source.depart(42,0,{3,0,45},{100,0,45})); source.step(0.25f); }
+        const auto before=source.people().size();
+        const auto snapshot=source.saveWalks(); REQUIRE(snapshot.size()==1);
+        CHECK(source.people().size()==before);
+        CHECK(snapshot[0].second==(pending?1:0));
+        REQUIRE(resumed.restoreWalk(snapshot[0].first,snapshot[0].second));
+        CHECK_FALSE(resumed.restoreWalk(snapshot[0].first,snapshot[0].second));
+        for(int i=0;i<3000;++i) {
+            source.step(0.05f); resumed.step(0.05f);
+            REQUIRE(source.people().size()==resumed.people().size());
+            if(source.people().empty()) break;
+            CHECK(length(source.people()[0].position-resumed.people()[0].position)<0.0001f);
+            CHECK(source.people()[0].phase==resumed.people()[0].phase);
+        }
+        const auto arrivals=source.saveWalks(); REQUIRE(arrivals.size()==1);
+        CHECK(arrivals[0].second==2);
+        Pedestrians arrived(pavement(),{model},{},1);
+        REQUIRE(arrived.restoreWalk(arrivals[0].first,2));
+        CHECK(arrived.takeArrivals()==std::vector<std::uint32_t>{42});
+        CHECK(arrived.takeArrivals().empty());
+    }
+}
+
 TEST_CASE("dates, eras and light") {
     CHECK(yearOfDay(719528) == 1970);
     CHECK(yearOfDay(719527) == 1969);
@@ -633,4 +699,76 @@ TEST_CASE("the city's boats come in at the map's edges and sail out over another
         }
     }
     CHECK(most == 5);
+}
+
+TEST_CASE("service motion restores pose and continues without creating a driver") {
+    RoadNetwork n=crossing(120);
+    Traffic::Model model; model.units={{0,2,2}};
+    Traffic first(n,{model},1), second(n,{model},1);
+    const auto west=segmentAt(n,-126,0), east=segmentAt(n,66,0);
+    const auto id=first.launch(0,west,2,{1,1,1});
+    REQUIRE(id!=Traffic::kNone); REQUIRE(first.proceed(id,east,2));
+    for(int i=0;i<50;++i) first.step(0.05f);
+    const auto snapshot=first.saveMotion(id); REQUIRE(snapshot);
+    const auto loaded=second.restoreMotion(0,*snapshot); REQUIRE(loaded!=Traffic::kNone);
+    CHECK(second.find(loaded)->driver==Traffic::kNone);
+    for(int i=0;i<50;++i) {
+        first.step(0.05f); second.step(0.05f);
+        std::vector<Agent> a,b;
+        first.appendAgents(*first.find(id),a); second.appendAgents(*second.find(loaded),b);
+        REQUIRE(a.size()==b.size());
+        CHECK(length(a[0].position-b[0].position)<0.001f);
+    }
+    auto invalid=*snapshot; invalid.at=static_cast<std::uint32_t>(invalid.path.size());
+    CHECK(second.restoreMotion(0,invalid)==Traffic::kNone);
+    CHECK(second.cars().size()==1);
+    for(int i=0;i<2000 && !first.find(id)->halted;++i) first.step(0.05f);
+    REQUIRE(first.find(id)->halted);
+    const auto arrived=first.saveMotion(id); REQUIRE(arrived);
+    Traffic third(n,{model},1);
+    const auto resumed=third.restoreMotion(0,*arrived); REQUIRE(resumed!=Traffic::kNone);
+    CHECK(third.takeHalts()==std::vector<std::uint32_t>{resumed});
+}
+
+TEST_CASE("saved service motion remaps graph indices after lanes are reordered") {
+    RoadNetwork original, rebuilt;
+    const auto main=flaggedLane({{{0,0,0},0},{{100,0,0},0},{{300,0,0},0}});
+    const auto unrelated=flaggedLane({{{0,0,100},0},{{100,0,100},0}});
+    original.addTile({main},{},0,20,RoadNetwork::Road);
+    rebuilt.addTile({unrelated},{},0,20,RoadNetwork::Road);
+    rebuilt.addTile({main},{},0,20,RoadNetwork::Road);
+    original.connect(); rebuilt.connect();
+    Traffic::Model model; model.units={{0,2,2}};
+    Traffic a(original,{model},1), b(rebuilt,{model},1);
+    const auto id=a.launch(0,0,10,{1,1,1}); REQUIRE(id!=Traffic::kNone);
+    REQUIRE(a.proceed(id,1,90));
+    a.step(1);
+    const auto state=a.saveMotion(id); REQUIRE(state);
+    const auto loaded=b.restoreMotion(0,*state); REQUIRE(loaded!=Traffic::kNone);
+    CHECK(a.find(id)->path[a.find(id)->at]!=b.find(loaded)->path[b.find(loaded)->at]);
+    std::vector<Agent> before,after;
+    a.appendAgents(*a.find(id),before); b.appendAgents(*b.find(loaded),after);
+    CHECK(length(before[0].position-after[0].position)<0.001f);
+}
+
+TEST_CASE("private driver motion restores the driver and delivers arrival once") {
+    RoadNetwork network;
+    network.addTile({flaggedLane({{{0,0,0},0},{{100,0,0},0},{{300,0,0},0}})}, {}, 0, 20, RoadNetwork::Road);
+    network.connect();
+    Traffic::Model model;
+    model.units={{0,2,2}};
+    Traffic source(network,{model},1), restored(network,{model},1);
+    REQUIRE(source.depart(42,0,0,1,{0.2f,0.5f,0.7f}));
+    source.step(0.5f);
+    const auto snapshot=source.saveMotion(source.cars().front().id);
+    REQUIRE(snapshot);
+    const auto id=restored.restoreMotion(0,*snapshot,42,{0.2f,0.5f,0.7f});
+    REQUIRE(id!=Traffic::kNone);
+    CHECK_FALSE(restored.find(id)->service);
+    CHECK(restored.find(id)->driver==42);
+    CHECK(restored.find(id)->tint.x==0.2f);
+    for(int i=0;i<3000 && !restored.cars().empty();++i) restored.step(0.05f);
+    CHECK(restored.cars().empty());
+    CHECK(restored.takeArrivals()==std::vector<std::uint32_t>{42});
+    CHECK(restored.takeArrivals().empty());
 }

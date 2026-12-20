@@ -49,8 +49,7 @@ Item:
 | u32 | Flags. Bits 0-1: texture variation. Bit 25 (`0x2000000`): a part of its parent, such as the pillar of a bridge or the stairs of a station; they are demolished together (`FUN_100fa330`). Others unknown |
 
 OpenCiM writes maps in this layout for its saved games, with the items built since (rails as children of the road under
-them, metro pieces as parts of what they came with, new stops), their labels and the lines. The state of the traffic,
-people on foot and citizens is not written.
+them, metro pieces as parts of what they came with, new stops), their labels and the lines. Versioned OpenCiM extensions described below retain the simulation state of traffic, pedestrians and citizens.
 
 ## Placing objects
 
@@ -81,20 +80,22 @@ Present in the scenario maps. Partly decoded, on scenarios 1 to 4.
 | `0x07070000` | Citizens: `u32` number, 35 counters (*assumed*: trips by kind of citizen), one `0x07070100` per citizen |
 
 In scenario 1 the number of citizens equals the sum of the home places of all buildings of the same city: 30,255.
+The native vehicle record headers and model indices were checked on 48,508 vehicles across 32 installed scenario maps. The current segment and adjacent saved segments are matched against the geometry and direction of the rebuilt graph.
 
 Start of a vehicle record:
 
 | Offset | Type | Content |
 |---|---|---|
 | 0 | u16 | Model index |
-| 12 | u32 | Distance along the current segment, in 1/65536 m |
+| 12 | i32 | Distance along the current segment, in 1/65536 m (negative values occur on trailing units) |
+| 16, 20 | u32 | Following unit and leading unit references, 1-based; 0 for none |
 | 24 | f32 | Speed, in cells (3 m) per second |
 | 68 | u32 | Current segment |
-| 72 | u32 | Next segment, 0 when parked |
-| 88 | u32[] | Segments passed before, latest first, up to the value `0x07030100` |
+| 72 | u32 | Adjacent segment towards the rear, 0 when parked |
+| 88 | u32[] | Adjacent packed segments towards the destination, nearest first, up to the value `0x07030100` |
 
 A segment is `(1 + item index) << 8 | segment number in the tile`. Segments are numbered lane by lane: lanes with a lane
-change first, then by number of segments, then by name. This order explains 90 % of the links between two segments.
+change first, then by number of segments, then by name. The earlier candidate ordering resolves many links, but those links point rearwards. Comparing the stored adjacent-list endpoints to the original citizen targets showed movement towards the target in 920/1,015 records in Berlin, 1,331/1,442 in London and 1,070/1,248 in Helsinki. The linked train units also lie on the side of the offset-72 segment. OpenCiM now follows the contiguous forward entries in the recorded list, matches the adjacent rear tile, and measures distance along the resolved forward segment. This distance convention is verified by 417 linked pairs of vehicles sharing a segment, all with the leading unit at a greater distance than its follower. Only the unresolved remainder is searched on its own graph. Unresolved references are left for normal simulation.
 
 ### Line
 
@@ -140,17 +141,21 @@ The original game's handling of this extension is unverified; it is intended for
 
 ### Citizen
 
-64 bytes, checked on the 12 scenarios of the base game. Items are numbered from 1; 0 means none.
+64-byte base record, sometimes followed by a variable-length itinerary. Verified on 32 installed scenario maps (902,639 records). Items are numbered from 1; 0 means none.
 
 | Offset | Content |
 |---|---|
 | 0 | Bits 0-2: kind of citizen. Bits 12-15: trip for work, as in the plan below. Others: what the citizen is doing |
 | 4 | Identifier |
 | 8 | Plan |
-| 16 | Seconds until the next departure is allowed |
+| 16 | u32 seconds until the next departure is allowed; 0–600 on the installed scenario maps |
+| 20 | u32 elapsed waiting time, 0–473 for passengers queued at stops |
 | 24, 28 | Number of the person on foot, and of the car, in the lists above |
+| 32, 36 | Waiting stop and line vehicle, counted from 1 across their line records; 0 means none |
 | 40, 44 | Items: home, workplace |
 | 48, 52 | Items: start of the trip or current place, and target |
+| 56 | Index in the citizen class’s complete ordered `addCharacter` list |
+| 60 | Index in the citizen class’s complete ordered generic `addCar` list, across all eras; `0xffffffff` means no owned vehicle |
 
 State bits: `0x10` walking, `0x20` driving, `0x30` using a line, `0x120` and `0x220` on foot to and from
 the car, `0x100000` car parked.
@@ -158,6 +163,39 @@ the car, `0x100000` car parked.
 The **plan** is a list of 6-bit numbers, the next stop in the lowest bits: 1 home, 2 work, 3 shopping, 4 leisure, 6 heavy
 industry, 7 delivery, 9 injury, 10 fire, 11 police, 12 army. Home is always last. In scenario 4 the current place is still
 the first entry.
+
+For the records in transit, chunk `0x07061000` follows the base record.
+Its payload contains a four-byte route cost, u32 stop count, u32 cursor, and
+one u32 global stop index per step. Stops are numbered from 1 in line order.
+The cursor points at the next stop (equal to the count on the final walk).
+The line vehicle field at offset 36 was verified by comparing the assigned
+passengers against the recorded aboard counts in Berlin, Vienna, Munich
+and London. A sequence of adjacent entries belonging to one line is a ride;
+a change of line identifies the next leg. The elapsed wait at offset 20 is restored for queued passengers.
+
+Native ownership was checked against the original `game.script` lists on all 32 scenario maps: 92,958 citizens have a valid choice and 809,681 have none. Of 37,487 private moving or parked vehicles compared, 37,456 match the owned model or its parked variant. The remaining 31 are motorcycles whose parked variant is from a different era. The owned and current models are distinct in the native records. The following-unit links were checked on all 5,518 nonzero references, without cycles.
+
+The 16,411 parked references are on `parking-space` (offset 0), `parking-spaceb` (0–3), and `pgarage`/`pgarageb` (33–72). The garage lanes are the 24 `p-*` and 16 `q-*` lanes declared with `GRID_PATH_PARK` in their original scripts. Lane ordering within the garage uses the node names; the exact original assignment of each garage bay has not been independently compared visually. OpenCiM retains the parked model and reserves the corresponding bay. The citizen's walks to or from the car resume from their recorded pedestrian pose with a reconstructed path. The identity extension has version 3 for character choices; driver composition, walker and schedule extensions use version 2 when the new fields or states are present.
+
+### Native water and flight routes
+
+The `0x7f000000 | index` water references identify the segments produced by the same four-cell water grid algorithm as OpenCiM, in reverse order of insertion. All 11,000 consecutive saved water references on the 32 installed scenario maps match connected segments in that ordering. The original route ahead is used directly when it is available, and only the unresolved remainder is reconstructed.
+
+Trailing rail vehicles may record a negative distance when their head has entered the first lane but the tail has not. The rear reference is zero and the current reference identifies the starting lane. OpenCiM reconstructs these offsets along the extension of that lane, retaining the full consist and its recorded progress.
+
+An aircraft or helicopter may also contain `0x07030200` chunks after the list of packed route references and before `0x07030100`. Each has an 84-byte payload. There are 11,201 such chunks across the installed saves. Their indices are used by the `0x80000000 | index` route references; the dynamic segments belong to the particular aircraft. Payload offsets 12 and 40 are the centred x/y/z endpoints, with stored quaternions at 24 and 52. The quaternion is conjugated and used to rotate the forward -z axis; all measured tangents agree with their chords (minimum dot product 0.9801). Offset 68 is the length in metres, offset 72 the speed limit in cells per second. The original length, endpoints, tangents and speed limit are retained for the aircraft's path. Origin translation follows the map's centred coordinate system. OpenCiM's world-state extension version 2 preserves the geometry and speeds of these private segments so that continuing a loaded original game can be saved and resumed without losing its in-flight aircraft. The two helicopters in scenario 6 use the same dynamic references; their original position and direction are projected onto the generated heliport flight network. Their speeds and paths then survive the ordinary line-vehicle motion extension.
+
+### Native pedestrian poses
+
+The original `0x07050200` record starts with a u16 model index in the name
+table of `0x07050000`. At offset 48 are three f32 coordinates (x, y, z) in
+the centred script coordinate system. Offsets 60–68 contain a direction
+vector; offset 72 is its f32 angle, the negative of OpenCiM's yaw. Position
+bounds and model indices were checked on 33,795 records of 32 installed
+scenario maps. The angle agrees with `atan2(dx, -dz)` to a median error below
+one millionth of a radian (33,498 nonzero vectors). The packed walking
+directions after the pose remain to be decoded; OpenCiM searches its own
+pavement graph from the saved position to the saved destination.
 
 ## How citizens behave
 
@@ -628,3 +666,170 @@ bit each; they never choose it for a visit (`FUN_100d18f0`).
 ground is cut in blocks of 16 x 16 cells; a block holds a count of the tunnel items that reach it, one cell around their
 footprint (`FUN_100d4a50`). In a block with tunnels the ground is dug down to -0x800 height units (-24 m), with walls of
 `earthMaterial` along the blocks without (`FUN_100d6ab0`). ui.script lowers the camera by 14 m.
+
+### OpenCiM vehicle history extension
+
+**Verified by format round trips and the real tram-line save/load test.** A
+`0x07060210` vehicle record may contain, after its unit-name indices, an optional
+`0x4f435602` chunk. Its version-1 body is 64 bytes: u32 version, f32 condition,
+f64 mileage, u64 carried count, i64 earnings, i64 previous-month earnings,
+u32 breakdown count, f32 maintenance level, f64 month-start mileage and f64
+realistic wear. All fields are little-endian. Unknown versions are ignored;
+records without this extension use the original fields. Non-finite or out-of-range
+history values are rejected. This extension contains no passenger identities,
+vehicle position or route state and does not imply full original-save compatibility.
+
+### OpenCiM service-vehicle motion extension
+
+**Verified by a tram-line save/load test and synthetic continuation tests.**
+Optional vehicle chunk `0x4f435603`, version 1, preserves the path under the
+vehicle, its remaining route, path/planning indices, distance on its segment,
+speed, halt, waiting/stall/age/load values, reversal and turn flags, and the
+line vehicle's stop/exchange/breakdown timers. Each route segment is identified
+by its endpoints, endpoint tangents (twelve f32 values) and way type (f32),
+rather than graph indices. A cache remaps this geometry to the rebuilt network.
+A missing segment is reported and leaves the vehicle at its saved stop instead.
+Pending arrival notifications are recreated when the car is halted but Transit
+has not yet consumed that arrival. Crossing reservations are reacquired normally.
+Unknown versions are skipped; malformed numeric states and route indices are
+rejected. This extension does not contain passengers or citizen state and does
+not restore the in-flight vehicle records of original-game saves.
+
+### OpenCiM citizen identities
+
+**Verified by format tests and the Berlin tram save/load test.** Root extension
+`0x4f435701` version 1 stores a u32 version, u32 citizen count, then 12 bytes per
+citizen in identifier order: u32 home map-item index, u32 work map-item index,
+u8 citizen kind, u8 job duty and two reserved bytes. Missing home/work uses
+`0xffffffff`. Citizen kinds must be below 7 and duties at most 10. Item references
+are checked after loading the item table. Unknown versions are ignored. A known
+identity table supplies the exact population count, without applying population
+scaling again. Simulation translates item indices to placement/building indices.
+A missing home uses the regenerated citizen's home; missing work becomes unemployment.
+Version 2 appends a u32 script-facing identifier to each record. Native identifiers are retained; `0xffffffff` keeps the existing generated identifier. Both versions are readable, and duplicate effective identifiers are rejected.
+This records static identity only: plans and trips are regenerated, and neither
+car ownership, passengers nor queues are restored by this extension.
+
+### OpenCiM passengers and queues
+
+**Verified by format tests and the Berlin tram save/load/arrival test.** Root
+chunk `0x4f435702`, version 1, stores aboard and queued passengers. It starts
+with u32 version and count. Each record contains the citizen ID, start/target
+building item indices, timer, remaining plan, line index, vehicle index (or
+`0xffffffff` for a queue), stop/destination item indices, citizen kind, paid
+transport masks, waiting time and up to three remaining transfer legs. Line
+indices and stop item references are translated to runtime identifiers on load.
+Duplicate citizen IDs, mismatched citizen kinds, invalid references, invalid
+plans, nonfinite times and invalid transfer lengths are rejected. Restoration
+checks both citizen and route before applying either; unresolved routes log a
+warning. Paid masks and waiting duration are preserved to avoid charging twice
+or resetting patience. Walking, door transitions and original-game passenger
+chunks remain outside this extension.
+
+#### Passenger extension version 2: transitions
+
+Version 2 of root chunk `0x4f435702` keeps the version-1 passenger record and
+appends transition flags, the remaining arrival delay, an optional world-space
+exit point, and a list of short door/stair walks. Walks contain world-space
+points, distance walked, length, speed, initial delay and the stairs flag.
+Arrival records have no owning line/vehicle; their stop is also the destination
+reference. A separate flag distinguishes an arrival already queued for Citizens
+from one still held by Transit, even when its remaining hold is zero. Transit
+releases held arrivals at its usual update phase, and `takeArrivals` consumes
+them once. Version-1 records still load with no transitions.
+
+**Verified:** native bus-door save/load integration checks paths and progression;
+unit tests check delayed release, zero-delay phase preservation, consumption
+once, version-1 decoding and rejection of invalid walk speed. The tram integration
+also reloads both a ready and a delayed arrival and verifies final destinations.
+General pedestrian journeys and original-game pedestrian state remain separate.
+
+### OpenCiM citizen walking extension
+
+**Verified by format, pedestrian continuation and installation tests.** Root
+chunk `0x4f435703`, version 1, stores citizen walking trips. Each record carries
+its citizen/trip identity and remaining plan, logical walking state (ordinary,
+to a stop, or from a stop), paid masks and stop-access journey, followed by the
+pedestrian model name, pose, animation phase, goal cell/direction, remaining path,
+kerb wait, age, steering cache and walk serial. Optional stop-access coordinates
+are preserved. Pavement cells use the map's stable row-major indices; models use
+names and are resolved against the loaded pedestrian catalogue.
+
+Active walkers, pending path searches and already queued arrivals are separate
+phases. Saving finishes pending searches without applying them or advancing any
+walker. The pending results are consumed by the normal pedestrian update after
+loading. Malformed numeric state, out-of-map path cells, invalid trip references
+and citizen IDs duplicated across walking/transit records are rejected. A missing
+model or an unusable reconstructed path is logged and leaves the citizen idle.
+Decorative strollers, private driving trips and original-game walking blocks
+are not part of this extension.
+
+### OpenCiM citizen driving extension
+
+Root chunk `0x4f435704`, version 1, stores citizen driving trips. It contains
+the citizen trip record, vehicle and owned model names, RGB tint and a flag
+indicating whether a vehicle motion chunk follows. A record without a motion
+chunk is an arrival already queued for Citizens. Motion uses the existing
+geometry-based vehicle extension and restores a non-service car with its
+citizen ID. Road reservations are reacquired during simulation. Citizen IDs
+must be unique across driving, walking and transit records.
+
+Verified through a Berlin save/load round trip including private vehicle
+routes, model identity, speed and tint, and a synthetic driver arrival test.
+Parking, idle plans, autonomous services and original-game traffic records
+remain separate.
+
+### OpenCiM citizen schedules
+
+Root chunk `0x4f435705`, version 1, contains the number of citizens and
+drivers, followed by one record per citizen identifier. It preserves the
+current/target building references, departure timer, remaining plan, vehicle
+model names, driving preference, logical state and optional parking position
+and yaw. Active journeys are restored through their respective motion records,
+before applying vehicle ownership and parking. Idle citizens resume their
+saved plan. Parking places are matched by geometry and assigned once.
+
+The Berlin round trip verifies idle plans, ownership, driving preferences and
+parking across 30,255 citizens. Legacy saves without this table retain their
+existing initialization. Missing parking geometry is reported in the log.
+
+### OpenCiM autonomous vehicles and strollers
+
+Root chunk `0x4f435706`, version 1, preserves the autonomous vehicle generator
+state, next ID, enabled flag, model compositions and active vehicle records.
+Routes use segment endpoints, tangents and way type. Each active vehicle keeps
+its model names (including reversal markers), route, motion/phase, planned
+station stops, dwell and flight heights. Routes and model names are resolved
+against the rebuilt city; unresolved entries are reported.
+
+Root chunk `0x4f435707`, version 1, contains the pedestrian generator state and
+decorative walkers, using the existing walker pose record with no citizen
+identity. A present empty list means no strollers. Legacy files regenerate them.
+
+Verified by London save/load integration, comparing unit positions, route and
+composition state, and decorative walkers. Emergency/service traffic persists
+separately from these autonomous rail, air and water vehicles.
+
+### OpenCiM service vehicles and simulation runtime
+
+Root chunk `0x4f435708` starts with a version number. Version 1 preserves
+the elapsed simulation time (f64), fire and service dispatch timers, next fire
+ID, both random generator states (u64), the forced-fire flag, and active
+service vehicles. Vehicle records contain the model name, original local ID,
+tint, emergency flag and the existing versioned vehicle-motion chunk.
+Calls reference a vehicle ID and the saved base and target items. Fires
+reference their building, position, timers, dispatch station and waiting
+segments, and assigned fire engines. Returning engines have their own ID list.
+Vehicle IDs are remapped when loading and road segments are resolved by geometry.
+
+Version 2 appends the simulation hour and the citizen, road traffic and transit
+random generator states. Version 3 also records the citizen clock mode, date
+and day duration so that a restored realistic-time schedule retains its timers.
+Versions 1 and 2 continue to be readable.
+
+Line child chunk `0x4f435302`, version 1, stores the closed and service-open
+flags, whether the fare is explicitly set, u64 passenger and transfer counts,
+f64 cumulative waiting time, then per-stop counts and waiting time. Each stop
+is referenced by its saved item index. The line's existing fare field holds
+the explicit price, including zero. Older line records retain their original
+loading behaviour.

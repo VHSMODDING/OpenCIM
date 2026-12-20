@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
+#include "formats/SavedWorld.h"
+#include <functional>
 #include "game/City.h"
 #include "sim/Agent.h"
 #include "sim/RoadNetwork.h"
@@ -7,6 +9,7 @@
 #include <array>
 #include <cstdint>
 #include <string>
+#include <unordered_map>
 #include <unordered_set>
 #include <vector>
 
@@ -57,6 +60,14 @@ public:
     /// unspawnVehicles: all of them go at once.
     void clear() { vehicles_.clear(); }
     void appendAgents(std::vector<Agent>& out) const;
+    SavedWorld save(const std::function<std::string(std::uint16_t)>& name) const;
+    bool restore(const SavedWorld& snapshot,const std::function<Composition(const std::vector<std::string>&)>& units);
+    bool restoreNativeTrain(const GridMap& map, std::uint32_t head, Kind kind, Composition units);
+    bool restoreNativeBoat(const GridMap& map, std::uint32_t head, Composition units);
+    void prepareNativeFlights(const GridMap& map);
+    bool restoreNativePlane(const GridMap& map, std::uint32_t head, Composition units);
+    void clearNativeVehicles();
+
 
     enum class Phase : std::uint8_t { Waiting, Running, Gone };
     struct Vehicle {
@@ -112,6 +123,8 @@ public:
     static constexpr float kHoldGap = 10;
 
 private:
+    std::unordered_map<std::uint32_t, std::vector<std::uint32_t>> nativeFlights_;
+    std::unordered_set<std::uint32_t> dynamicFlightSegments_;
     static constexpr std::size_t kNoOne = static_cast<std::size_t>(-1);
     /// Metres between the points that stand for a body.
     static constexpr float kBodyStep = 2;
@@ -123,6 +136,7 @@ private:
     };
     static float clearance(Kind kind);
     std::vector<Vec3> body(const Vehicle& v) const;
+    void appendAgents(const Vehicle& v, std::vector<Agent>& out) const;
     /// Is `a` ahead of `b`, along the mean of their two ways?
     bool ahead(const Vehicle& a, const Vehicle& b) const;
     /// Along `ways[i]`, the points ahead of vehicle i: the first that comes

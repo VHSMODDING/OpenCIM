@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
+#include "formats/VehicleMotion.h"
+#include <map>
+#include <optional>
 #include "core/Parallel.h"
 #include "sim/Agent.h"
 #include "sim/RoadNetwork.h"
@@ -19,6 +22,8 @@ namespace ocim {
 /// first to arrive goes first; the reservations are this project's own.
 class Traffic {
 public:
+    std::uint64_t randomState() const { return random_.state(); }
+    void restoreRandomState(std::uint64_t state) { random_.restoreState(state); }
     /// A car, or one part of an articulated lorry.
     struct Unit {
         std::uint16_t kind = 0;
@@ -31,6 +36,7 @@ public:
     struct Model {
         std::vector<Unit> units;
         float speed = 1, acceleration = 2;
+        std::optional<std::uint16_t> parkedKind;
         float length() const {
             float l = 0;
             for (const Unit& u : units) l += u.front + u.rear;
@@ -124,10 +130,16 @@ public:
     /// The vehicle stops where it is, and those behind wait.
     void stall(std::uint32_t id, float seconds);
     const Car* find(std::uint32_t id) const;
+    VehicleMotion::Segment savedSegment(std::uint32_t segment) const;
+    std::uint32_t resolveSegment(const VehicleMotion::Segment& key);
+    std::optional<VehicleMotion> saveMotion(std::uint32_t id) const;
+    std::uint32_t restoreMotion(std::uint16_t model, const VehicleMotion& state, std::uint32_t driver = 0xffffffffu, Vec3 tint = {1, 1, 1}, bool emergencyService=false, bool emergency=false);
     /// Ids of the vehicles that reached their halt since the last call.
     std::vector<std::uint32_t> takeHalts() { return std::exchange(halts_, {}); }
 
     /// Drivers that reached their destination since the last call.
+    const std::vector<std::uint32_t>& pendingArrivals() const { return arrivals_; }
+    void restoreArrival(std::uint32_t driver) { arrivals_.push_back(driver); }
     std::vector<std::uint32_t> takeArrivals() { return std::exchange(arrivals_, {}); }
 
     const std::vector<Car>& cars() const { return cars_; }
@@ -144,6 +156,7 @@ public:
     float besideGap(const Car& car, float best, float& leaderSpeed) const;
 
 private:
+    std::map<VehicleMotion::Segment, std::uint32_t> restoreSegments_;
     struct Claim { std::uint32_t car = 0; float since = 0, seen = -10; };
 
     void plan(Car& car);

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "render/CityRenderer.h"
+#include "render/AtmosphericSky.h"
 
 #include "core/Log.h"
 #include "core/Text.h"
@@ -522,6 +523,7 @@ uniform bool uWindows;  // actual glass islands, derived from the specular map
 uniform bool uRoadVehicle;
 uniform bool uTransitVehicle;
 uniform vec4 uHeadlampUv;
+uniform vec4 uHeadlampUv2;
 uniform bool uVehicleSurface;
 uniform bool uEmergencyVehicle;
 uniform int uBeaconCount;
@@ -559,6 +561,8 @@ uniform int uLandmarkLight;  // 1 floodlights, 2 golden lighting
 uniform bool uNewYear;
 uniform float uLandmarkTop;  // height of the model
 uniform float uWindowShare;  // share of windows lit at night
+uniform float uWindowParty, uWindowNight;
+uniform bool uResidential;
 uniform vec3 uVehicleMin, uVehicleMax;
 bool inLens(vec2 uv, vec4 rect) {
     return all(greaterThanEqual(uv, rect.xy)) && all(lessThanEqual(uv, rect.zw));
@@ -808,8 +812,31 @@ void main() {
         float sign = 0.0;
         if (uSignStyle > 0 && uDarkness > 0.0)
             sign = texture(uSignMask, uv).r * (1.0 - smoothstep(0.45, 0.85, abs(flatNormal.y)));
-        // Replace only sign emission; interior windows remain steady.
-        lit += emission * (1.0 - sign) * uEmissionScale * (uRoadVehicle ? step(0.5, vLights) : 1.0);
+        // A pane keeps its identity as the camera moves and at every LOD.
+        vec2 room = floor(pane.ba * 255.0 + 0.5);
+        vec2 home = floor(vOrigin.xz * 0.37);
+        float choice = hash12(home + room * vec2(17.13, 31.7));
+        float windowOn = (uStation || uCathedral) ? 1.0 : smoothstep(choice - 0.012, choice + 0.012, uWindowShare);
+        // About 0.4% of residential panes, in a few buildings each weekend
+        // night. Independent hashes avoid tying parties to occupancy order.
+        float party = uResidential ? uWindowParty *
+            (1.0 - step(0.08, hash12(home + uWindowNight * 0.137 + 81.2))) *
+            (1.0 - step(0.05, hash12(home + room * 9.71 + uWindowNight * 0.173 + 43.8))) : 0.0;
+        windowOn = max(windowOn, party);
+        float phase = mod(uTime * 0.22 + hash12(home + room + 7.3) * 4.0, 4.0);
+        vec3 partyA = phase < 1.0 ? vec3(1.0, 0.06, 0.04) : phase < 2.0 ? vec3(0.66, 0.08, 1.0) :
+                      phase < 3.0 ? vec3(1.0, 0.78, 0.08) : vec3(0.08, 1.0, 0.22);
+        vec3 partyB = phase < 1.0 ? vec3(0.66, 0.08, 1.0) : phase < 2.0 ? vec3(1.0, 0.78, 0.08) :
+                      phase < 3.0 ? vec3(0.08, 1.0, 0.22) : vec3(1.0, 0.06, 0.04);
+        vec3 partyColour = mix(partyA, partyB, smoothstep(0.0, 1.0, fract(phase)));
+        // Apply the same occupancy to authored residential light maps, while
+        // preserving signs and the shading painted into the original panes.
+        vec3 interiorEmission = emission;
+        if (uResidential && uWindows) {
+            vec3 tinted = partyColour * max(emission.r, max(emission.g, emission.b));
+            interiorEmission = mix(emission, mix(emission, tinted, party) * windowOn, glass);
+        }
+        lit += interiorEmission * (1.0 - sign) * uEmissionScale * (uRoadVehicle ? step(0.5, vLights) : 1.0);
         if (sign > 0.0) {
             vec3 signColour = emission;
             if ((uMaps & 4) == 0) {
@@ -823,40 +850,53 @@ void main() {
             // The connected pane ID is constant over the entire window.
             // Reconstructing a world-space room from UV derivatives made
             // individual pixels cross room boundaries and split lit panes.
-            vec2 room = floor(pane.ba * 255.0 + 0.5);
-            float choice = hash12(floor(vOrigin.xz * 0.37) + room * vec2(17.13, 31.7));
-            float lit_ = (uStation || uCathedral) ? 1.0 : step(choice, uWindowShare);
+            float lit_ = windowOn;
             vec3 lamp = mix(vec3(1.0, 0.65, 0.29), vec3(0.94, 0.91, 0.77), hash12(room + 2.7));
+            lamp = mix(lamp, partyColour, party);
             if (uCathedral) {
-                // Small irregular pieces of coloured glass within each authored
-                // window. Atlas coordinates keep the design fixed on the glass.
-                vec2 design = uv * vec2(230.0, 260.0);
-                design += 0.28 * vec2(sin(design.y * 0.85), sin(design.x * 0.73));
+                // Large coloured medallions and narrow leaded borders give
+                // each window an organised pattern. The smaller glass pieces
+                // vary within that pattern rather than changing colour at random.
+                vec2 design = fract(uv) * vec2(115.0, 130.0);
+                vec2 centre = pane.ba * vec2(115.0, 130.0);
+                vec2 motif = design - centre;
+                float band = abs(fract(motif.y / 3.6 + 0.5) - 0.5) * 3.6;
+                float oval = length(vec2(motif.x * 0.8, band));
+                float medallion = 1.0 - smoothstep(1.05, 1.25, oval);
+                float rim = smoothstep(0.92, 1.04, oval) * (1.0 - smoothstep(1.28, 1.4, oval));
+                float centreLight = 1.0 - smoothstep(0.25, 0.64, oval);
+                vec3 cobalt = vec3(0.20, 0.38, 0.70);
+                vec3 ruby = vec3(0.85, 0.18, 0.12);
+                vec3 gold = vec3(1.0, 0.66, 0.22);
+                vec3 ivory = vec3(1.0, 0.91, 0.69);
+                float alternate = mod(floor(motif.y / 3.6 + 0.5), 2.0);
+                vec3 stained = mix(cobalt, ruby, medallion);
+                stained = mix(stained, gold, rim);
+                stained = mix(stained, mix(ivory, vec3(0.30, 0.73, 0.39), alternate * 0.65), centreLight);
+
                 vec2 tile = floor(design), point = fract(design);
                 float nearest = 100.0, second = 100.0;
                 vec2 piece = vec2(0.0);
                 for (int y = -1; y <= 1; ++y) for (int x = -1; x <= 1; ++x) {
                     vec2 cell = tile + vec2(x, y);
-                    vec2 centre = vec2(x, y) + 0.2 + 0.6 * vec2(hash12(cell), hash12(cell + 47.3));
-                    float distance_ = length(centre - point);
+                    vec2 seed = vec2(x, y) + 0.2 + 0.6 * vec2(hash12(cell), hash12(cell + 47.3));
+                    float distance_ = length(seed - point);
                     if (distance_ < nearest) {
                         second = nearest;
                         nearest = distance_;
                         piece = cell;
                     } else second = min(second, distance_);
                 }
-                float tint = hash12(piece + 12.7);
-                vec3 stained = tint < 0.28 ? vec3(0.12, 0.28, 1.0) :
-                               tint < 0.50 ? vec3(1.0, 0.075, 0.035) :
-                               tint < 0.66 ? vec3(0.08, 0.72, 0.32) :
-                               tint < 0.82 ? vec3(1.0, 0.61, 0.16) : vec3(0.90, 0.86, 0.72);
-                // Dark lead seams, filtered into the glass at a distance rather
-                // than shimmering as subpixel fragments when the camera moves.
                 float footprint = max(length(dFdx(design)), length(dFdy(design)));
                 float seam = smoothstep(0.025, 0.075, second - nearest);
-                seam = mix(seam, 0.78, smoothstep(0.25, 1.0, footprint));
+                float variation = 0.82 + 0.34 * hash12(piece + 12.7);
+                // Filter both colour and leadwork when smaller than a pixel.
+                // This keeps the windows stable as the camera pulls away.
+                float distant = smoothstep(0.3, 1.1, footprint);
+                stained = mix(stained * variation, stained, distant);
+                seam = mix(seam, 0.84, distant);
                 float transmission = dot(texel.rgb, vec3(0.299, 0.587, 0.114));
-                lamp = stained * (0.20 + 0.80 * seam) * transmission * 3.5;
+                lamp = stained * (0.24 + 0.76 * seam) * transmission * 3.7;
             }
             // Retain the texture's frame and shading instead of painting solid squares.
             float detail = 0.72 + 0.85 * dot(texel.rgb, vec3(0.299, 0.587, 0.114));
@@ -879,6 +919,10 @@ void main() {
             if (uTransitVehicle && uHeadlampUv.z > 0.0) {
                 float lens = length((fract(uv) - uHeadlampUv.xy) / uHeadlampUv.zw);
                 whiteLens = 1.0 - smoothstep(0.85, 1.0, lens);
+                if (uHeadlampUv2.z > 0.0) {
+                    float otherLens = length((fract(uv) - uHeadlampUv2.xy) / uHeadlampUv2.zw);
+                    whiteLens = max(whiteLens, 1.0 - smoothstep(0.85, 1.0, otherLens));
+                }
             }
             lit += uDarkness * low * side * (vec3(0.95, 0.85, 0.63) * whiteLens * front * frontOn * (uTransitVehicle ? 3.0 : 1.0) + vec3(0.80, 0.035, 0.015) * redLens * rear * rearOn);
         }
@@ -1359,8 +1403,7 @@ uniform sampler2D uReflection;
 uniform mat4 uReflectionProjection;
 uniform bool uHasReflection;
 uniform bool uLiveSky;
-uniform vec3 uSkyZenith;
-uniform float uCloudCover, uSkyMist, uSkyWind;
+
 uniform float uTime;
 uniform usampler2D uAttributes;
 uniform float uCellSize;
@@ -1438,16 +1481,7 @@ void main() {
     if (uLiveSky) {
         // The original cube contains a fixed sunny city and a bright sun.
         // Reflect the displayed sky during rain and the night cycle instead.
-        float h = max(reflected.y, 0.0);
-        sky = mix(uFogColor, uSkyZenith, pow(smoothstep(-0.02, 0.6, h), 0.7));
-        vec2 p = reflected.xz / (h + 0.12) * 1.6 + vec2(0.012, 0.007) * uWeatherTime * uSkyWind;
-        float n = valueNoise(p) * 0.65 + valueNoise(p * 2.03 + vec2(17.1, 9.2)) * 0.35;
-        float cover = smoothstep(1.02 - uCloudCover * 0.95, 1.25 - uCloudCover * 0.8, n + 0.25);
-        vec3 cloud = (uAmbient * 0.95 + uSunColor * 0.25) * (0.65 + n * 0.25);
-        sky = mix(sky, cloud, cover);
-        float clearSky = 1.0 - smoothstep(0.3, 0.95, uCloudCover);
-        sky += uSunColor * pow(max(dot(reflected, uToSun), 0.0), 512.0) * 0.35 * clearSky * (1.0 - uDarkness);
-        sky = mix(sky, uFogColor, uSkyMist * 0.85);
+        sky = atmosphericSky(reflected, false);
     }
     if (uHasReflection) {
         vec4 projected = uReflectionProjection * vec4(vPosition, 1.0);
@@ -1512,50 +1546,9 @@ in vec2 vNdc;
 out vec4 oColor;
 uniform vec3 uForward, uRight, uUp;
 uniform vec2 uTan;
-uniform vec3 uZenith;
-uniform float uClouds, uRain, uMist, uTime, uWind; // uFlash: in the common part
-float fbm(vec2 p) {
-    float sum = 0.0, amp = 0.5;
-    for (int i = 0; i < 5; ++i) {
-        sum += valueNoise(p) * amp;
-        p = p * 2.03 + vec2(17.1, 9.2);
-        amp *= 0.5;
-    }
-    return sum;
-}
 void main() {
     vec3 dir = normalize(uForward + uRight * vNdc.x * uTan.x + uUp * vNdc.y * uTan.y);
-    float h = dir.y;
-    vec3 sky = mix(uFogColor, uZenith, pow(smoothstep(-0.02, 0.6, h), 0.7));
-    if (h < 0.0) sky = uFogColor * (1.0 - 0.08 * smoothstep(0.0, -0.3, h));
-    float sunUp = smoothstep(-0.12, 0.05, uToSun.y);
-    float clear = 1.0 - smoothstep(0.3, 0.95, uClouds);
-    float toSun = max(dot(dir, uToSun), 0.0);
-    float twilight = (1.0 - smoothstep(0.04, 0.32, abs(uToSun.y))) * (1.0 - smoothstep(0.75, 1.0, uDarkness));
-    float horizon = exp(-max(h, 0.0) * 5.0);
-    float sunward = pow(toSun, 3.0);
-    sky += vec3(0.65, 0.25, 0.12) * twilight * horizon * (0.25 + 0.75 * sunward) * clear;
-    float night = smoothstep(0.65, 0.98, uDarkness);
-    sky += uSunColor * (pow(toSun, 1200.0) * 4.0 + pow(toSun, 14.0) * 0.12) * sunUp * clear * (1.0 - night);
-    float moonDisc = smoothstep(0.99985, 0.99992, toSun);
-    sky += (vec3(0.72, 0.76, 0.82) * moonDisc + vec3(0.09, 0.12, 0.19) * pow(toSun, 180.0)) * night * clear * smoothstep(0.0, 0.08, h);
-    if (h > 0.0) {
-        // Stars, where the night is clear.
-        vec2 cell = floor(dir.xz / (h + 0.25) * 420.0);
-        float star = step(0.9965, hash12(cell)) * hash12(cell + 7.0);
-        sky += vec3(star) * smoothstep(0.55, 0.95, uDarkness) * clear * smoothstep(0.0, 0.2, h);
-        // Clouds on a layer high above, moving with the wind.
-        vec2 p = dir.xz / (h + 0.08) * 1.6 + vec2(0.012, 0.007) * uTime * uWind;
-        float n = fbm(p);
-        float cover = smoothstep(1.02 - uClouds * 0.95, 1.25 - uClouds * 0.8, n + 0.25);
-        float thick = smoothstep(0.3, 0.9, n + uClouds * 0.3);
-        vec3 lit = uAmbient * 0.95 + uSunColor * 0.42 * (1.0 - 0.6 * thick);
-        vec3 cloud = mix(lit, lit * 0.55, thick * (0.4 + 0.6 * uRain));
-        cloud += vec3(0.9, 0.92, 1.0) * uFlash * 1.5 * (0.6 + 0.4 * thick);
-        sky = mix(sky, cloud, cover * smoothstep(0.0, 0.1, h));
-    }
-    sky = mix(sky, uFogColor, uMist * 0.85);
-    oColor = vec4(sky, 1.0);
+    oColor = vec4(atmosphericSky(dir, true), 1.0);
 }
 )";
 
@@ -1978,8 +1971,8 @@ const void* bufferOffset(std::size_t n) { return reinterpret_cast<const void*>(n
 
 CityRenderer::CityRenderer(const Vfs& vfs, TextureCache& textures)
     : vfs_(vfs), textures_(textures), pathShader_(kCommon, kPathVertex, kPathFragment), surfaceShader_(kCommon, kObjectVertex, kSurfaceFragment), surfaceBakeShader_("", kLandmarkGlowVertex, kSurfaceBakeFragment), sprayShader_(kCommon, kSprayVertex, kSprayFragment), objectShader_(kCommon, kObjectVertex, kObjectFragment),
-      terrainShader_(kCommon, kTerrainVertex, kTerrainFragment), waterShader_(kCommon, kWaterVertex, kWaterFragment), shadowShader_(kCommon, kObjectVertex, kShadowFragment),
-      earthShader_(kCommon, kEarthVertex, kEarthFragment), skyShader_(kCommon, kSkyVertex, kSkyFragment), fallShader_(kCommon, kFallVertex, kFallFragment),
+      terrainShader_(kCommon, kTerrainVertex, kTerrainFragment), waterShader_((std::string(kCommon) + kAtmosphericSky).c_str(), kWaterVertex, kWaterFragment), shadowShader_(kCommon, kObjectVertex, kShadowFragment),
+      earthShader_(kCommon, kEarthVertex, kEarthFragment), skyShader_((std::string(kCommon) + kAtmosphericSky).c_str(), kSkyVertex, kSkyFragment), fallShader_(kCommon, kFallVertex, kFallFragment),
       lampHaloShader_(kCommon, kLampHaloVertex, kLampHaloFragment),
       sparkleShader_(kCommon, kSparkleVertex, kSparkleFragment), beaconShader_(kCommon, kBeaconVertex, kBeaconFragment), fireworksShader_(kCommon, kFireworksVertex, kFireworksFragment), particleShader_(kCommon, kParticleVertex, kParticleFragment),
       landmarkGlowShader_("", kLandmarkGlowVertex, kLandmarkGlowFragment), projectorShadowShader_("", kProjectorVertex, kProjectorFragment) {
@@ -2410,6 +2403,14 @@ std::vector<CityRenderer::Part> CityRenderer::loadParts(const GpuMesh& mesh, con
             part.diffuse = diffuse.id;
             if (toLower(m.diffuse) == "tram11.dds")
                 part.headlampUv = {287.5f / 512.0f, 244.0f / 256.0f, 7.0f / 512.0f, 7.0f / 256.0f};
+            if (toLower(m.diffuse) == "tram12.dds") {
+                part.headlampUv = {406.5f / 512.0f, 214.0f / 256.0f, 4.5f / 512.0f, 3.0f / 256.0f};
+                part.headlampUv2 = {501.0f / 512.0f, 214.0f / 256.0f, 4.5f / 512.0f, 3.0f / 256.0f};
+            }
+            if (toLower(m.diffuse) == "tram13.dds") {
+                part.headlampUv = {429.0f / 512.0f, 225.0f / 256.0f, 4.0f / 512.0f, 2.5f / 256.0f};
+                part.headlampUv2 = {484.0f / 512.0f, 225.0f / 256.0f, 4.0f / 512.0f, 2.5f / 256.0f};
+            }
             binaryAlpha = diffuse.binaryAlpha;
         }
         if (!m.occlusion.empty()) part.occlusion = textures_.get(folder + "/" + m.occlusion).id;
@@ -2727,6 +2728,8 @@ void CityRenderer::configureStreetLamp(Batch& b, const ObjectDef* def) {
         configureLandmarkProjectors(b);
     b.amusement = identity.find("amusement-park") != std::string::npos || identity.find("merry-go-round") != std::string::npos || identity.find("ferris-wheel") != std::string::npos;
     b.station = stationModel(*def);
+    b.residential = (def->category == "residential" || def->category == "blockhouses") &&
+        std::any_of(def->places.homes.begin(), def->places.homes.end(), [](auto count) { return count > 0; });
     b.cathedral = cathedralModel(identity);
     b.notreDame = identity.find("notre") != std::string::npos;
     if (b.landmark == LandmarkModel::Eiffel) {
@@ -3399,6 +3402,9 @@ void CityRenderer::setCommon(const Shader& shader, const Mat4& viewProjection, c
     const Atmosphere& a = options.atmosphere;
     shader.set("uLiveSky", a.sky ? 1 : 0);
     shader.set("uSkyZenith", a.zenith);
+    shader.set("uSkySun", a.sunDirection);
+    shader.set("uSkyStorm", a.heavy);
+    shader.set("uSkyPrecip", std::max(a.rain, a.snow));
     shader.set("uCloudCover", a.clouds);
     shader.set("uSkyMist", a.mist);
     shader.set("uSkyWind", a.wind);
@@ -3926,6 +3932,9 @@ void CityRenderer::drawObjects(bool translucent, const RenderOptions& options, R
         }
         setLandmarkProjectors(b, a.landmarkLight > 0 && options.light.darkness > 0.0f);
         objectShader_.set("uWindowShare", b.landmark == LandmarkModel::Buckingham ? std::min(a.windowShare, 0.72f) : a.windowShare);
+        objectShader_.set("uResidential", b.residential ? 1 : 0);
+        objectShader_.set("uWindowParty", a.windowParty);
+        objectShader_.set("uWindowNight", a.windowNight);
         if (fixture) {
             objectShader_.set("uLampAnchor", b.lampAnchor);
             objectShader_.set("uDoubleLamp", b.lampAnchors.size() > 1 ? 1 : 0);
@@ -3990,6 +3999,7 @@ void CityRenderer::drawObjects(bool translucent, const RenderOptions& options, R
             objectShader_.set("uWindows", glass ? 1 : 0);
             objectShader_.set("uVehicleFallback", vehicleFallback ? 1 : 0);
             objectShader_.set("uHeadlampUv", part.headlampUv[0], part.headlampUv[1], part.headlampUv[2], part.headlampUv[3]);
+            objectShader_.set("uHeadlampUv2", part.headlampUv2[0], part.headlampUv2[1], part.headlampUv2[2], part.headlampUv2[3]);
             objectShader_.set("uCabinFallback", cabinFallback ? 1 : 0);
             objectShader_.set("uMaps", maps);
             objectShader_.set("uGlow", part.pass == Pass::Additive ? 1 : 0);
@@ -4027,7 +4037,12 @@ void CityRenderer::drawScene(const Camera& camera, float aspect, float seconds, 
     const bool things = options.objects || options.agents;
     updateEmergencyLights(camera, seconds, options);
     const bool shadow = shadowMap != 0;
-    const Vec3 sky = options.light.fogColor;
+    // Underground the roads and buildings are not drawn, and the ground has
+    // holes where they cover whole cells (GSystem.dll FUN_100d6ab0, cells with
+    // the four quarters 0xf00 covered): through them shows the viewport's
+    // clear colour, MAIN.$viewport.clearColor = 0xFF373028 (engine.script),
+    // a dark earth brown, not the sky.
+    const Vec3 sky = options.underground ? Vec3{0x37 / 255.0f, 0x30 / 255.0f, 0x28 / 255.0f} : options.light.fogColor;
     if (options.atmosphere.windows && options.light.darkness > 0 && !options.underground) updateStreetLights();
     glClearColor(sky.x, sky.y, sky.z, 1.0f);
     glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
@@ -4141,13 +4156,15 @@ void CityRenderer::drawSky(const Camera& camera, float aspect, float seconds, co
     skyShader_.set("uRight", axes.right);
     skyShader_.set("uUp", axes.up);
     skyShader_.set("uTan", Vec2{tanY * aspect, tanY});
-    skyShader_.set("uZenith", a.zenith);
-    skyShader_.set("uClouds", a.clouds);
-    skyShader_.set("uRain", std::max(a.rain, a.snow));
-    skyShader_.set("uMist", a.mist);
+    skyShader_.set("uSkyZenith", a.zenith);
+    skyShader_.set("uSkySun", a.sunDirection);
+    skyShader_.set("uCloudCover", a.clouds);
+    skyShader_.set("uSkyPrecip", std::max(a.rain, a.snow));
+    skyShader_.set("uSkyStorm", a.heavy);
+    skyShader_.set("uSkyMist", a.mist);
     skyShader_.set("uFlash", a.flash);
-    skyShader_.set("uTime", seconds);
-    skyShader_.set("uWind", a.wind);
+    skyShader_.set("uWeatherTime", seconds);
+    skyShader_.set("uSkyWind", a.wind);
     glDisable(GL_DEPTH_TEST);
     glDepthMask(GL_FALSE);
     gl::BindVertexArray(emptyVao_);

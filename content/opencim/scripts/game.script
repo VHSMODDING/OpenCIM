@@ -26,19 +26,13 @@ event $player.onModeChange::($oldMode) {
   }
 }
 
-// Per-line operating hours, alongside the original line panel.
-$servicePanel = null;
+// Operating hours use the line panel's native dropdown and the game's clock.
 $serviceOwner = null;
 $serviceLine = null;
-$serviceTitle = null;
-$serviceMode = null;
-$serviceStart = null;
-$serviceEnd = null;
-$serviceLessStart = null;
-$serviceMoreStart = null;
-$serviceLessEnd = null;
-$serviceMoreEnd = null;
-$serviceState = null;
+$serviceDrop = null;
+$serviceItems = [];
+$serviceStarts = [0, 300, 360, 360, 1320];
+$serviceEnds = [0, 60, 1320, 1140, 360];
 
 function serviceTime($minute) {
   $hour = int($minute / 60);
@@ -46,87 +40,71 @@ function serviceTime($minute) {
   return ($hour < 10 ? "0" : "") + string($hour) + ":" + ($min < 10 ? "0" : "") + string($min);
 }
 
-function changeServiceHour($opening, $delta) {
-  if (!$serviceLine) return;
-  if ($serviceLine.serviceStart == $serviceLine.serviceEnd) {
-    $serviceLine.setServiceHours(420, 1020);
-  }
-  if ($opening) $serviceLine.serviceStart = ($serviceLine.serviceStart + $delta + 1440) % 1440;
-  else $serviceLine.serviceEnd = ($serviceLine.serviceEnd + $delta + 1440) % 1440;
+function serviceRange($start, $end) {
+  return $start == $end ? "24 h/24" : serviceTime($start) + " - " + serviceTime($end);
 }
 
-function toggleServiceHours() {
-  if (!$serviceLine) return;
-  if ($serviceLine.serviceStart == $serviceLine.serviceEnd) {
-    $serviceLine.setServiceHours(420, 1020);
-  } else {
-    $serviceLine.setServiceHours(0, 0);
-  }
+function selectServiceProfile($index) {
+  if (!$serviceLine || $index < 0 || $index >= #$serviceStarts) return;
+  $serviceLine.setServiceHours($serviceStarts[$index], $serviceEnds[$index]);
+  $serviceDrop.$list.visible = false;
 }
 
-function serviceLabel($top, $text) {
-  with ($label = new_control($servicePanel)) {
-    .setRect(10, $top, 164, 22);
-    MAIN.$ui.setTextFont(current);
-    .text = $text;
-    .visible = true;
-    .canActivate = false;
-  }
-  return $label;
-}
-
-function createServicePanel($owner) {
-  if ($servicePanel) delete $servicePanel;
+function createServiceControl($owner) {
+  if ($serviceDrop) delete $serviceDrop;
   $serviceOwner = $owner;
   $owner.$serviceSettings = this;
-  $servicePanel = MAIN.$ui.createHudElement(0, 0, 184, 178, 1 | 2 | 4 | 8);
-  $serviceTitle = serviceLabel(8, MAIN.$language == "fr" ? "Horaires de la ligne" : "Line service hours");
-  $serviceMode = MAIN.$ui.createButton($servicePanel, 10, 31, 164, 25, "24 h/24", toggleServiceHours);
-  $serviceStart = serviceLabel(61, "");
-  $serviceEnd = serviceLabel(92, "");
-  $serviceLessStart = MAIN.$ui.createButton($servicePanel, 120, 59, 25, 25, "-", macro :: changeServiceHour(true, -30));
-  $serviceMoreStart = MAIN.$ui.createButton($servicePanel, 149, 59, 25, 25, "+", macro :: changeServiceHour(true, 30));
-  $serviceLessEnd = MAIN.$ui.createButton($servicePanel, 120, 90, 25, 25, "-", macro :: changeServiceHour(false, -30));
-  $serviceMoreEnd = MAIN.$ui.createButton($servicePanel, 149, 90, 25, 25, "+", macro :: changeServiceHour(false, 30));
-  foreach ([$serviceMode, $serviceLessStart, $serviceMoreStart, $serviceLessEnd, $serviceMoreEnd]) {
-    .background = 0xD0303030;
-    .setBorder(0xFF777777, 1);
+  // The narrow brown margin beside the stop list, below Add stop.
+  // Keep the line list and every existing panel at their original size.
+  $serviceDrop = MAIN.$ui.createDropList($owner.$stopArea, 0, 58, 52, 36);
+  $serviceDrop.setMargins(0, 0, 9, 0);
+  $serviceDrop.setFont("metro/fonts/tahoma-8", 0xFFDDDDDD, 12, 12, -2, 2, MAIN.$language);
+  $serviceDrop.background = 0xE03B2C20;
+  $serviceDrop.setBorder(0xFF78614A, 1);
+  $serviceDrop.$list.background = 0xFF30251C;
+  $serviceDrop.$list.setBorder(0xFF78614A, 1);
+  $serviceItems = [];
+  for ($i = 0; $i < #$serviceStarts; ++$i) {
+    $item = MAIN.$ui.addDropListItem($serviceDrop, serviceRange($serviceStarts[$i], $serviceEnds[$i]), macro($i) :: selectServiceProfile($0));
+    $item.setRect(0, $i * 22, 150, 22);
+    $serviceItems[] = $item;
   }
-  MAIN.$ui.setTooltip($serviceMode, MAIN.$language == "fr" ? "Basculer entre 24 h/24 et un horaire personnalisé" : "Switch between 24-hour service and custom hours", 0, 1);
-  $serviceState = serviceLabel(124, "");
-  serviceLabel(148, MAIN.$language == "fr" ? "Heure du jeu | +/- 30 min" : "Game time | +/- 30 min");
+  with (new_control($serviceDrop)) {
+    .setRect($serviceDrop.width - 10, 7, 9, 22);
+    MAIN.$ui.setTextFont(current);
+    .text = "v";
+    .textAlign = ALIGN_MIDDLE | ALIGN_CENTER;
+    .visible = true;
+    .canActivate = false;
+    .clickThrough = true;
+  }
 }
 
 thread :: {
   loop {
     skip_frame;
     $owner = MAIN.$linepanel : null;
-    if ($owner && $owner != $serviceOwner) createServicePanel($owner);
-    if (!$servicePanel) continue;
-    $serviceLine = $owner ? $owner.$selectedLine : null;
+    if ($owner && $owner != $serviceOwner) createServiceControl($owner);
+    if (!$serviceDrop) continue;
+    $selected = $owner ? $owner.$selectedLine : null;
+    if ($selected != $serviceLine) $serviceDrop.$list.visible = false;
+    $serviceLine = $selected;
     $shown = $owner && !$owner.$hidden && $owner.$linepanel.visible && $serviceLine;
-    $servicePanel.visible = $shown;
-    if (!$shown) continue;
-    $servicePanel.left = max(0, $owner.$linepanel.left - $servicePanel.width - 4);
-    $servicePanel.top = $owner.$linepanel.top + $owner.$stopArea.top;
-    $always = $serviceLine.serviceStart == $serviceLine.serviceEnd;
-    $serviceMode.text = $always ? "24 h/24" : (MAIN.$language == "fr" ? "Horaires personnalisés" : "Custom hours");
-    $serviceStart.text = (MAIN.$language == "fr" ? "Début " : "From ") + serviceTime($serviceLine.serviceStart);
-    $serviceEnd.text = (MAIN.$language == "fr" ? "Fin     " : "Until ") + serviceTime($serviceLine.serviceEnd);
-    $serviceLessStart.visible = !$always;
-    $serviceMoreStart.visible = !$always;
-    $serviceLessEnd.visible = !$always;
-    $serviceMoreEnd.visible = !$always;
-    $serviceStart.visible = true;
-    $serviceEnd.visible = true;
-    if ($always) {
-      $serviceStart.text = MAIN.$language == "fr" ? "Tous les jours" : "Every day";
-      $serviceEnd.text = MAIN.$language == "fr" ? "Sans interruption" : "Around the clock";
+    $serviceDrop.visible = $shown;
+    if (!$shown) {
+      $serviceDrop.$list.visible = false;
+      continue;
     }
-    $serviceState.text = $serviceLine.active && $serviceLine.serviceOpen ? (MAIN.$language == "fr" ? "En service" : "In service") : (MAIN.$language == "fr" ? "Hors service" : "Out of service");
+    if ($serviceLine.serviceStart == $serviceLine.serviceEnd) $serviceDrop.text = "24 h/24";
+    else $serviceDrop.text = serviceTime($serviceLine.serviceStart) + "\n-" + serviceTime($serviceLine.serviceEnd);
+    if ($serviceDrop.$list.visible) $serviceDrop.$list.setRect($serviceDrop.desktopLeft, $serviceDrop.desktopTop + $serviceDrop.height, 150, 22 * #$serviceItems);
+    for ($i = 0; $i < #$serviceStarts; ++$i) {
+      $chosen = $serviceLine.serviceStart == $serviceStarts[$i] && $serviceLine.serviceEnd == $serviceEnds[$i];
+      $serviceItems[$i].background = $chosen ? 0xFF65503A : 0xFF30251C;
+    }
   }
 }
 
 event this.onDestroy::() {
-  if ($servicePanel) delete $servicePanel;
+  if ($serviceDrop) delete $serviceDrop;
 }

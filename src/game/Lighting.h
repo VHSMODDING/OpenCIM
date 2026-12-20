@@ -8,6 +8,15 @@
 namespace ocim {
 
 struct ObjectDef;
+struct DayInfo;
+
+struct WindowActivity {
+    float share = 0.62f;
+    float party = 0;
+    float night = 0; ///< stable across midnight, for choosing party apartments
+};
+/// Occupancy before the daylight fade; Friday/Saturday nights end later.
+WindowActivity windowActivityAt(float hour, const DayInfo& day, long gameDay = 0);
 /// Models that receive platform lighting at night.
 bool stationModel(const ObjectDef& def);
 
@@ -36,6 +45,8 @@ struct Lighting {
 /// The fixed light of the original game for a location.
 Lighting classicLighting(const Location& location);
 /// Light at an hour of the day, for the extended mode. Not in the original.
+/// Actual solar direction, including below the horizon (never replaced by the moon).
+Vec3 skySunAt(const Location& location, float hour, int dayOfYear);
 Lighting lightingAt(const Location& location, float hour, int dayOfYear = 79);
 
 /// The same light for the HDR lighting option: in the values of the game's

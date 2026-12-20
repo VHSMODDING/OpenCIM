@@ -187,7 +187,12 @@ std::optional<std::string> UiEngine::readFile(const std::string& pathIn) const {
         return it->second;
     }
     if (toLower(path) == "metro/ui/menus/general.script") return generalMenu();
+    // The initial traffic warm-up is only needed for maps without a saved
+    // population schedule. A complete citizen snapshot resumes at its time.
     if (!vfs_.exists(path)) return std::nullopt;
+    if (toLower(path) == "metro/scripts/presimulate.script")
+        return std::string("if (MAIN.$grid.hasSavedSchedules) { $loadingPos = 1.0; return; }\n") + vfs_.readText(path);
+
     if (toLower(path) == "addons/buildmod/scripts/game.script") {
         RemasteredSettings settings;
         settings.read(readFile("userdata/settings.script").value_or(""));
@@ -205,10 +210,34 @@ std::optional<std::string> UiEngine::readFile(const std::string& pathIn) const {
     if (toLower(path).ends_with("metro/scripts/main.script")) return extendMainMenuActions(extendMainScript(vfs_.readText(path)));
     if (toLower(path).ends_with("metro/scripts/ui.script")) return addCameraFollow(extendGameUi(vfs_.readText(path)));
     if (toLower(path).ends_with("metro/ui/secondaryview/secondaryview.script")) return extendSecondaryView(vfs_.readText(path));
+    if (toLower(path).ends_with("/scenariopanel.script")) {
+        std::string script = vfs_.readText(path);
+        // On reload the display rows may not yet exist. Index the list of
+        // objective identifiers using its own size.
+        constexpr std::string_view index = "$objectiveIDs[#$objectives-1]";
+        if (const auto at = script.find(index); at != std::string::npos)
+            script.replace(at, index.size(), "$objectiveIDs[#$objectiveIDs-1]");
+        return script;
+    }
     if (const std::string lower = toLower(path);
         lower.ends_with("metro/scripts/player.script") || lower.ends_with("/linepanel.script")) {
         std::string script = vfs_.readText(path);
         if (lower.ends_with("player.script")) script = extendTimeScripts(lower, std::move(script));
+        if (lower.ends_with("/linepanel.script")) {
+            // A resumed line can already have a vehicle in the city when
+            // initLines calls addBus. Pass that vehicle explicitly instead of
+            // relying on the caller's implicit current object.
+            constexpr std::string_view spawned = "if ($bus.isSpawned()) spawnBus(current);";
+            if (const auto at = script.find(spawned); at != std::string::npos)
+                script.replace(at, spawned.size(), "if ($bus.isSpawned()) spawnBus($bus);");
+            // List rows use 64px textures with 24px transparent padding on
+            // either side of a 16px row. That padding must not take clicks.
+            constexpr std::string_view margins = ".setMargins(29, 24, 0, 24);";
+            for (std::size_t at = script.find(margins); at != std::string::npos; at = script.find(margins, at)) {
+                at += margins.size();
+                script.insert(at, "\n        .$hitContentY = true;");
+            }
+        }
         RemasteredSettings settings;
         settings.read(readFile("userdata/settings.script").value_or(""));
         return settings.realisticWear ? extendWearScripts(lower, std::move(script)) : script;
@@ -768,10 +797,19 @@ std::shared_ptr<Control> UiEngine::hit(float x, float y) const {
     const auto visit = [&](auto&& self, const std::shared_ptr<Control>& c, double ox, double oy) -> std::shared_ptr<Control> {
         if (!c->visible || c->clickThrough || c->destroyed) return nullptr;
         const double l = ox + c->left, t = oy + c->top;
+        // Match the renderer's scroll clipping: offscreen children cannot
+        // intercept clicks in neighbouring lists or on the map.
+        if ((c->variables.contains("scrollBar") || c->variables.contains("clipChildren")) &&
+            (x < l || y < t || x >= l + c->width || y >= t + c->height)) return nullptr;
         for (auto it = c->children.rbegin(); it != c->children.rend(); ++it)
             if (const auto child = std::dynamic_pointer_cast<Control>(*it))
                 if (auto found = self(self, child, l, t)) return found;
-        if (!c->clickThroughSelf && x >= l && y >= t && x < l + c->width && y < t + c->height) return c;
+        double hitTop = t, hitBottom = t + c->height;
+        if (const auto flag = c->variables.find("hitContentY"); flag != c->variables.end() && flag->second.truthy()) {
+            hitTop += c->marginTop;
+            hitBottom -= c->marginBottom;
+        }
+        if (!c->clickThroughSelf && x >= l && y >= hitTop && x < l + c->width && y < hitBottom) return c;
         return nullptr;
     };
     std::vector<std::shared_ptr<Desktop>> seen;

@@ -4,6 +4,7 @@
 #include "formats/Bmp.h"
 #include "formats/Dds.h"
 #include "formats/GridMap.h"
+#include "formats/PassengerCodec.h"
 #include "formats/Material.h"
 #include "formats/ObjectMesh.h"
 #include "formats/Skeleton.h"
@@ -12,6 +13,7 @@
 #include <doctest/doctest.h>
 
 #include <cmath>
+#include <limits>
 
 using namespace ocim;
 using synthetic::Writer;
@@ -147,6 +149,12 @@ TEST_CASE("a map written by OpenCiM reads back") {
     line.ticket = 380;
     line.stops = {2, 2};
     line.vehicles.push_back({1, {"tram01", "tram01"}, 0.6f, 1200});
+    VehicleHistory history;
+    history.condition = 0.37125f; history.metres = 16777217.125;
+    history.monthStart = 16777000.25; history.worn = 12345.125;
+    history.upkeep = 73; history.breakdowns = 9; history.carried = 54321;
+    history.earned = -1234567890123LL; history.earnedLastMonth = 9876543210123LL;
+    line.vehicles.back().history = history;
     map.lines = {line};
 
     const GridMap back = GridMap::parse(map.write());
@@ -170,6 +178,30 @@ TEST_CASE("a map written by OpenCiM reads back") {
     CHECK(back.lines[0].vehicles[0].lastStop == 1);
     CHECK(back.lines[0].vehicles[0].units == line.vehicles[0].units);
     CHECK(back.lines[0].vehicles[0].distance == 1200);
+    REQUIRE(back.lines[0].vehicles[0].history);
+    const auto& h = *back.lines[0].vehicles[0].history;
+    CHECK(h.condition == history.condition); CHECK(h.metres == history.metres);
+    CHECK(h.monthStart == history.monthStart); CHECK(h.worn == history.worn);
+    CHECK(h.upkeep == 73); CHECK(h.breakdowns == 9); CHECK(h.carried == 54321);
+    CHECK(h.earned == history.earned); CHECK(h.earnedLastMonth == history.earnedLastMonth);
+    map.lines[0].vehicles[0].history->condition = std::numeric_limits<float>::quiet_NaN();
+    CHECK_THROWS_AS(GridMap::parse(map.write()), FormatError);
+    map.lines[0].vehicles[0].history.reset();
+    const auto legacy = GridMap::parse(map.write());
+    CHECK_FALSE(legacy.lines[0].vehicles[0].history);
+    VehicleMotion motion;
+    motion.path.resize(1); motion.route.resize(1); motion.planned=1;
+    motion.s=3.25f; motion.speed=7.5f; motion.reversed=true; motion.timer=12.5f;
+    map.lines[0].vehicles[0].motion=motion;
+    const auto travelling=GridMap::parse(map.write());
+    REQUIRE(travelling.lines[0].vehicles[0].motion);
+    CHECK(travelling.lines[0].vehicles[0].motion->s==3.25f);
+    CHECK(travelling.lines[0].vehicles[0].motion->speed==7.5f);
+    CHECK(travelling.lines[0].vehicles[0].motion->reversed);
+    CHECK(travelling.lines[0].vehicles[0].motion->timer==12.5f);
+    map.lines[0].vehicles[0].motion->at=1;
+    CHECK_THROWS_AS(GridMap::parse(map.write()), FormatError);
+    CHECK(legacy.lines[0].vehicles[0].distance == 1200);
 }
 
 TEST_CASE("line operating hours survive saving, with old maps defaulting to 24 hours") {
@@ -353,4 +385,155 @@ TEST_CASE("DXT3 explicit alpha and opaque colour interpolation") {
     CHECK(px[0] == 170);
     CHECK(px[1] == 170);
     CHECK(px[2] == 170);
+}
+
+TEST_CASE("citizen identities survive map serialization and reject invalid references") {
+    GridMap map; map.width=map.depth=1; map.cells.resize(1);
+    map.names={"house"}; map.items.resize(2);
+    map.citizenIdentities={{0,1,6,7},{1,0xffffffffu,0,0}};
+    const auto loaded=GridMap::parse(map.write());
+    REQUIRE(loaded.citizenIdentities.size()==2);
+    CHECK(loaded.citizens==2);
+    CHECK(loaded.citizenIdentities[0].home==0);
+    CHECK(loaded.citizenIdentities[0].work==1);
+    CHECK(loaded.citizenIdentities[0].kind==6);
+    CHECK(loaded.citizenIdentities[0].duty==7);
+    CHECK(loaded.citizenIdentities[0].identifier==0xffffffffu);
+    map.citizenIdentities[0].identifier=1073000123;
+    map.citizenIdentities[1].identifier=1234;
+    const auto identified=GridMap::parse(map.write());
+    CHECK(identified.citizenIdentities[0].identifier==1073000123);
+    CHECK(identified.citizenIdentities[1].identifier==1234);
+    map.citizenIdentities[1].identifier=1073000123;
+    CHECK_THROWS_AS(GridMap::parse(map.write()),FormatError);
+    map.citizenIdentities[1].identifier=1234;
+    map.citizenIdentities[0].home=2;
+    CHECK_THROWS_AS(GridMap::parse(map.write()),FormatError);
+    map.citizenIdentities[0].home=0; map.citizenIdentities[0].kind=7;
+    CHECK_THROWS_AS(GridMap::parse(map.write()),FormatError);
+    map.citizenIdentities.clear();
+    CHECK(GridMap::parse(map.write()).citizenIdentities.empty());
+}
+
+TEST_CASE("saved passengers retain queues fares and transfers and reject duplicate identities") {
+    GridMap map; map.width=map.depth=1; map.cells.resize(1);
+    map.names={"house","tram"}; map.items.resize(2);
+    map.citizenIdentities={{0,1,1,0},{1,0,2,0}};
+    GridMap::SavedLine line; line.type=1; line.active=true; line.stops={0,1};
+    line.vehicles.push_back({0,{"tram"},1,0}); map.lines={line};
+    SavedPassenger waiting; waiting.ride={0,0,1,100,1,0,0,{0,0,0,0,0,0,0,0}};
+    waiting.line=0; waiting.stop=0; waiting.destination=1; waiting.kind=1;
+    waiting.since=137.25f; waiting.paid=waiting.restPaid=2; waiting.rest={{0,1,0}};
+    auto aboard=waiting; aboard.ride.citizen=1; aboard.kind=2; aboard.vehicle=0; aboard.stop=0xffffffffu;
+    map.passengers={waiting,aboard};
+    const auto loaded=GridMap::parse(map.write());
+    REQUIRE(loaded.passengers.size()==2);
+    CHECK(loaded.passengers[0].since==137.25f);
+    CHECK(loaded.passengers[0].paid==2); CHECK(loaded.passengers[0].restPaid==2);
+    REQUIRE(loaded.passengers[0].rest.size()==1); CHECK(loaded.passengers[0].rest[0].to==0);
+    CHECK(loaded.passengers[1].vehicle==0);
+    map.passengers[1].ride.citizen=0;
+    CHECK_THROWS_AS(GridMap::parse(map.write()),FormatError);
+    map.passengers[1]=aboard; map.passengers[0].rest[0].to=99;
+    CHECK_THROWS_AS(GridMap::parse(map.write()),FormatError);
+    map.passengers[0]=waiting; map.passengers[0].since=std::numeric_limits<float>::quiet_NaN();
+    CHECK_THROWS_AS(GridMap::parse(map.write()),FormatError);
+}
+
+TEST_CASE("passenger transition codec preserves walks and reads version one") {
+    SavedPassenger p; p.ride={0,0,1,100,0,0,0,{}};
+    p.line=0xffffffffu; p.pendingArrival=true; p.stop=p.destination=0;
+    p.arrivalHeld=true; p.arrivalDelay=2.5f; p.arrivalFrom=std::array<float,3>{1,2,3};
+    SavedPassenger::Walk walk; walk.points={{{0,0,0}},{{2,0,0}}};
+    walk.walked=0.5f; walk.length=2; walk.speed=1.4f; walk.delay=0.25f;
+    p.walks.push_back(walk);
+    Writer current; writePassenger(current,p);
+    ByteReader reader(current.data); const auto loaded=readPassenger(reader,2);
+    CHECK(loaded.pendingArrival); CHECK(loaded.arrivalDelay==2.5f);
+    CHECK(loaded.arrivalFrom==p.arrivalFrom);
+    REQUIRE(loaded.walks.size()==1);
+    CHECK(loaded.walks[0].points==walk.points);
+    CHECK(loaded.walks[0].walked==0.5f); CHECK(loaded.walks[0].delay==0.25f);
+    CHECK(reader.atEnd());
+    Writer legacy; writePassenger(legacy,p,1);
+    ByteReader oldReader(legacy.data); const auto old=readPassenger(oldReader,1);
+    CHECK_FALSE(old.pendingArrival); CHECK(old.walks.empty()); CHECK(oldReader.atEnd());
+    p.walks[0].speed=0;
+    Writer bad; writePassenger(bad,p);
+    ByteReader invalid(bad.data);
+    CHECK_THROWS_AS(readPassenger(invalid,2),FormatError);
+}
+
+TEST_CASE("saved walkers validate identity route cells and state") {
+    GridMap map; map.width=map.depth=2; map.cells.resize(4);
+    map.names={"house"}; map.items.resize(2); map.citizenIdentities={{0,1,0,0}};
+    SavedWalker w; w.trip={0,0,1,100,0,0,0,{}}; w.model="walker";
+    w.person.citizen=0; w.person.path={3,2}; w.person.phase=0.375f;
+    map.walkers={w};
+    const auto loaded=GridMap::parse(map.write()); REQUIRE(loaded.walkers.size()==1);
+    CHECK(loaded.walkers[0].person.path==w.person.path);
+    CHECK(loaded.walkers[0].person.phase==0.375f);
+    CHECK(loaded.walkers[0].model=="walker");
+    map.walkers[0].person.path[0]=4;
+    CHECK_THROWS_AS(GridMap::parse(map.write()),FormatError);
+    map.walkers={w,w}; CHECK_THROWS_AS(GridMap::parse(map.write()),FormatError);
+    map.walkers={w}; map.walkers[0].state=2;
+    CHECK_THROWS_AS(GridMap::parse(map.write()),FormatError);
+}
+
+TEST_CASE("citizen schedules preserve parked vehicles and idle plans") {
+    GridMap map;
+    map.width=map.depth=1; map.cells.resize(1);
+    map.names={"house"}; map.items.resize(1);
+    map.citizenIdentities={{0,0xffffffffu,0,0}};
+    CitizenSchedule state;
+    state.trip.start=0; state.trip.timer=23.75f; state.trip.planned=2;
+    state.trip.plan[1]=2; state.eagerness=0.625f;
+    state.ownedModel=state.vehicleModel="car";
+    state.parking=std::array<float,4>{1,2,3,0.5f};
+    map.citizenSchedules={state}; map.citizenDrivers=1;
+    const auto loaded=GridMap::parse(map.write());
+    REQUIRE(loaded.citizenSchedules.size()==1);
+    CHECK(loaded.citizenSchedules[0].trip.timer==23.75f);
+    CHECK(loaded.citizenSchedules[0].trip.plan==state.trip.plan);
+    CHECK(loaded.citizenSchedules[0].parking==state.parking);
+    CHECK(loaded.citizenSchedules[0].ownedModel=="car");
+    CHECK(loaded.citizenDrivers==1);
+    map.citizenSchedules[0].trip.start=1;
+    CHECK_THROWS_AS(GridMap::parse(map.write()),FormatError);
+}
+
+TEST_CASE("line and simulation runtime extensions retain history and read earlier saves") {
+    GridMap map; map.width=map.depth=1; map.cells.resize(1);
+    map.names={"stop"}; map.items.resize(1);
+    GridMap::SavedLine line; line.type=1; line.active=true; line.stops={0};
+    line.history.emplace();
+    line.history->closed=false; line.history->serviceOpen=false; line.history->customTicket=true;
+    line.history->carried=4294967297ULL; line.history->changed=3; line.history->waited=16777217.125;
+    line.history->use.push_back({0,4294967297ULL,16777217.125});
+    map.lines.push_back(line);
+    map.services.emplace();
+    map.services->clock=123.125;
+    auto legacy=GridMap::parse(map.write());
+    REQUIRE(legacy.services);
+    CHECK_FALSE(legacy.services->runtime);
+    map.services->runtime=SavedServices::Runtime{23.75f,123456789012ULL,2,3};
+    const auto loaded=GridMap::parse(map.write());
+    REQUIRE(loaded.services);
+    REQUIRE(loaded.services->runtime);
+    CHECK(loaded.services->clock==123.125);
+    CHECK(loaded.services->runtime->hour==23.75f);
+    CHECK(loaded.services->runtime->citizensRandom==123456789012ULL);
+    REQUIRE(loaded.lines[0].history);
+    const auto& history=*loaded.lines[0].history;
+    CHECK_FALSE(history.closed);
+    CHECK_FALSE(history.serviceOpen);
+    CHECK(history.customTicket);
+    CHECK(history.carried==4294967297ULL);
+    CHECK(history.changed==3);
+    CHECK(history.waited==16777217.125);
+    REQUIRE(history.use.size()==1);
+    CHECK(history.use[0].carried==4294967297ULL);
+    map.services->runtime->hour=24;
+    CHECK_THROWS_AS(GridMap::parse(map.write()),FormatError);
 }

@@ -274,6 +274,10 @@ Vec3 Pedestrians::goal(const Person& p) const {
 }
 
 int Pedestrians::modelOf(std::uint32_t citizen, std::uint8_t kind) const {
+    if (citizen < nativeModels_.size() && nativeModels_[citizen] >= 0) {
+        const auto model = static_cast<std::size_t>(nativeModels_[citizen]);
+        if (model < models_.size() && (models_[model].users(modelMask_) >> kind & 1u)) return static_cast<int>(model);
+    }
     std::uint32_t suited = 0;
     for (const Model& m : models_) suited += m.users(modelMask_) >> kind & 1u;
     if (!suited) return -1;
@@ -340,6 +344,39 @@ bool Pedestrians::departSoon(std::uint32_t citizen, std::uint8_t kind, Vec3 from
     return true;
 }
 
+std::vector<std::pair<Pedestrians::Person,std::uint8_t>> Pedestrians::saveWalks() const {
+    std::vector<std::pair<Person,std::uint8_t>> out;
+    for(const auto& person:people_) if(person.citizen!=kStroller) out.push_back({person,0});
+    // Complete searches without consuming their results or advancing a walker.
+    workers_->finish(pavements_.search_);
+    for(const auto& job:soon_) {
+        auto person=job->person; person.path=job->path;
+        out.push_back({std::move(person),1});
+    }
+    for(const auto citizen:arrivals_) { Person person; person.citizen=citizen; out.push_back({person,2}); }
+    return out;
+}
+
+bool Pedestrians::restoreWalk(const Person& person,std::uint8_t phase,bool apply) {
+    if(phase>2 || person.citizen==kStroller) return false;
+    if(phase!=2) {
+        if(person.model>=models_.size() || person.x<0 || person.z<0 || person.x>=static_cast<int>(pavements_.width) || person.z>=static_cast<int>(pavements_.depth)) return false;
+        if(!pavements_.cost[static_cast<std::size_t>(person.z)*pavements_.width+static_cast<std::size_t>(person.x)]) return false;
+        for(const auto cell:person.path) if(cell>=pavements_.cost.size() || !pavements_.cost[cell]) return false;
+    }
+    for(const auto& existing:people_) if(existing.citizen==person.citizen) return false;
+    for(const auto& job:soon_) if(job->person.citizen==person.citizen) return false;
+    if(std::find(arrivals_.begin(),arrivals_.end(),person.citizen)!=arrivals_.end()) return false;
+    if(!apply) return true;
+    serial_=std::max(serial_,person.serial);
+    if(phase==0) people_.push_back(person);
+    else if(phase==1) {
+        auto job=std::make_unique<Soon>(); job->person=person;
+        job->path=person.path; job->person.path.clear(); soon_.push_back(std::move(job));
+    } else arrivals_.push_back(person.citizen);
+    return true;
+}
+
 void Pedestrians::settle() {
     if (soon_.empty()) return;
     workers_->finish(pavements_.search_);
@@ -355,6 +392,51 @@ void Pedestrians::settle() {
         people_.push_back(std::move(p));
     }
     soon_.clear();
+}
+
+bool Pedestrians::restoreStroller(const Person& person) {
+    if(person.citizen!=kStroller || person.model>=models_.size() || !pavements_.at(person.x,person.z)) return false;
+    people_.push_back(person); serial_=std::max(serial_,person.serial); ++strollers_;
+    return true;
+}
+
+bool Pedestrians::resumeNativeWalk(std::uint32_t citizen, std::uint16_t model, Vec3 position, float yaw, Vec3 destination) {
+    if (model >= models_.size()) return false;
+    const auto start = pavements_.closest(position, 6), end = pavements_.closest(destination, 14);
+    if (start < 0 || end < 0 || pavements_.apart(static_cast<std::uint32_t>(start), static_cast<std::uint32_t>(end))) return false;
+    Person person;
+    person.path = pavements_.path(static_cast<std::uint32_t>(start), static_cast<std::uint32_t>(end));
+    if (person.path.empty() && start != end) return false;
+    person.citizen = citizen; person.model = model; person.serial = ++serial_;
+    person.x = static_cast<int>(start % pavements_.width); person.z = static_cast<int>(start / pavements_.width);
+    person.position = {position.x, 0, position.z};
+    person.yaw = person.heading = yaw; person.phase = random_.unit();
+    person.side = random_.range(-0.6f, 0.9f);
+    // Lead from the actual recorded position onto the reconstructed pavement.
+    if (length(goal(person) - person.position) < 0.3f) choose(person);
+    people_.push_back(std::move(person));
+    return true;
+}
+
+bool Pedestrians::resumeNativeStroller(std::uint16_t model, Vec3 position, float yaw) {
+    if (model >= models_.size()) return false;
+    const auto cell = pavements_.closest(position, 2);
+    if (cell < 0) return false;
+    Person person;
+    person.model = model; person.serial = ++serial_;
+    person.x = static_cast<int>(cell % pavements_.width); person.z = static_cast<int>(cell / pavements_.width);
+    person.position = {position.x, 0, position.z};
+    person.yaw = person.heading = yaw; person.phase = random_.unit();
+    person.dx = static_cast<int>(std::round(-std::sin(yaw))); person.dz = static_cast<int>(std::round(-std::cos(yaw)));
+    people_.push_back(person); ++strollers_;
+    return true;
+}
+
+void Pedestrians::resetNativeTraffic() {
+    workers_->finish(pavements_.search_);
+    soon_.clear();
+    arrivals_.clear();
+    std::erase_if(people_, [](const auto& person) { return person.citizen != kStroller; });
 }
 
 void Pedestrians::setStrollers(std::size_t count) {

@@ -189,9 +189,6 @@ public:
     GridCitizen(UiEngine& engine, std::shared_ptr<GridLink> link, std::uint32_t id) : GridThing(engine, "citizen", std::move(link)), id(id) { visible = true; }
     bool call(script::Interpreter& in, const std::string& name, const std::vector<Value>& args, Value& result) override;
     bool has(const std::string&) const override { return false; }
-    /// The number the scripts draw a name and a portrait from (assumed: the
-    /// engine's are spread over all the bits too).
-    static std::int64_t idNumber(std::uint32_t id) { return (id * 1103515245u + 12345u) & 0x7FFFFFFF; }
     std::uint32_t id;
     /// While onCitizenArrive runs: the trip that ends.
     const Citizens::Ride* ride = nullptr;

@@ -427,7 +427,14 @@ std::optional<Vec3> GridPlayer::pointed() const {
     if (!grid || !grid->city()) return std::nullopt;
     const std::int64_t level = whole(*this, "toolSize");
     const float x = static_cast<float>(engine.mouseX()), y = static_cast<float>(engine.mouseY());
-    if (grid->underground() && level < 0) return grid->atHeight(x, y, static_cast<float>(level) * MetroLayout::kLevel * GridMap::kHeightUnit);
+    if (grid->underground() && level < 0) {
+        // FUN_100f93d0 through FUN_100b8020: the track tool takes first an
+        // underground item under the pointer (a station, a tunnel at another
+        // depth), else the depth of the tool.
+        if (mode_ == kLayTrack && !laysWays())
+            if (const auto item = grid->pickUnderground(x, y)) return item;
+        return grid->atHeight(x, y, static_cast<float>(level) * MetroLayout::kLevel * GridMap::kHeightUnit);
+    }
     return grid->ground(x, y);
 }
 

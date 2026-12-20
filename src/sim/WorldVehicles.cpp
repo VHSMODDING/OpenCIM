@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "sim/WorldVehicles.h"
+#include <map>
 
 #include "core/Log.h"
 #include "core/Text.h"
@@ -9,6 +10,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -61,9 +63,15 @@ WorldVehicles::WorldVehicles(const Vfs& vfs, const City& city, std::uint64_t see
             }
         }
         const auto& groups = it->second;
+        const auto first = static_cast<std::uint32_t>(network_.lanes().size());
         if (!groups[0].empty()) network_.addTile(groups[0], p.position, p.yaw, 10.0f * cell_, RoadNetwork::Rail);
         if (!groups[1].empty()) network_.addTile(groups[1], p.position, p.yaw, 6.0f * cell_, RoadNetwork::Runway);
         if (!groups[2].empty()) network_.addTile(groups[2], p.position, p.yaw, 3.0f * cell_, RoadNetwork::Runway);
+        if (!city.map.nativeVehicles.empty() && network_.lanes().size() > first) {
+            Lanes source;
+            for (const auto& group : groups) source.insert(source.end(), group.begin(), group.end());
+            if (source.size() == network_.lanes().size() - first) network_.registerNativeTile(p.item, first, source);
+        }
     }
     network_.addWater(city.map);
     network_.connect();
@@ -383,9 +391,18 @@ float WorldVehicles::clearance(Kind kind) {
 
 std::vector<Vec3> WorldVehicles::body(const Vehicle& v) const {
     std::vector<Vec3> points;
-    const float length = v.length();
-    for (float d = 0; d < length; d += kBodyStep) points.push_back(pointAt(v, v.s - d));
-    points.push_back(pointAt(v, v.s - length));
+    // Use the same rigid cars and bogie poses as the renderer. Following
+    // the rail curve alone misses a carriage cutting across a tight bend.
+    std::vector<Agent> units;
+    appendAgents(v, units);
+    for (const Agent& unit : units) {
+        const Vec3 forward{-std::sin(unit.yaw) * std::cos(unit.pitch), std::sin(unit.pitch),
+                           -std::cos(unit.yaw) * std::cos(unit.pitch)};
+        const float span = unit.front + unit.rear;
+        for (float d = 0; d < span; d += kBodyStep)
+            points.push_back(unit.position + forward * (unit.front - d));
+        points.push_back(unit.position - forward * unit.rear);
+    }
     return points;
 }
 
@@ -458,31 +475,392 @@ const WorldVehicles::Vehicle* WorldVehicles::find(std::uint32_t id) const {
     return nullptr;
 }
 
-void WorldVehicles::appendAgents(std::vector<Agent>& out) const {
-    for (const Vehicle& v : vehicles_) {
-        float bumper = 0;
-        for (std::size_t i = 0; i < v.units.size(); ++i) {
-            const Unit& u = v.units[i];
-            const float leading = u.reversed ? u.rear : u.front;
-            const float trailing = u.reversed ? u.front : u.rear;
-            const bool anchored = u.frontAnchor >= 0.11f || u.rearAnchor >= 0.11f;
-            const float leadAnchor = anchored ? (u.reversed ? u.rearAnchor : u.frontAnchor) : leading * 0.5f;
-            const float trailAnchor = anchored ? (u.reversed ? u.frontAnchor : u.rearAnchor) : trailing * 0.5f;
-            const Vec3 front = pointAt(v, v.s - (bumper + leading - leadAnchor));
-            const Vec3 rear = pointAt(v, v.s - (bumper + leading + trailAnchor));
-            const Vec3 d = normalize(front - rear);
-            Agent a;
-            a.kind = u.kind;
-            a.position = rear + (front - rear) * (trailAnchor / std::max(0.1f, leadAnchor + trailAnchor));
-            const Vec3 facing = u.reversed ? d * -1.0f : d;
-            a.yaw = std::atan2(-facing.x, -facing.z);
-            a.pitch = std::asin(std::clamp(facing.y, -1.0f, 1.0f));
-            a.lights = static_cast<std::uint8_t>(4 | (i == 0 ? 1 : 0) | (i + 1 == v.units.size() ? 2 : 0));
-            a.front = u.front;
-            a.rear = u.rear;
-            out.push_back(a);
-            bumper += leading + trailing;
+namespace {
+VehicleMotion::Segment worldSegmentKey(const RoadNetwork::Segment& s) {
+    return {s.from.x,s.from.y,s.from.z,s.to.x,s.to.y,s.to.z,
+            s.fromTangent.x,s.fromTangent.y,s.fromTangent.z,
+            s.toTangent.x,s.toTangent.y,s.toTangent.z,static_cast<float>(s.way)};
+}
+}
+
+SavedWorld WorldVehicles::save(const std::function<std::string(std::uint16_t)>& name) const {
+    SavedWorld snapshot;
+    snapshot.enabled=enabled_; snapshot.nextId=nextId_; snapshot.randomState=random_.state();
+    const auto names=[&](const Composition& units) {
+        std::vector<std::string> out;
+        for(const auto& unit:units) out.push_back((unit.reversed?"!":"")+name(unit.kind));
+        return out;
+    };
+    for(std::size_t i=0;i<compositions_.size();++i)
+        for(const auto& composition:compositions_[i]) snapshot.compositions[i].push_back(names(composition));
+    for(const auto& v:vehicles_) {
+        SavedWorldVehicle saved;
+        saved.id=v.id; saved.kind=static_cast<std::uint8_t>(v.kind); saved.phase=static_cast<std::uint8_t>(v.phase);
+        saved.units=names(v.units);
+        const bool dynamic = std::any_of(v.route.begin(), v.route.end(), [&](auto segment) { return dynamicFlightSegments_.contains(segment); });
+        for(const auto segment:v.route) {
+            const auto& leg = network_.segments()[segment];
+            saved.route.push_back(worldSegmentKey(leg));
+            if (dynamic) saved.dynamicRoute.push_back(dynamicFlightSegments_.contains(segment) ? std::array<float,2>{leg.length, leg.speedLimit} : std::array<float,2>{0, 0});
         }
+        saved.stops=v.stops; saved.nextStop=static_cast<std::uint32_t>(v.nextStop);
+        saved.s=v.s; saved.speed=v.speed; saved.wait=v.wait; saved.end=v.end;
+        saved.standAtEnd=v.standAtEnd; saved.climbBefore=v.climbBefore; saved.climbAfter=v.climbAfter;
+        snapshot.vehicles.push_back(std::move(saved));
+    }
+    return snapshot;
+}
+
+bool WorldVehicles::restore(const SavedWorld& snapshot,const std::function<Composition(const std::vector<std::string>&)>& units) {
+    std::map<VehicleMotion::Segment,std::uint32_t> segments;
+    for(std::uint32_t i=0;i<network_.segments().size();++i) segments.try_emplace(worldSegmentKey(network_.segments()[i]),i);
+    vehicles_.clear();
+    bool addedFlight = false;
+    bool complete=true;
+    for(std::size_t i=0;i<compositions_.size();++i) {
+        compositions_[i].clear();
+        for(const auto& names:snapshot.compositions[i]) {
+            auto composition=units(names);
+            if(composition.empty()) complete=false;
+            else compositions_[i].push_back(std::move(composition));
+        }
+    }
+    for(const auto& saved:snapshot.vehicles) {
+        Vehicle v; v.id=saved.id; v.kind=static_cast<Kind>(saved.kind); v.phase=static_cast<Phase>(saved.phase);
+        v.units=units(saved.units);
+        bool valid=!v.units.empty() && !saved.route.empty() && saved.kind<kKinds && saved.phase<=1;
+        for(std::size_t i = 0; i < saved.route.size(); ++i) {
+            const auto& key = saved.route[i];
+            auto found=segments.find(key);
+            if (found == segments.end() && v.kind == Kind::Airplane && i < saved.dynamicRoute.size() && saved.dynamicRoute[i][0] > 0 && key[12] == static_cast<float>(RoadNetwork::Runway)) {
+                GridMap::NativeVehicle::FlightSegment leg;
+                leg.from={key[0],key[1],key[2]}; leg.to={key[3],key[4],key[5]};
+                leg.fromTangent={key[6],key[7],key[8]}; leg.toTangent={key[9],key[10],key[11]};
+                leg.length=saved.dynamicRoute[i][0]; leg.speedLimit=saved.dynamicRoute[i][1];
+                const auto segment = network_.addNativeFlight(leg);
+                if (segment != RoadNetwork::kNone) {
+                    found = segments.emplace(key,segment).first;
+                    dynamicFlightSegments_.insert(segment);
+                    addedFlight = true;
+                }
+            }
+            if(found==segments.end()) { valid=false; break; }
+            v.route.push_back(found->second);
+        }
+        if(!valid) { complete=false; continue; }
+        prepare(v);
+        v.stops=saved.stops; v.nextStop=saved.nextStop;
+        v.s=saved.s; v.speed=saved.speed; v.wait=saved.wait; v.end=saved.end;
+        v.standAtEnd=saved.standAtEnd; v.climbBefore=saved.climbBefore; v.climbAfter=saved.climbAfter;
+        vehicles_.push_back(std::move(v));
+    }
+    if (addedFlight) network_.connect();
+    enabled_=snapshot.enabled; nextId_=snapshot.nextId; random_.restoreState(snapshot.randomState);
+    return complete;
+}
+
+bool WorldVehicles::restoreNativeTrain(const GridMap& map, std::uint32_t head, Kind kind, Composition units) {
+    if (!head || head > map.nativeVehicles.size() || units.empty()) return false;
+    const auto& record = map.nativeVehicles[head - 1];
+    const auto path = network_.resolveNativePath(record, RoadNetwork::Rail);
+    if (!path) return false;
+    const auto current = path->segments[path->at];
+    const auto& segments = network_.segments();
+    std::uint32_t tail = head;
+    for (std::size_t i = 1; i < units.size(); ++i) {
+        tail = map.nativeVehicles[tail - 1].nextUnit;
+        if (!tail || tail > map.nativeVehicles.size()) return false;
+    }
+    const auto& rearRecord = map.nativeVehicles[tail - 1];
+    const auto rearPath = network_.resolveNativePath(rearRecord, RoadNetwork::Rail);
+    Vehicle v;
+    v.kind = kind; v.units = std::move(units);
+    const float expected = v.length() - v.units.back().front - v.units.back().rear;
+    std::vector<std::uint32_t> behind;
+    std::uint32_t rear = RoadNetwork::kNone;
+    float rearDistance = 0;
+    float bestError = std::numeric_limits<float>::max();
+    // The trailing unit can have no usable route of its own. Resolve its
+    // track against the locomotive and the physical length of the consist.
+    for (auto candidate : network_.nativeTileSegments(rearRecord.current)) {
+        if (segments[candidate].way != RoadNetwork::Rail ||
+            rearRecord.distance > segments[candidate].length + 0.1f) continue;
+        // Consists entering from the start of a native route record the
+        // units outside the track as negative offsets from its first lane.
+        if (rearRecord.distance < 0 && (rearRecord.next || !(segments[candidate].flags & RoadNetwork::kPathStart))) continue;
+        auto route = network_.route(candidate, current, 0, nullptr, false, false);
+        if (route.empty()) continue;
+        if (path->at && route.size() > 1 && route[route.size() - 2] != path->segments[path->at - 1]) continue;
+        const float distance = std::min(rearRecord.distance, segments[candidate].length);
+        float span = path->distance - distance;
+        for (std::size_t i = 0; i + 1 < route.size(); ++i) span += segments[route[i]].length;
+        if (span < -0.1f) continue;
+        const float error = std::abs(span - expected);
+        if (error >= bestError) continue;
+        bestError = error;
+        rear = candidate;
+        rearDistance = distance;
+        behind = std::move(route);
+    }
+    if (behind.empty()) return false;
+    if (rearPath && rearPath->segments[rearPath->at] == rear && rearPath->at)
+        behind.insert(behind.begin(), rearPath->segments[rearPath->at - 1]);
+    float covered = path->distance;
+    for (std::size_t i = 0; i + 1 < behind.size(); ++i) covered += segments[behind[i]].length;
+    while (covered < v.length() && rearDistance >= 0) {
+        const auto& first = segments[behind.front()];
+        auto best = RoadNetwork::kNone;
+        float alignment = 0;
+        const auto recorded = network_.nativeTileSegments(rearRecord.next);
+        for (std::uint32_t i = 0; i < first.previousCount; ++i) {
+            const auto previous = network_.previous(first, i);
+            if (segments[previous].way != RoadNetwork::Rail ||
+                std::find(behind.begin(), behind.end(), previous) != behind.end()) continue;
+            float facing = dot(segments[previous].toTangent, first.fromTangent);
+            if (std::find(recorded.begin(), recorded.end(), previous) != recorded.end()) facing += 2;
+            if (facing > alignment) { best = previous; alignment = facing; }
+        }
+        if (best == RoadNetwork::kNone) break;
+        behind.insert(behind.begin(), best);
+        covered += segments[best].length;
+    }
+    const auto& ends = kind == Kind::PassengerTrain ? lists_.passengerEnds : lists_.cargoEnds;
+    std::vector<std::uint32_t> remaining;
+    float shortest = std::numeric_limits<float>::max();
+    for (auto end : ends) {
+        auto route = network_.route(path->segments.back(), end, 0, nullptr, false, false);
+        if (route.empty()) continue;
+        float distance = 0;
+        for (auto segment : route) distance += segments[segment].length;
+        if (distance < shortest) { shortest = distance; remaining = std::move(route); }
+    }
+    if (remaining.empty()) return false;
+    v.route = std::move(behind);
+    const auto front = v.route.size() - 1;
+    v.route.insert(v.route.end(), path->segments.begin() + static_cast<std::ptrdiff_t>(path->at + 1), path->segments.end());
+    v.route.insert(v.route.end(), remaining.begin() + 1, remaining.end());
+    prepare(v);
+    v.s = v.starts[front] + path->distance;
+    if (v.s + segments[rear].length < v.length() && rearDistance >= 0) return false;
+    const Vec3 recordedRear = rearDistance < 0
+        ? network_.position(rear, 0) + network_.direction(rear, 0) * rearDistance
+        : network_.position(rear, rearDistance);
+    const Vec3 restoredRear = pointAt(v, v.s - v.length() + v.units.back().front + v.units.back().rear);
+    if (ocim::length(recordedRear - restoredRear) > std::max(15.0f, segments[rear].length)) return false;
+    v.speed = record.speed * cell_;
+    if (kind == Kind::PassengerTrain)
+        for (std::size_t k = front + 1; k + 1 < v.route.size(); ++k)
+            if (segments[v.route[k]].flags & (RoadNetwork::kPathStop | RoadNetwork::kPathAlternative)) {
+                const float halt = std::min(v.starts[k] + v.length() / 2, v.total);
+                if (halt > v.s + 1 && (v.stops.empty() || halt > v.stops.back() + v.length())) v.stops.push_back(halt);
+            }
+    const bool out = segments[v.route.back()].endFlags & RoadNetwork::kPathExternal;
+    v.end = out ? v.total + v.length() : v.total;
+    v.standAtEnd = !out;
+    if (!clear(v)) return false;
+    v.id = nextId_++;
+    vehicles_.push_back(std::move(v));
+    return true;
+}
+
+bool WorldVehicles::restoreNativeBoat(const GridMap& map, std::uint32_t head, Composition units) {
+    if (!head || head > map.nativeVehicles.size() || units.empty()) return false;
+    const auto& record = map.nativeVehicles[head - 1];
+    const auto path = network_.resolveNativePath(record, RoadNetwork::Water);
+    if (!path) return false;
+    const auto& segments = network_.segments();
+    const auto current = path->segments[path->at];
+    std::uint32_t tail = head;
+    for (std::size_t i = 1; i < units.size(); ++i) {
+        tail = map.nativeVehicles[tail - 1].nextUnit;
+        if (!tail || tail > map.nativeVehicles.size()) return false;
+    }
+    const auto rear = network_.nativeSegment(map.nativeVehicles[tail - 1].current);
+    if (rear == RoadNetwork::kNone || segments[rear].way != RoadNetwork::Water) return false;
+    auto behind = network_.route(rear, current, 0, nullptr, false, false);
+    if (behind.empty()) return false;
+    Vehicle v;
+    v.kind = Kind::Boat; v.units = std::move(units);
+    float covered = path->distance;
+    for (std::size_t i = 0; i + 1 < behind.size(); ++i) covered += segments[behind[i]].length;
+    while (covered < v.length()) {
+        const auto& first = segments[behind.front()];
+        auto best = RoadNetwork::kNone;
+        float alignment = 0;
+        for (std::uint32_t i = 0; i < first.previousCount; ++i) {
+            const auto previous = network_.previous(first, i);
+            if (segments[previous].way != RoadNetwork::Water || std::find(behind.begin(), behind.end(), previous) != behind.end()) continue;
+            const auto facing = dot(segments[previous].toTangent, first.fromTangent);
+            if (facing > alignment) { best = previous; alignment = facing; }
+        }
+        if (best == RoadNetwork::kNone) break;
+        behind.insert(behind.begin(), best);
+        covered += segments[best].length;
+    }
+    if (covered < v.length() && !(segments[behind.front()].flags & RoadNetwork::kPathStart)) return false;
+    std::vector<std::uint32_t> remaining;
+    auto ends = lists_.boatEnds;
+    const Vec3 last = segments[path->segments.back()].to;
+    std::sort(ends.begin(), ends.end(), [&](auto a, auto b) {
+        return ocim::length(segments[a].to - last) < ocim::length(segments[b].to - last);
+    });
+    for (auto end : ends) {
+        remaining = network_.route(path->segments.back(), end, 0, nullptr, false, false);
+        if (!remaining.empty()) break;
+    }
+    if (remaining.empty()) return false;
+    v.route = std::move(behind);
+    const auto front = v.route.size() - 1;
+    v.route.insert(v.route.end(), path->segments.begin() + static_cast<std::ptrdiff_t>(path->at + 1), path->segments.end());
+    v.route.insert(v.route.end(), remaining.begin() + 1, remaining.end());
+    if (v.units.front().height > 1)
+        for (auto segment : v.route)
+            for (const Vec3& at : {segments[segment].from, segments[segment].to}) {
+                const int x = static_cast<int>(at.x / cell_), z = static_cast<int>(at.z / cell_);
+                if (x >= 0 && z >= 0 && lowCells_.contains(static_cast<std::uint32_t>(z) * width_ + static_cast<std::uint32_t>(x))) return false;
+            }
+    prepare(v);
+    v.s = v.starts[front] + path->distance;
+    v.speed = record.speed * cell_;
+    v.end = v.total + v.length();
+    if (!clear(v)) return false;
+    v.id = nextId_++;
+    vehicles_.push_back(std::move(v));
+    return true;
+}
+
+void WorldVehicles::prepareNativeFlights(const GridMap& map) {
+    const Vec3 origin{map.width * map.cellSize * 0.5f, 0, map.depth * map.cellSize * 0.5f};
+    for (std::uint32_t i = 0; i < map.nativeVehicles.size(); ++i) {
+        const auto& vehicle = map.nativeVehicles[i];
+        if (vehicle.flight.empty() || !vehicle.model.starts_with("aircraft")) continue;
+        auto& route = nativeFlights_[i + 1];
+        for (auto segment : vehicle.flight) {
+            segment.from = segment.from + origin;
+            segment.to = segment.to + origin;
+            segment.speedLimit *= cell_;
+            const auto index = network_.addNativeFlight(segment);
+            route.push_back(index);
+            if (index != RoadNetwork::kNone) dynamicFlightSegments_.insert(index);
+        }
+    }
+    if (!dynamicFlightSegments_.empty()) network_.connect();
+}
+
+bool WorldVehicles::restoreNativePlane(const GridMap& map, std::uint32_t head, Composition units) {
+    if (!head || head > map.nativeVehicles.size() || units.empty()) return false;
+    const auto& record = map.nativeVehicles[head - 1];
+    const auto& segments = network_.segments();
+    const auto flight = nativeFlights_.find(head);
+    const auto dynamic = [&](std::uint32_t ref) {
+        const auto index = ref & 0x7fffffffu;
+        return ref >= 0x80000000u && flight != nativeFlights_.end() && index < flight->second.size() ? flight->second[index] : RoadNetwork::kNone;
+    };
+    const auto connected = [&](std::uint32_t a, std::uint32_t b) {
+        if (a == RoadNetwork::kNone || b == RoadNetwork::kNone) return false;
+        if ((dynamicFlightSegments_.contains(a) || dynamicFlightSegments_.contains(b)) &&
+            segments[a].way == RoadNetwork::Runway && segments[b].way == RoadNetwork::Runway &&
+            ocim::length(segments[a].to - segments[b].from) < 0.1f) return true;
+        for (std::uint32_t i = 0; i < segments[a].nextCount; ++i)
+            if (network_.next(segments[a], i) == b) return true;
+        return false;
+    };
+    Vehicle v;
+    v.kind = Kind::Airplane; v.units = std::move(units);
+    std::size_t front = 0, consumed = 0;
+    float distance = record.distance;
+    const bool privateFlight = record.current >= 0x80000000u;
+    if (privateFlight) {
+        const auto current = dynamic(record.current), behind = dynamic(record.next);
+        if (current == RoadNetwork::kNone || distance < 0) return false;
+        if (connected(behind, current)) v.route.push_back(behind);
+        front = v.route.size();
+        v.route.push_back(current);
+    } else {
+        auto path = network_.resolveNativePath(record, RoadNetwork::Runway);
+        if (!path) return false;
+        front = path->at; distance = path->distance;
+        consumed = path->segments.size() - front - 1;
+        v.route = std::move(path->segments);
+    }
+    for (; consumed < record.routeAhead.size(); ++consumed) {
+        const auto ref = record.routeAhead[consumed];
+        auto step = dynamic(ref);
+        if (ref < 0x80000000u) {
+            const auto choices = network_.nativeTileSegments(ref);
+            for (const auto candidate : choices)
+                if (segments[candidate].way == RoadNetwork::Runway && connected(v.route.back(), candidate)) { step = candidate; break; }
+        }
+        if (!connected(v.route.back(), step)) break;
+        v.route.push_back(step);
+    }
+    if (consumed < record.routeAhead.size()) return false;
+    const bool inFlight = dynamicFlightSegments_.contains(v.route.back());
+    if (!inFlight && !(segments[v.route.back()].endFlags & RoadNetwork::kPathEnd)) {
+        std::vector<std::uint32_t> remaining;
+        float shortest = std::numeric_limits<float>::max();
+        auto ends = lists_.gateEnds;
+        ends.insert(ends.end(), lists_.runwayEnds.begin(), lists_.runwayEnds.end());
+        for (auto end : ends) {
+            auto route = network_.route(v.route.back(), end, 0, nullptr, false, false);
+            if (route.empty()) continue;
+            float length = 0;
+            for (auto segment : route) length += segments[segment].length;
+            if (length < shortest) { shortest = length; remaining = std::move(route); }
+        }
+        if (remaining.empty()) return false;
+        v.route.insert(v.route.end(), remaining.begin() + 1, remaining.end());
+    }
+    prepare(v);
+    // Some in-flight records retain the first private segment reference even
+    // once their stored progress has advanced into subsequent segments.
+    v.s = v.starts[front] + (privateFlight ? distance : std::min(distance, segments[v.route[front]].length));
+    if (v.s > v.total + 0.1f) return false;
+    v.speed = record.speed * cell_;
+    v.end = v.total;
+    v.standAtEnd = !inFlight && (segments[v.route.back()].endFlags & RoadNetwork::kPathStop);
+    if (!inFlight && !v.standAtEnd) { v.climbAfter = 175; v.end += kFlight; }
+    if (!clear(v)) return false;
+    v.id = nextId_++;
+    vehicles_.push_back(std::move(v));
+    return true;
+}
+
+void WorldVehicles::clearNativeVehicles() {
+    vehicles_.clear();
+    for (auto segment : dynamicFlightSegments_) network_.removeLanes(network_.segments()[segment].lane, 1);
+    if (!dynamicFlightSegments_.empty()) network_.connect();
+    nativeFlights_.clear();
+    dynamicFlightSegments_.clear();
+}
+
+void WorldVehicles::appendAgents(std::vector<Agent>& out) const {
+    for (const Vehicle& v : vehicles_) appendAgents(v, out);
+}
+
+void WorldVehicles::appendAgents(const Vehicle& v, std::vector<Agent>& out) const {
+    float bumper = 0;
+    for (std::size_t i = 0; i < v.units.size(); ++i) {
+        const Unit& u = v.units[i];
+        const float leading = u.reversed ? u.rear : u.front;
+        const float trailing = u.reversed ? u.front : u.rear;
+        const bool anchored = u.frontAnchor >= 0.11f || u.rearAnchor >= 0.11f;
+        const float leadAnchor = anchored ? (u.reversed ? u.rearAnchor : u.frontAnchor) : leading * 0.5f;
+        const float trailAnchor = anchored ? (u.reversed ? u.frontAnchor : u.rearAnchor) : trailing * 0.5f;
+        const Vec3 front = pointAt(v, v.s - (bumper + leading - leadAnchor));
+        const Vec3 rear = pointAt(v, v.s - (bumper + leading + trailAnchor));
+        const Vec3 d = normalize(front - rear);
+        Agent a;
+        a.kind = u.kind;
+        a.position = rear + (front - rear) * (trailAnchor / std::max(0.1f, leadAnchor + trailAnchor));
+        const Vec3 facing = u.reversed ? d * -1.0f : d;
+        a.yaw = std::atan2(-facing.x, -facing.z);
+        a.pitch = std::asin(std::clamp(facing.y, -1.0f, 1.0f));
+        a.lights = static_cast<std::uint8_t>(4 | (i == 0 ? 1 : 0) | (i + 1 == v.units.size() ? 2 : 0));
+        a.front = u.front;
+        a.rear = u.rear;
+        out.push_back(a);
+        bumper += leading + trailing;
     }
 }
 

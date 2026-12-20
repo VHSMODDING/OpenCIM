@@ -2,20 +2,28 @@
 // that its threads outlive the environment script.
 //
 // The building menu (toolbar.script, openBuildingMenu, and
-// objectlist.script) gets a tab for each location, over its list of
-// categories; the map's own location is the first. $level.$buildings stays
-// as the original has it.
+// objectlist.script) gets country tabs and an All tab. Search uses the
+// selected country and category. $level.$buildings stays as the original has it.
 
 $grid = MAIN.$grid;
 $level = MAIN.$level;
 $strings = MAIN.$strings;
 
+$allTitle = "All";
+$usaTitle = "United States";
+if (MAIN.$language == "fr") { $allTitle = "Tous"; $usaTitle = "États-Unis"; }
+if (MAIN.$language == "de") { $allTitle = "Alle"; $usaTitle = "USA"; }
+if (MAIN.$language == "es") { $allTitle = "Todos"; $usaTitle = "Estados Unidos"; }
+
 $sections = map [];   // tab title: map [category: [names]]
+$sectionEntries = map [];
 $lastSection = "";
 $seenList = null;
 $searchText = "";
 
 function sectionTitle($location) {
+  if ($location == "germany2" || $location == "ulm") $location = "germany";
+  if ($location == "newyork" || $location == "california") return $usaTitle;
   $title = $strings.getVariable("location_"+$location+"_name");
   if (!(defined $title)) $title = $location;
   return $title;
@@ -37,12 +45,16 @@ function loadForeign($b) {
 }
 
 function addTo($section, $category, $name) {
+  $key = $section + "\n" + $category + "\n" + $name;
+  if (defined $sectionEntries[$key]) return;
+  $sectionEntries[$key] = true;
   if (!(defined $sections[$section])) $sections[$section] = map [];
   if (defined $sections[$section][$category]) {
     $sections[$section][$category][] = $name;
   } else {
     $sections[$section][$category] = [$name];
   }
+  if ($section != $allTitle) addTo($allTitle, $category, $name);
 }
 
 function build($buildings) {
@@ -82,40 +94,50 @@ function showSection($list, $section) {
       current.background = 0x80000000;
     }
   }
+  $keep = $list.$currentCategory;
   $list.$items = map [];
+  $list.$items[$allTitle] = [];
   $list.$categoryList.$list.clear();
   $list.$categoryList.$selected = null;
   $list.$categoryList.text = "";
-  $list.$listbox.$content.clear();
-  $list.$itemCount = 0;
-  $keep = $list.$currentCategory;
-  if (!(defined $sections[$section][$keep])) $keep = "";
-  $list.$currentCategory = $keep;
+  $seen = map [];
   foreach (keys $sections[$section]) {
     $category = current;
+    $list.$items[$category] = [];
     foreach ($sections[$section][$category]) {
       $name = current;
       $object = $grid.getGridObject($name);
       $display = "";
       if ($object) $display = $object.displayName : "";
       if ($searchText == "" || findstr(lowercase($name), lowercase($searchText)) >= 0 || findstr(lowercase($display), lowercase($searchText)) >= 0) {
-        $list.addItem($category, $name, macro($name) :: MAIN.$toolbar.selectObject($0));
+        $entry = [$name, macro($name) :: MAIN.$toolbar.selectObject($0)];
+        $list.$items[$category][] = $entry;
+        if (!(defined $seen[$name])) {
+          $seen[$name] = true;
+          $list.$items[$allTitle][] = $entry;
+        }
       }
     }
   }
+  if (!(defined $list.$items[$keep])) $keep = $allTitle;
+  $categories = [$allTitle];
+  foreach (keys $sections[$section]) $categories[] = current;
+  foreach ($categories) {
+    $category = current;
+    $title = $category;
+    if ($category != $allTitle) $title = $strings.getVariable("category_"+$category) : $category;
+    $item = MAIN.$ui.addDropListItem($list.$categoryList, $title, macro($list, $category) :: $0.selectCategory($1));
+    if ($category == $keep) MAIN.$ui.selectDropListItem($item);
+  }
+  $list.selectCategory($keep);
 }
 
-// The map's own location first, the add-ons last, the others by name.
+// All first, countries by name, add-ons last.
 function tabOrder() {
-  $all = keys $sections;
-  $titles = [];
+  $titles = [$allTitle];
   $others = [];
-  foreach ($all) {
-    if (#$titles == 0) {
-      $titles[] = current;
-    } else if (current != $strings.$opencim_addon_buildings) {
-      $others[] = current;
-    }
+  foreach (keys $sections) {
+    if (current != $allTitle && current != $strings.$opencim_addon_buildings) $others[] = current;
   }
   for ($i = 1; $i < #$others; ++$i) {
     $j = $i;
@@ -147,20 +169,20 @@ function addTabs($list) {
     $i++;
   }
   $rows = int(($count + $perRow - 1) / $perRow);
-  $searchTop = 70 + $rows * 30 + 6;
+  $searchLeft = $list.$categoryList.left + $list.$categoryList.width + 20;
   $label = "Search:";
   if (MAIN.$language == "fr") $label = "Rechercher :";
   if (MAIN.$language == "de") $label = "Suche:";
   if (MAIN.$language == "es") $label = "Buscar:";
   with ($caption = new_control($content)) {
-    .setRect(20, $searchTop, 100, 25);
+    .setRect($searchLeft, $list.$categoryList.top, 100, $list.$categoryList.height);
     MAIN.$ui.setTextFont(current);
     .text = $label;
     .visible = true;
     .canActivate = false;
   }
   with ($list.$search = new_editControl($content)) {
-    .setRect(120, $searchTop, $content.width - 140, 25);
+    .setRect($searchLeft + 100, $list.$categoryList.top, $content.width - $searchLeft - 120, $list.$categoryList.height);
     MAIN.$ui.setTextFont(current);
     .background = 0xC0202020;
     .setBorder(0xFF777777, 1);
@@ -168,11 +190,28 @@ function addTabs($list) {
     .visible = true;
   }
   $searchText = "";
-  $list.$listbox.top = $searchTop + 31;
+  $list.$listbox.top = 70 + $rows * 30 + 6;
   $list.$listbox.height = $content.height - $list.$listbox.top - 20;
+  if ($lastSection == "") $list.$currentCategory = $allTitle;
   $section = $lastSection;
   if (!(defined $sections[$section])) $section = $titles[0];
   showSection($list, $section);
+}
+
+// An All category can queue more thumbnails than one frame can retain.
+// Refresh only the visible cards after filtering, category changes or scrolling.
+function previewVisible($list) {
+  $box = $list.$listbox;
+  $top = -$box.$content.top;
+  if ($list.$selectedItem == ($list.$previewItem : null) && $top == ($list.$previewTop : -1)) return;
+  $list.$previewItem = $list.$selectedItem;
+  $list.$previewTop = $top;
+  foreach ($box.$content.children()) {
+    if (.top + .height > $top && .top < $top + $box.height) {
+      $card = current;
+      $list.$renderer.renderToTexture($card.tag[0], $card.tag[2], $card.tag[3]);
+    }
+  }
 }
 
 // After the environment scripts of the add-ons loaded after this one, once
@@ -197,9 +236,9 @@ thread :: {
       }
       if ($list && $list == $seenList && (defined $list.$search) && $list.$search.text != $searchText) {
         $searchText = $list.$search.text;
-        $list.$currentCategory = "";
         showSection($list, $lastSection);
       }
+      if ($list && (defined $list.$search)) previewVisible($list);
     }
   }
 };

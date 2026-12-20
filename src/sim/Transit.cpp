@@ -258,7 +258,7 @@ int Transit::mood(std::uint32_t stop) const {
 std::size_t Transit::connectedStops(const Line& line, unsigned kinds) const {
     return static_cast<std::size_t>(std::count_if(line.stops.begin(), line.stops.end(), [&](std::uint32_t s) {
         return std::any_of(lines_.begin(), lines_.end(), [&](const Line& other) {
-            if (!other.active || !other.serviceOpen || !(kinds >> other.transport & 1u)) return false;
+            if (other.id == line.id || !other.active || !other.serviceOpen || !(kinds >> other.transport & 1u)) return false;
             return std::any_of(other.stops.begin(), other.stops.end(), [&](std::uint32_t o) {
                 return distance(sites()[s].position, sites()[o].position) <= std::max(catchment(sites()[s].way), catchment(sites()[o].way));
             });
@@ -286,6 +286,65 @@ bool Transit::addVehicle(std::uint32_t id, std::uint16_t type, std::size_t at, f
     if (!l->stops.empty()) v.stop = l->stops[at % l->stops.size()];
     l->vehicles.push_back(std::move(v));
     return true;
+}
+
+bool Transit::restoreVehicleMotion(std::uint32_t id, std::size_t index, const VehicleMotion& state, Traffic& traffic) {
+    Line* l=find(id);
+    if (!l || index>=l->vehicles.size() || !l->active) return false;
+    Vehicle& v=l->vehicles[index];
+    const auto car=traffic.restoreMotion(types_[v.type].model,state);
+    if (car==kNone) return false;
+    v.car=car; v.standing=state.standing; v.finishingService=state.finishingService;
+    v.failing=state.failing; v.timer=state.timer; v.exchange=state.exchange;
+    v.stood=state.stood; v.broken=state.broken;
+    return true;
+}
+
+bool Transit::restoreNativeVehicle(std::uint32_t id, std::size_t index, std::uint32_t stop, float timer,
+                                   const std::optional<VehicleMotion>& motion, Traffic& traffic) {
+    auto* line = find(id);
+    if (!line || !line->active || index >= line->vehicles.size() || !serves(*line, stop)) return false;
+    auto& vehicle = line->vehicles[index];
+    if (motion && restoreVehicleMotion(id, index, *motion, traffic)) {
+        vehicle.stop = stop;
+        return true;
+    }
+    const auto& site = sites()[stop];
+    const auto car = traffic.launch(types_[vehicle.type].model, site.segment, site.halt, {1, 1, 1});
+    if (car == kNone) return false;
+    vehicle.car = car; vehicle.stop = stop; vehicle.standing = true;
+    vehicle.timer = std::max(timer, kStopTime);
+    return true;
+}
+
+void Transit::resetNativeTraffic(Traffic& traffic, const std::vector<GridMap::SavedLine>& saved) {
+    for (std::size_t i = 0; i < lines_.size(); ++i) {
+        auto& line = lines_[i];
+        line.carried = line.changed = 0; line.waited = 0; line.use.clear(); line.ticket.reset();
+        for (std::size_t j = 0; j < line.vehicles.size(); ++j) {
+            auto& vehicle = line.vehicles[j];
+            withdraw(vehicle, traffic);
+            vehicle.carried = 0;
+            if (i < saved.size() && j < saved[i].vehicles.size() && !line.stops.empty())
+                vehicle.stop = line.stops[saved[i].vehicles[j].lastStop % line.stops.size()];
+        }
+    }
+    for (auto& stop : stops_) stop.queue.clear();
+    arrivals_.clear(); held_.clear(); deserters_.clear();
+}
+
+void Transit::restoreLineHistory(std::uint32_t id,bool closed,bool serviceOpen,std::optional<float> ticket,
+                                 std::size_t carried,std::size_t changed,double waited,std::map<std::uint32_t,Line::Use> use) {
+    if(auto* line=find(id)) {
+        line->closed=closed; line->serviceOpen=serviceOpen; line->ticket=ticket;
+        line->carried=carried; line->changed=changed; line->waited=waited; line->use=std::move(use);
+        updateHops(*line);
+    }
+}
+
+void Transit::restoreVehicleHistory(std::uint32_t id, std::size_t index, const VehicleHistory& history) {
+    if (Line* l = find(id); l && index < l->vehicles.size())
+        static_cast<VehicleHistory&>(l->vehicles[index]) = history;
 }
 
 void Transit::removeVehicle(std::uint32_t id, std::size_t index, Traffic& traffic) {
@@ -611,6 +670,43 @@ void Transit::wait(std::uint32_t citizen, std::uint8_t kind, const Journey& j) {
         return;
     }
     stops_[j.from()].queue.push_back({citizen, kind, j.legs[0].line, j.legs[0].to, 0, j.rest(), j.paid});
+}
+
+std::vector<Transit::PendingArrival> Transit::pendingArrivals() const {
+    auto out=held_;
+    for(auto& pending:out) pending.delayed=true;
+    for(const auto& arrival:arrivals_) out.push_back({arrival,0});
+    return out;
+}
+
+bool Transit::restorePassenger(const SavedPassenger& p,bool apply) {
+    Line* l=find(p.line);
+    if((!p.pendingArrival && (!l || !l->active || !serves(*l,p.destination))) || p.kind>=7 ||
+       p.rest.size()>kMaxLegs || !std::isfinite(p.since) || p.since<0) return false;
+    Journey rest; rest.paid=p.restPaid;
+    for(const auto& leg:p.rest) rest.add({leg.line,leg.from,leg.to});
+    // Validate topology here; opening hours and service may change while
+    // the game UI restores the clock. Normal boarding rechecks usability.
+    for(const auto& leg:p.rest) {
+        const auto* next=line(leg.line);
+        if(!next || !serves(*next,leg.from) || !serves(*next,leg.to)) return false;
+    }
+    if(p.pendingArrival) {
+        if(p.stop>=stops_.size() || !stops_[p.stop].built || !std::isfinite(p.arrivalDelay) || p.arrivalDelay<0) return false;
+        Arrival arrival{p.ride.citizen,p.stop,rest,p.paid,std::nullopt};
+        if(p.arrivalFrom) arrival.from=Vec3{(*p.arrivalFrom)[0],(*p.arrivalFrom)[1],(*p.arrivalFrom)[2]};
+        if(apply) {
+            if(p.arrivalHeld || p.arrivalDelay>0) held_.push_back({arrival,p.arrivalDelay});
+            else arrivals_.push_back(arrival);
+        }
+    } else if(p.vehicle==kNone) {
+        if(p.stop>=stops_.size() || !stops_[p.stop].built || !serves(*l,p.stop)) return false;
+        if(apply) stops_[p.stop].queue.push_back({p.ride.citizen,p.kind,p.line,p.destination,p.since,rest,p.paid});
+    } else {
+        if(p.vehicle>=l->vehicles.size() || l->vehicles[p.vehicle].car==kNone) return false;
+        if(apply) l->vehicles[p.vehicle].aboard.push_back({p.ride.citizen,p.destination,p.kind,rest,p.paid});
+    }
+    return true;
 }
 
 void Transit::stand(Line& line, Vehicle& v, float seconds, Traffic& traffic) {

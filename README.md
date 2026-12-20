@@ -17,7 +17,7 @@ OpenCiM reimplements the game engine and loads the cities, vehicles, textures an
   <a href="https://github.com/VHSMODDING/OpenCIM/releases/latest"><strong>Download</strong></a> · <a href="#download-and-install">Install</a> · <a href="COMPATIBILITY.md">Compatibility notes</a>
 </p>
 
-> **Status: work in progress (0.8.5).** The game runs in its own interface, driven by its scripts: menus, sandbox games, every kind of line (bus, tram, metro, boat, helicopter), the building tools, saving, scenarios and the campaign, and the map editor. Objectives reached by playing and the original saved games are still to come. This is not a complete replacement for the original game yet. See [What works](#what-works) for the current limits.
+> **Status: work in progress (0.8.5).** The game runs in its own interface, driven by its scripts: menus, sandbox games, every kind of line (bus, tram, metro, boat, helicopter), the building tools, saving, scenarios and the campaign, and the map editor. Campaign integration tests complete 45 route objectives, seven line-count objectives, ten cash-balance objectives and additional fleet, modernization and company objectives, including Berlin’s final passenger-and-balance objective. Native saved citizen and vehicle states are partially supported. This is not a complete replacement for the original game yet. See [What works](#what-works) for the current limits.
 
 ## About this project
 
@@ -51,7 +51,8 @@ The [development journal](port-project.md) records the work as it progresses.
 |---|---|---|
 | macOS 15 Sequoia or later, Apple Silicon (M1 and later) | `OpenCiM-0.8.5-macOS-AppleSilicon.zip` | Tested on macOS Sequoia and an M1 Pro, with compatibility gaps |
 | Windows 10 and 11, 64-bit | `OpenCiM-0.8.5-Windows-x64.zip` | Built automatically, not yet tested on a Windows computer |
-| macOS Intel, Linux, SteamOS, Steam Deck | None yet | Not tested |
+| macOS Intel | None yet | x86-64 build, tests and rendering verified under Rosetta |
+| Linux, SteamOS, Steam Deck | None yet | Linux build workflow configured; runtime verification pending |
 
 Version **0.8.5** is under active development. See [COMPATIBILITY.md](COMPATIBILITY.md) for tested features and known differences from the original.
 
@@ -87,7 +88,15 @@ OpenCiM looks for the Steam installation of the game and asks for its folder whe
 
 In the original interface, *Settings > General* offers, in three sections, the language and the optional free camera (Interface), day and night cycle, seasons and weather (World), and realistic capacities, boarding by every door, services traffic, the realistic city and realistic time, where a sandbox day follows hours, weekdays and holidays (Simulation). These additions are disabled by default and work with the installed Collection cities and vehicle packs.
 
+With the day and night cycle, window lights follow household hours: many are lit in the evening, most go dark overnight, and they return around waking time before fading with daylight. Friday and Saturday nights end later, with later weekend mornings and rare residential parties whose windows slowly change between red, violet, yellow and green.
+
+The enhanced sky has drifting low clouds and high wisps, a clear sky, partly cloudy and overcast states, rain and storm clouds, seasonal day lengths, coloured twilight, stars and moonlight. Water uses the same sky and cloud patterns for its reflections. Select a fixed weather state or **Changing** under *Settings > General*; the dynamic weather uses the city's climate and season. These are procedural visual approximations, not a physical atmosphere simulation.
+
+The building catalogue has **All** country and category filters, with search beside the category selector. Search is limited to the selected country and category; **All** removes the corresponding filter. The German locations are grouped under Germany, and New York and California under United States.
+
 Installed **Line Statistics Plus** can be enabled in *Settings > General*. It is disabled by default; the choice applies to the next city loaded. With it disabled, the original line panel and OpenCiM's line operating hours remain available.
+
+Line service profiles are selected from a compact dropdown in the brown margin beside the stop list: 24-hour service (default), extended urban (05:00–01:00), daytime (06:00–22:00), workday (06:00–19:00) and night (22:00–06:00). With a 24-minute day at normal speed, they provide 24, 20, 16, 13 and 8 minutes of service respectively. At closing time vehicles unload at the next stop before disappearing, and return at reopening. The dropdown shows only the time ranges; vehicles finishing their trips may remain visible after closing time.
 
 ## Game files
 
@@ -153,13 +162,14 @@ Trams can use the map's rails, and rails can be laid along roads. Metro tracks c
 | Metro | Saved map lines and new lines, track laying and station construction at the three levels, demolition, underground view |
 | Boats and helicopters | Docks, heliports, waterways, flights and lines |
 | Company finances | Calendar, ticket income, purchases, operating costs, loans, repairs and vehicle wear; partial implementation, with interface checks still needed |
-| Scenarios and campaign | Started from the game's menus with their briefing; cities grow with their timeline; every task starts and its condition is checked without a script error; reaching the objectives by playing is still to be tried |
+| Scenarios and campaign | Started from the game's menus with their briefing; cities grow with their timeline; every task starts and its condition is checked without a script error; 45 route objectives, seven line-count objectives, ten cash-balance objectives and additional fleet, modernization, wage, vehicle sale and Berlin final passenger-and-balance objectives have been completed in integration tests |
 | Map editor | New maps, buildings, props and markers, bulldozer, names, terrain, water, trees, roads, alleys, the railway, bridges, tunnels, the timeline and undo, saving, loading and playing a map |
 | Audio | Music and background ambience; no vehicle or building sounds yet |
 | OpenCiM options | Off by default: free camera, day and night, seasons and weather, realistic capacities, boarding by every door, services traffic, realistic city and realistic time |
-| Not yet implemented | Loading original saved games, traffic lights, vehicle and building sounds, and full mod support |
+| Original saved games | Partial import of native citizen identities, drivers, walkers, line vehicles and passengers; native autonomous trains, boats and aircraft are partially restored; unresolved motion remains |
+| Not yet implemented | Traffic lights, vehicle and building sounds, and full mod support |
 
-OpenCiM's own saves keep the lines and the company, but not the traffic and the citizens under way.
+OpenCiM's own saves retain the company, lines, citizen schedules, ongoing trips, parked vehicles, autonomous traffic, and service state through versioned extensions.
 
 See [COMPATIBILITY.md](COMPATIBILITY.md) for detailed feature and platform status, known differences and tested add-ons, and [ROADMAP.md](ROADMAP.md) for the plan.
 
@@ -190,7 +200,7 @@ The graphical application accepts `--game DIR`, `--map FILE` and `--screenshot F
 | `tests` | Synthetic tests and checks against a local game installation |
 | `docs/formats` | Notes on the original game's file formats |
 
-Read [ARCHITECTURE.md](ARCHITECTURE.md) for the engine structure and [docs/formats](docs/formats/README.md) for format documentation.
+Read [ARCHITECTURE.md](ARCHITECTURE.md) for the engine structure, [docs/formats](docs/formats/README.md) for format documentation, and [docs/MODDING.md](docs/MODDING.md) for the supported content layout.
 
 ## Roadmap
 

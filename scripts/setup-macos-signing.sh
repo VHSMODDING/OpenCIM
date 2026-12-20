@@ -39,9 +39,15 @@ if [[ -z "$certificate" ]]; then
     test -f "$issued"
     openssl x509 -inform DER -in "$issued" -out "$signing_dir/certificate.pem"
     openssl x509 -in "$signing_dir/certificate.pem" -noout -subject | grep -F 'Developer ID Application'
-    read -rsp 'Choose a password for your new .p12 certificate: ' certificate_password
-    printf '\n'
-    test -n "$certificate_password"
+    while true; do
+        IFS= read -rsp 'Choose a password for your new .p12 certificate: ' certificate_password < /dev/tty
+        printf '\n'
+        IFS= read -rsp 'Confirm the .p12 password: ' confirmation < /dev/tty
+        printf '\n'
+        if [[ -n "$certificate_password" && "$certificate_password" == "$confirmation" ]]; then break; fi
+        echo 'Passwords must match and cannot be empty. Try again.'
+    done
+    unset confirmation
     certificate_dir="$HOME/Library/Application Support/OpenCiM/Signing"
     mkdir -p "$certificate_dir"
     certificate_dir="$(mktemp -d "$certificate_dir/developer-id.XXXXXX")"
@@ -50,14 +56,24 @@ if [[ -z "$certificate" ]]; then
         -inkey "$signing_dir/private.key" -in "$signing_dir/certificate.pem" -out "$certificate" -passout stdin
     printf 'Encrypted certificate saved at %s\n' "$certificate"
 else
-    read -rsp 'Password for the exported .p12 certificate: ' certificate_password
-    printf '\n'
+    certificate_password=""
 fi
 
+# Read the leaf certificate only. Allow retries if the password was mistyped.
+while true; do
+    if [[ -z "$certificate_password" ]]; then
+        IFS= read -rsp 'Password for the exported .p12 certificate: ' certificate_password < /dev/tty
+        printf '\n'
+    fi
+    if subject="$(printf '%s\n' "$certificate_password" | openssl pkcs12 -in "$certificate" \
+        -clcerts -nokeys -passin stdin 2>/dev/null | openssl x509 -noout -subject -nameopt RFC2253 2>/dev/null)"; then
+        break
+    fi
+    echo 'The .p12 password was rejected. Enter the password chosen when exporting the certificate (Ctrl+C to cancel).'
+    certificate_password=""
+done
+
 # The Team ID is the organizational unit in the Developer ID certificate.
-# Read the leaf certificate only; never extract or display the private key.
-subject="$(printf '%s\n' "$certificate_password" | openssl pkcs12 -in "$certificate" \
-    -clcerts -nokeys -passin stdin | openssl x509 -noout -subject -nameopt RFC2253)"
 if [[ "$subject" != *'CN=Developer ID Application:'* ]]; then
     echo 'A Developer ID Application certificate is required.'
     exit 1

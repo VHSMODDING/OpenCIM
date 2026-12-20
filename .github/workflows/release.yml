@@ -95,9 +95,17 @@ jobs:
             trap 'security delete-keychain "$keychain" 2>/dev/null || true; rm -rf "$signing_dir"' EXIT
             keychain_password="$(openssl rand -hex 24)"
             printf '%s' "$MACOS_CERTIFICATE" | base64 -D > "$signing_dir/certificate.p12"
+            # Apple's keychain importer does not support every modern
+            # PKCS#12 encryption/MAC format emitted by newer OpenSSL versions.
+            # Repackage with compatible algorithms, keeping the key in a pipe.
+            set -o pipefail
+            openssl_bin="$(brew --prefix openssl@3)/bin/openssl"
+            "$openssl_bin" pkcs12 -in "$signing_dir/certificate.p12" -passin env:MACOS_CERTIFICATE_PASSWORD -nodes | \
+              "$openssl_bin" pkcs12 -export -out "$signing_dir/keychain-compatible.p12" \
+                -passout env:MACOS_CERTIFICATE_PASSWORD -keypbe PBE-SHA1-3DES -certpbe PBE-SHA1-3DES -macalg sha1
             security create-keychain -p "$keychain_password" "$keychain"
             security unlock-keychain -p "$keychain_password" "$keychain"
-            security import "$signing_dir/certificate.p12" -k "$keychain" -P "$MACOS_CERTIFICATE_PASSWORD" -T /usr/bin/codesign
+            security import "$signing_dir/keychain-compatible.p12" -k "$keychain" -P "$MACOS_CERTIFICATE_PASSWORD" -T /usr/bin/codesign
             security set-key-partition-list -S apple-tool:,apple: -s -k "$keychain_password" "$keychain"
             identity="$(security find-identity -v -p codesigning "$keychain" | awk '/Developer ID Application/{print $2; exit}')"
             test -n "$identity"

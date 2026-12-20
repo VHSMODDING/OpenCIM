@@ -39,6 +39,8 @@ public:
     /// Shared sampler for terrain materials; preserves mipmaps and anisotropy.
     GLuint array(const std::vector<std::string>& paths);
     const Texture& white() const { return white_; }
+    /// A cube map (the game's textures/envmap.dds); white() if it cannot be read.
+    const Texture& cube(const std::string& path);
     /// A picture made in memory (RGBA bytes), uploaded again when `revision` changes.
     const Texture& pixels(const std::string& key, int width, int height, const std::uint32_t* rgba, unsigned revision);
     /// Samples along slanted surfaces, 0 or 1 for none. Also changes the textures already loaded.

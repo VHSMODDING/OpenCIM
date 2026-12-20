@@ -64,6 +64,7 @@ add_library(opencim_engine STATIC
   src/game/RealisticCity.cpp
   src/game/Calendar.cpp
   src/game/Weather.cpp
+  src/game/ParticleEffect.cpp
   src/game/WalkCycle.cpp
   src/game/VehicleAnimation.cpp
   src/sim/Citizens.cpp
@@ -148,6 +149,7 @@ if(OPENCIM_BUILD_APP)
     src/app/MacIcon.cpp
     src/app/Soundscape.cpp
     src/app/main.cpp
+    src/render/Bloom.cpp
     src/render/CityRenderer.cpp
     src/render/UiRenderer.cpp
     src/render/Gl.cpp

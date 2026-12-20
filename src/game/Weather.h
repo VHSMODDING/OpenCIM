@@ -79,7 +79,9 @@ struct Sky {
     float snow = 0;     ///< falling, 0 to 1
     float mist = 0;     ///< 0 to 1
     float wind = 1;     ///< 1: the breeze that sways the original's trees
-    float wetness = 0;  ///< of the ground, 0 to 1
+    float wetness = 0;  ///< of the ground, 0 to 1: the water film that darkens it
+    float puddles = 0;  ///< standing water in puddles, 0 to 1 (the gutters' last)
+    float heavy = 0;    ///< share of heavy rain (a storm), 0 to 1
     float snowCover = 0;
     float flash = 0;    ///< lightning, 0 to 1
     float temperature = 15;
@@ -103,8 +105,9 @@ public:
     Lighting apply(Lighting light) const;
     /// How far one sees, as a share of the clear day's distance.
     float visibility() const;
-    /// A lightning struck since the last call: thunder follows.
-    bool takeStrike();
+    /// A lightning struck since the last call: how near, 0 far to 1 overhead,
+    /// or a negative value. Its thunder follows (Soundscape::thunder).
+    float takeStrike();
 
 private:
     Kind pick(const Climate& climate, int dayOfYear, float hour);
@@ -116,7 +119,9 @@ private:
     float snowTime_ = 0;
     float nextStrike_ = 0;
     float flashAge_ = 10;
-    bool struck_ = false;
+    float flashPeak_ = 0;
+    float strike_ = -1;   ///< closeness of a strike not yet taken
+    float water_ = 0;     ///< standing water, about millimetres, 0 to 8
     bool started_ = false;
     Sky sky_;
 };

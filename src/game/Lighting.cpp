@@ -146,15 +146,17 @@ Lighting lightingAt(const Location& l, float hour, int dayOfYear) {
     const bool night = l.darkness() > 0.5f;
     const Location usual;
     const Vec3 white = night ? usual.sunColor : l.sunColor, haze = night ? usual.fogColor : l.fogColor;
-    const Vec3 low{1.0f, 0.55f, 0.28f}, moon{0.055f, 0.07f, 0.12f};
+    const Vec3 low{1.0f, 0.58f, 0.32f}, moon{0.055f, 0.07f, 0.12f};
     // Streetlights fade at twilight, including short northern winter days.
     out.darkness = 1 - ramp(-0.10f, 0.035f, sun.y);
     if (sun.y > 0) {
         out.toSun = normalize({sun.x, std::max(sun.y, 0.12f), sun.z});
-        // The seasonal sun is physically lower in winter. Avoid boosting
-        // low-angle light until the façades turn white; classic keeps its
-        // original exposure rule above.
-        out.sunColor = mix(low, white, ramp(0.05f, 0.5f, sun.y)) * (1.35f * ramp(0.0f, 0.25f, sun.y));
+        // The seasonal sun is physically lower in winter. It turns orange
+        // only near the horizon: a winter noon in London (15 degrees) is
+        // already white. A low sun is a little stronger, as the original's
+        // exposure rule does, without turning sunlit façades white.
+        const float strength = 1.75f * (1 + 0.3f * (1 - ramp(0.2f, 0.7f, sun.y)));
+        out.sunColor = mix(low, white, ramp(0.02f, 0.28f, sun.y)) * (strength * ramp(0.0f, 0.2f, sun.y));
     } else {
         // The moon, opposite the sun (as when full), crosses the sky through
         // the night instead of standing still.
@@ -162,11 +164,42 @@ Lighting lightingAt(const Location& l, float hour, int dayOfYear) {
         out.sunColor = moon * ramp(0.0f, 0.15f, -sun.y);
     }
     const float summer = 0.5f + 0.5f * std::cos((static_cast<float>(dayOfYear) - 172.0f) * 2.0f * kPi / 365.0f);
-    const Vec3 daylight = mix(Vec3{0.64f, 0.70f, 0.82f}, Vec3{0.75f, 0.75f, 0.78f}, summer);
+    // The light of a clear blue sky: weaker than the sun and bluer, so that
+    // shadows stay cool and sunlit walls stand out (with a near-neutral sky
+    // light as strong as the sun, the whole city looked grey). Clouds and
+    // mist (Weather::apply) bring the grey back.
+    const Vec3 daylight = mix(Vec3{0.50f, 0.58f, 0.74f}, Vec3{0.52f, 0.60f, 0.76f}, summer);
     const float twilight = (1.0f - ramp(0.0f, 0.28f, std::abs(sun.y))) * day;
-    out.ambient = mix(Vec3{0.055f, 0.065f, 0.105f}, daylight * 0.9f, day);
+    out.ambient = mix(Vec3{0.055f, 0.065f, 0.105f}, daylight, day);
     out.ambient = mix(out.ambient, Vec3{0.55f, 0.39f, 0.43f}, twilight * 0.24f);
-    out.fogColor = mix(mix({0.009f, 0.012f, 0.025f}, {0.62f, 0.42f, 0.33f}, ramp(-0.12f, 0.05f, sun.y)), haze, ramp(0.02f, 0.4f, sun.y));
+    // The horizon of a clear day is pale blue, with a little of the
+    // location's own haze; Weather::apply greys it under clouds.
+    const Vec3 horizon = mix(haze, Vec3{0.68f, 0.78f, 0.90f}, 0.65f);
+    out.fogColor = mix(mix({0.009f, 0.012f, 0.025f}, {0.62f, 0.42f, 0.33f}, ramp(-0.12f, 0.05f, sun.y)), horizon, ramp(0.02f, 0.4f, sun.y));
+    return out;
+}
+
+Lighting hdrLighting(const Lighting& shown, const Location& l, bool dayNight) {
+    // A location set at night keeps the usual daylight for the day.
+    const Location usual;
+    const Location& day = dayNight && l.darkness() > 0.5f ? usual : l;
+    const Vec3 sun = day.sunColor * (day.sunStrength * 0.5f);
+    const Vec3 ambient = (day.ambient * day.sunStrength + Vec3{0.1f, 0.1f, 0.1f}) * 0.5f;
+    const auto mean = [](Vec3 v) { return (v.x + v.y + v.z) / 3; };
+    Lighting out = shown;
+    if (dayNight) {
+        // lightingAt's clear noon: a sun of 1.75 and a sky light of about 0.55.
+        out.sunColor = shown.sunColor * (mean(sun) / 1.75f);
+        out.ambient = shown.ambient * (mean(ambient) / 0.55f);
+    } else {
+        const Lighting base = classicLighting(l);
+        const auto ratio = [](Vec3 a, Vec3 b) {
+            return Vec3{b.x > 0.001f ? a.x / b.x : 0.0f, b.y > 0.001f ? a.y / b.y : 0.0f, b.z > 0.001f ? a.z / b.z : 0.0f};
+        };
+        const Vec3 ks = ratio(sun, base.sunColor), ka = ratio(ambient, base.ambient);
+        out.sunColor = {shown.sunColor.x * ks.x, shown.sunColor.y * ks.y, shown.sunColor.z * ks.z};
+        out.ambient = {shown.ambient.x * ka.x, shown.ambient.y * ka.y, shown.ambient.z * ka.z};
+    }
     return out;
 }
 

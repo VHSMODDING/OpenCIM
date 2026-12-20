@@ -51,4 +51,11 @@ A version is done when its features have been tested with the real game files.
   - [x] The city's own trains come into the railway stations and terminals and planes land and take off at the airports, with the models of each era (game.script's updateERA)
   - [x] The city's own boats come in at the map's edges and sail out over another
   - [x] A right click on the city lets go of what is selected
+  - [x] Fires as in the original: buildings catch fire at the engine's rate, burn 120 s with the fire object's flames, sparks, smoke and crackling, fire engines of the era stand in the nearest streets, the news ticker and the year's count of fires
 - [ ] **1.0**: complete game, stable modding interface
+- [ ] **Later: free road building in the map editor** (as the editor of Pfahli's OpenCiM, written again for this engine)
+  - [ ] Curved small roads: straight, curved and freehand modes, snapping to dead ends, saved in the map
+  - [ ] Car lanes and pedestrians on curves
+  - [ ] Junctions at any angle
+  - [ ] Roundabouts of one and two lanes, trams round them
+  - [ ] Large roads, avenues, footpaths and tram tracks on curves

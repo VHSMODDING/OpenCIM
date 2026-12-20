@@ -5,6 +5,7 @@
 #include "core/Text.h"
 #include "game/ObjectCatalog.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 
@@ -67,6 +68,8 @@ Location Location::load(const Vfs& vfs, std::string_view mapPath, const std::str
         readColor(scanAssignment(s, "MAIN.$sun.light.ambient"), l.ambient);
         if (const double v = std::strtod(scanAssignment(s, "MAIN.$sun.light.magnitude").c_str(), nullptr); v > 0)
             l.sunStrength = static_cast<float>(v);
+        if (const std::string v = scanAssignment(s, "MAIN.$saturation"); !v.empty())
+            l.saturation = std::clamp(static_cast<float>(std::strtod(v.c_str(), nullptr)), 0.0f, 4.0f);
         // MAIN.$sun.latitude = 23.0 / 180.0 * PI;
         if (const double v = std::strtod(scanAssignment(s, "MAIN.$sun.latitude").c_str(), nullptr); v > 0)
             l.latitude = static_cast<float>(v);

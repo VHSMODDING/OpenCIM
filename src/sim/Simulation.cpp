@@ -4,6 +4,7 @@
 #include "core/Log.h"
 #include "core/Text.h"
 #include "game/Texts.h"
+#include "sim/MapPicture.h"
 
 #include <algorithm>
 #include <map>
@@ -154,6 +155,25 @@ Simulation::Simulation(const Vfs& vfs, const City& city, const Options& options)
             else existing->eras |= choice.eras;
         }
     }
+    // Fires (FUN_100c48c0): the fire-medium object of environment.script, the
+    // engines of game.script's GRID_VISIT_EMERGENCY_FIRE cars and the
+    // buildings big enough, with homes or jobs.
+    serviceEraMask_ = mask;
+    fireRandom_ = Random(seed + 23);
+    fireDef_ = city.catalog.find("fire-medium");
+    for (const Citizens::Choice& choice : choices)
+        if (choice.model >= 0 && choice.duty == Visit::Fire) fireEngines_.push_back({static_cast<std::uint16_t>(choice.model), choice.eras});
+    for (std::uint32_t i = 0; i < city.placements.size(); ++i) {
+        const Placement& p = city.placements[i];
+        if (p.def->type != "GRID_ITEM_BUILDING") continue;
+        const mappicture::Footprint f = mappicture::footprint(p, map.cellSize);
+        if (f.width <= 3 || f.length <= 3) continue;
+        const Places& places = p.def->places;
+        const auto some = [](const auto& counts) { return std::any_of(counts.begin(), counts.end(), [](auto n) { return n > 0; }); };
+        if (some(places.homes) || some(places.works)) fireCandidates_.push_back(i);
+    }
+    log::info("simulation: " + std::to_string(fireCandidates_.size()) + " buildings may catch fire, about " +
+              std::to_string(static_cast<int>(static_cast<double>(fireCandidates_.size()) * kFireChance * 3600 + 0.5)) + " fires an hour of play");
 
     company_ = Company::load(vfs, city.path, seed, city.catalog.location());
     createTransit(seed, options.allDoors);
@@ -1227,6 +1247,170 @@ void Simulation::stepServices(float seconds) {
     nextServiceCall_ = serviceRandom_.range(8, 18);
 }
 
+void Simulation::stepFires(float seconds) {
+    // Engines back at their station leave the streets.
+    std::erase_if(returningEngines_, [&](std::uint32_t id) {
+        const Traffic::Car* car = traffic_->find(id);
+        if (car && !car->halted && car->age < 900 && car->waiting < 120) return false;
+        if (car) traffic_->remove(id);
+        return true;
+    });
+    // The fires that are over, and their engines.
+    std::erase_if(fires_, [&](Fire& fire) {
+        fire.left -= seconds;
+        fire.age += seconds;
+        if (fire.dispatched) {
+            // The engines still in the station set out one after the other.
+            if (!fire.waiting.empty()) {
+                const auto [segment, halt] = fire.waiting.front();
+                const std::uint32_t car = traffic_->launch(fireEngineModel(), fire.station, network_->segments()[fire.station].length, {1, 1, 1}, true);
+                if (car != Traffic::kNone) {
+                    fire.waiting.erase(fire.waiting.begin());
+                    if (traffic_->proceed(car, segment, halt)) fire.engines.push_back(car);
+                    else traffic_->remove(car);
+                }
+            }
+            std::erase_if(fire.engines, [&](std::uint32_t id) { return !traffic_->find(id); });
+            if (fire.fighting < 0 && std::any_of(fire.engines.begin(), fire.engines.end(), [&](std::uint32_t id) {
+                    const Traffic::Car* car = traffic_->find(id);
+                    return car && car->halted;
+                }))
+                fire.fighting = 0;
+            if (fire.fighting >= 0) fire.fighting += seconds;
+            // Out when it has burnt its time and the engines have worked long
+            // enough, or burnt out when they cannot come.
+            const bool out = fire.left <= 0 && fire.fighting >= kFightSeconds;
+            if (!out && fire.age < kLongestFire && (!fire.engines.empty() || !fire.waiting.empty() || fire.fighting >= 0)) return false;
+            if (!out && fire.left > 0) return false;
+            for (const std::uint32_t id : fire.engines) {
+                const Traffic::Car* car = traffic_->find(id);
+                if (!car) continue;
+                if (car->halted) {
+                    traffic_->setEmergency(id, false);
+                    if (traffic_->proceed(id, fire.station, network_->segments()[fire.station].length)) {
+                        returningEngines_.push_back(id);
+                        continue;
+                    }
+                }
+                traffic_->remove(id); // stuck on its way, or no way back
+            }
+            fire.engines.clear();
+            if (scripted_) happened_.firesEnded.push_back(fire);
+            return true;
+        }
+        if (fire.left > 0) return false;
+        for (const std::uint32_t car : fire.engines) traffic_->remove(car);
+        if (scripted_) happened_.firesEnded.push_back(fire);
+        return true;
+    });
+    // The engine looks at every cell of the grid once a second (the number
+    // of cells times the elapsed time each frame) and draws a number for it:
+    // its first suitable building burns on 0, the next on 1... So each
+    // building has one chance in 2^20 a second. Not in the editor, nor while
+    // events are off; not either without a fire engine for the era.
+    fireClock_ += seconds;
+    const auto engine = std::find_if(fireEngines_.begin(), fireEngines_.end(),
+        [&](const auto& e) { return (e.second & serviceEraMask_) != 0; });
+    const bool possible = firesOn_ && !showMarkers_ && fireDef_ && engine != fireEngines_.end() && !fireCandidates_.empty();
+    for (; fireClock_ >= 1; fireClock_ -= 1) {
+        if (!possible) continue;
+        const bool forced = std::exchange(fireForced_, false);
+        if (!forced && fireRandom_.unit() >= static_cast<double>(fireCandidates_.size()) * kFireChance) continue;
+        for (int attempt = 0; attempt < 8; ++attempt)
+            if (ignite(fireCandidates_[fireRandom_.below(static_cast<std::uint32_t>(fireCandidates_.size()))])) break;
+    }
+}
+
+std::uint16_t Simulation::fireEngineModel() const {
+    const auto engine = std::find_if(fireEngines_.begin(), fireEngines_.end(),
+        [&](const auto& e) { return (e.second & serviceEraMask_) != 0; });
+    return engine == fireEngines_.end() ? fireEngines_.front().first : engine->first;
+}
+
+bool Simulation::ignite(std::uint32_t placement) {
+    const Placement& p = city_.placements[placement];
+    if (gone(p.item)) return false;
+    for (const Fire& f : fires_)
+        if (f.placement == placement) return false;
+    const auto engine = std::find_if(fireEngines_.begin(), fireEngines_.end(),
+        [&](const auto& e) { return (e.second & serviceEraMask_) != 0; });
+    if (engine == fireEngines_.end()) return false;
+    // The fire, 6 cells square: somewhere on the building when it is wider
+    // than that, else on its corner, one cell out.
+    const float cell = city_.map.cellSize;
+    const mappicture::Footprint f = mappicture::footprint(p, cell);
+    const int x = f.width > 6 ? f.x + static_cast<int>(fireRandom_.below(static_cast<std::uint32_t>(f.width - 6))) : f.x - 1;
+    const int z = f.length > 6 ? f.z + static_cast<int>(fireRandom_.below(static_cast<std::uint32_t>(f.length - 6))) : f.z - 1;
+    Fire fire;
+    fire.id = nextFire_++;
+    fire.placement = placement;
+    fire.position = {(static_cast<float>(x) + 3) * cell, p.position.y, (static_cast<float>(z) + 3) * cell};
+    fire.left = kFireSeconds;
+    // Three draws among the road ways nearest to the fire (FUN_100e21e0:
+    // those within 1.5 times the nearest squared distance, heights counting
+    // 16 times), each kept if no engine stands within 3 cells already.
+    // OpenCiM's: the engine stands along the lane, as a car does, where the
+    // original turns it a random quarter.
+    struct Spot { std::uint32_t segment; Vec3 middle; float d2; };
+    std::vector<Spot> spots;
+    const auto& segments = network_->segments();
+    const auto& lanes = network_->lanes();
+    float nearest = 200.0f * 200.0f;
+    for (std::uint32_t i = 0; i < segments.size(); ++i) {
+        const RoadNetwork::Segment& s = segments[i];
+        if (s.way != RoadNetwork::Road || s.length < 8 || ((s.flags | s.endFlags) & RoadNetwork::kPathExternal)) continue;
+        const RoadNetwork::Lane& lane = lanes[s.lane];
+        if (lane.intersection || lane.laneChange || lane.removed) continue;
+        const Vec3 middle = (s.from + s.to) * 0.5f;
+        const Vec3 d = middle - fire.position;
+        const float d2 = d.x * d.x + 16 * d.y * d.y + d.z * d.z;
+        if (d2 > nearest * 1.5f) continue;
+        nearest = std::min(nearest, d2);
+        spots.push_back({i, middle, d2});
+    }
+    std::erase_if(spots, [&](const Spot& s) { return s.d2 > nearest * 1.5f; });
+    std::vector<Vec3> placed;
+    // Services traffic (OpenCiM's): the engines come from the nearest staffed
+    // fire station that has a way to the fire, one after the other.
+    std::optional<std::uint32_t> station;
+    if (!spots.empty()) {
+        float best = 1e30f;
+        for (const ServiceBase& base : serviceBases_) {
+            if (base.duty != Visit::Fire || gone(city_.placements[base.placement].item)) continue;
+            const Vec3 d = city_.placements[base.placement].position - fire.position;
+            const float d2 = d.x * d.x + d.z * d.z;
+            if (d2 < best && network_->route(base.segment, spots.front().segment).size() >= 2) {
+                best = d2;
+                station = base.segment;
+            }
+        }
+    }
+    for (int n = 0; n < 3 && !spots.empty(); ++n) {
+        const Spot& s = spots[fireRandom_.below(static_cast<std::uint32_t>(spots.size()))];
+        const bool close = std::any_of(placed.begin(), placed.end(), [&](Vec3 o) {
+            return std::abs(o.x - s.middle.x) < 3 * cell && std::abs(o.z - s.middle.z) < 3 * cell;
+        });
+        if (close) continue;
+        const float length = segments[s.segment].length;
+        if (station) {
+            fire.waiting.push_back({s.segment, std::min(length, length * 0.5f + 4.0f)});
+            placed.push_back(s.middle);
+            continue;
+        }
+        const std::uint32_t car = traffic_->launch(engine->first, s.segment, std::min(length, length * 0.5f + 4.0f), {1, 1, 1}, true);
+        if (car == Traffic::kNone) continue;
+        fire.engines.push_back(car);
+        placed.push_back(s.middle);
+    }
+    if (station) {
+        fire.dispatched = true;
+        fire.station = *station;
+    }
+    if (scripted_) happened_.firesStarted.push_back(fire);
+    fires_.push_back(std::move(fire));
+    return true;
+}
+
 void Simulation::step(float seconds) {
     if (!scripted_) {
         std::array<float, 5> tickets{};
@@ -1269,6 +1453,7 @@ void Simulation::step(float seconds) {
     std::erase_if(doorWalks_, [](const DoorWalk& w) { return w.walked >= w.length; });
     walkDoors();
     stepServices(seconds);
+    stepFires(seconds);
     world_->step(seconds);
     traffic_->step(seconds);
     pedestrians_->step(seconds, [this](Vec3 p) {
@@ -1479,6 +1664,8 @@ void Simulation::collectAgents() {
         const auto it = standing.find(c.id);
         for (std::size_t i = first; i < agents_.size(); ++i) {
             Agent& a = agents_[i];
+            a.speed = c.speed;
+            a.effectId = c.id * 257u + static_cast<std::uint32_t>(i - first) + 1u;
             if (lineCars.contains(c.id)) a.tint = companyColor_, a.companyPaint = true;
             const VehicleAnimation* motion = kinds_[a.kind].motion.get();
             if (!motion) continue;
@@ -1514,6 +1701,9 @@ void Simulation::collectAgents() {
             vehicleSounds_.push_back({0x80000000u | v.id, def, middle, v.speed, 0, 0, middle.y < city_.groundHeight(middle.x, middle.z) - 3});
         }
     }
+    // The fires' crackling loop (fire-medium.script's engineSound).
+    if (fireDef_ && fireDef_->engineSound.any())
+        for (const Fire& f : fires_) vehicleSounds_.push_back({0x40000000u | f.id, fireDef_, f.position, 0, 1, 0, false, true});
     citizens_->appendParked(*traffic_, agents_);
     for (const auto& p : pedestrians_->people()) {
         Agent a = pedestrians_->agent(p);

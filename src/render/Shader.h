@@ -36,6 +36,10 @@ public:
     void set(const char* name, float x, float y, float z, float w) const {
         if (const GLint at = changed(name, {x, y, z, w}); at >= 0) gl::Uniform4f(at, x, y, z, w);
     }
+    /// An array of vec4, `count` of them.
+    void setArray(const char* name, const float* values, int count) const {
+        if (const GLint at = uniform(name).location; at >= 0) gl::Uniform4fv(at, count, values);
+    }
     void set(const char* name, const Mat4& m) const {
         if (const GLint at = uniform(name).location; at >= 0) gl::UniformMatrix4fv(at, 1, GL_FALSE, m.m.data());
     }

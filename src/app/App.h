@@ -99,6 +99,8 @@ private:
     bool saveScreenshot(int w, int h, const std::string& file);
     /// The game's city under its interface: draws it if a grid is loaded
     /// and a viewport shows it. False when there is nothing to draw.
+    /// Moves the fires' flames and smoke on by `seconds` of the interface's time.
+    void stepParticles(float seconds);
     bool drawUiScene(int pixelsW, int pixelsH, float seconds);
     /// `frames:N` of --ui-actions: N frames of the game as the window runs them, timed, in the log.
     void measureFrames(int count, int w, int h);
@@ -114,6 +116,12 @@ private:
     void updateRemastered(double elapsed);
     void advanceRemastered(const City& city, int dayOfYear, double playbackSpeed, double elapsed);
     void applyRemasteredLighting(const Location& location);
+    /// The HDR lighting option: the light in the game's shader values and the
+    /// bloom pass's settings. `cycle`: the light comes from the day and night.
+    void finishLight(const City& city, double elapsed, bool cycle);
+    Lighting plainLight_;      ///< the light before finishLight, for the secondary views
+    std::uint64_t bloomCity_ = 0;
+    float bloomSeconds_ = 0;   ///< since the city was loaded, for the saturation's fade in
     /// The game's date, as a day of its year (0: 1 January).
     int gameDayOfYear();
     RemasteredSettings remastered_;
@@ -148,6 +156,9 @@ private:
     std::unique_ptr<ui::SoundOutput> uiSound_;
     std::uint64_t uiCity_ = 0; ///< City::serial of the grid's city the renderer holds
     std::size_t uiKinds_ = 0;  ///< kinds of the simulation the renderer knows (the timeline adds some)
+    /// The flames and smoke of the fires burning (fire-medium.script's emitters).
+    ParticleField fireParticles_;
+    std::uint64_t fireParticlesCity_ = 0; ///< City::serial whose fire object gave the emitters
     std::vector<MapInfo> maps_;
     std::optional<City> city_;
     std::unique_ptr<Simulation> simulation_; ///< refers to city_

@@ -1290,6 +1290,178 @@ TEST_CASE("services traffic dispatches period-appropriate vehicles and brings th
     CHECK_FALSE(models.empty());
 }
 
+TEST_CASE("fires burn on buildings with fire engines of the era standing in the streets for 120 s") {
+    Vfs* vfs = game();
+    if (!vfs) return;
+    City city = City::load(*vfs, "metro/maps/berlin.grid");
+    city.map.citizens = 80;
+    Simulation simulation(*vfs, city, Simulation::Options{4, 4, false});
+    simulation.setDrivers(0);
+    REQUIRE(simulation.fireObject());
+    CHECK(simulation.fireObject()->engineSound.any());
+    simulation.update(1);
+    CHECK(simulation.fires().empty()); // one in 2^20 a building and a second: hardly ever in a second
+    simulation.startFire();
+    simulation.update(1.5f);
+    REQUIRE(simulation.fires().size() == 1);
+    const Simulation::Fire fire = simulation.fires().front();
+    const Placement& building = city.placements[fire.placement];
+    CHECK(building.def->type == "GRID_ITEM_BUILDING");
+    CHECK(std::hypot(fire.position.x - building.position.x, fire.position.z - building.position.z) < 60);
+    CHECK_FALSE(fire.engines.empty());
+    CHECK(fire.engines.size() <= 3);
+    for (const std::uint32_t id : fire.engines) {
+        const Traffic::Car* car = simulation.traffic().find(id);
+        REQUIRE(car);
+        CHECK(car->halted);
+        CHECK(car->emergency);
+        const std::string name = simulation.kinds()[simulation.traffic().models()[car->model].units.front().kind].def->name;
+        CHECK(name == "era3-fire-engine");
+        const auto place = simulation.vehiclePlace(id);
+        REQUIRE(place);
+        CHECK(length(place->first - fire.position) < 150); // the nearest streets
+    }
+    bool heard = false;
+    for (const auto& v : simulation.vehicleSounds()) heard |= v.steady && v.def == simulation.fireObject();
+    CHECK(heard);
+    // Berlin has some 2800 buildings that may burn, ten fires an hour: others may start meanwhile.
+    const auto burning = [&] {
+        return std::any_of(simulation.fires().begin(), simulation.fires().end(), [&](const auto& f) { return f.id == fire.id; });
+    };
+    for (int second = 0; second < 117; ++second) simulation.update(1);
+    CHECK(burning());
+    simulation.update(3);
+    CHECK_FALSE(burning());
+    for (const std::uint32_t id : fire.engines) CHECK_FALSE(simulation.traffic().find(id));
+    // No fire while the events are off.
+    simulation.setFires(false);
+    simulation.startFire();
+    for (int second = 0; second < 130; ++second) simulation.update(1);
+    CHECK(simulation.fires().empty());
+}
+
+TEST_CASE("with services traffic the fire engines drive from the nearest station, put the fire out and go back") {
+    Vfs* vfs = game();
+    if (!vfs) return;
+    City city = City::load(*vfs, "metro/maps/berlin.grid");
+    city.map.citizens = 80;
+    Simulation::Options options{4, 4, false};
+    options.servicesTraffic = true;
+    Simulation simulation(*vfs, city, options);
+    simulation.setDrivers(0);
+    simulation.startFire();
+    simulation.update(1.5f);
+    REQUIRE_FALSE(simulation.fires().empty());
+    const std::uint32_t id = simulation.fires().front().id;
+    const Vec3 at = simulation.fires().front().position;
+    CHECK(simulation.fires().front().dispatched);
+    const auto fire = [&]() -> const Simulation::Fire* {
+        for (const auto& f : simulation.fires())
+            if (f.id == id) return &f;
+        return nullptr;
+    };
+    float arrived = -1, out = -1, nearest = 1e9f;
+    std::set<std::uint32_t> engines;
+    for (int second = 2; second < 700 && fire(); ++second) {
+        simulation.update(1);
+        const Simulation::Fire* f = fire();
+        if (!f) {
+            out = static_cast<float>(second);
+            break;
+        }
+        for (const std::uint32_t e : f->engines) {
+            engines.insert(e);
+            const Traffic::Car* car = simulation.traffic().find(e);
+            REQUIRE(car);
+            CHECK(car->emergency);
+            if (car->halted) {
+                if (arrived < 0) arrived = static_cast<float>(second);
+                if (const auto place = simulation.vehiclePlace(e)) nearest = std::min(nearest, length(place->first - at));
+            }
+        }
+    }
+    MESSAGE("engines " << engines.size() << ", first there after " << arrived << " s, fire out after " << out << " s");
+    CHECK_FALSE(engines.empty());
+    REQUIRE(arrived > 2); // they drove there
+    CHECK(nearest < 150);
+    REQUIRE(out > 0);
+    CHECK(out >= Simulation::kFireSeconds);
+    CHECK(out >= arrived + Simulation::kFightSeconds);
+    // Back to the station, without warning lights.
+    bool back = false;
+    for (const std::uint32_t e : simulation.returningEngines()) {
+        const Traffic::Car* car = simulation.traffic().find(e);
+        if (car) CHECK_FALSE(car->emergency);
+        back = true;
+    }
+    CHECK(back);
+    for (int second = 0; second < 900 && !simulation.returningEngines().empty(); ++second) simulation.update(1);
+    CHECK(simulation.returningEngines().empty());
+    for (const std::uint32_t e : engines) CHECK_FALSE(simulation.traffic().find(e));
+}
+
+TEST_CASE("a fire in a sandbox game shows the script's flames and puts the news in the ticker") {
+    Vfs* vfs = game();
+    if (!vfs) return;
+    const auto user = std::filesystem::temp_directory_path() / "opencim-test-fire";
+    std::filesystem::remove_all(user);
+    std::filesystem::create_directories(user);
+    std::string file = GraphicsSettings{}.writeTo(vfs->readText("metro/defaults/settings.script"));
+    file.replace(file.find("$language = \"\""), 14, "$language = \"en_US\"");
+    std::ofstream(user / "settings.script", std::ios::binary) << file;
+    ui::UiEngine engine(*vfs, user);
+    engine.start(1440, 900);
+    const auto run = [&](double seconds) {
+        for (double t = 0; t < seconds; t += 1.0 / 30) engine.update(1.0 / 30);
+    };
+    int n = 0;
+    const auto eval = [&](const std::string& e) {
+        return engine.interpreter().evaluate("return (" + e + ");", "test#fire" + std::to_string(++n), nullptr);
+    };
+    run(12);
+    REQUIRE(engine.act("click:New game"));
+    run(2);
+    REQUIRE(engine.act("click:Sandbox"));
+    run(3);
+    REQUIRE(engine.act("click:Helsinki"));
+    REQUIRE(engine.act("click:START"));
+    run(40);
+    REQUIRE(engine.act("click:Play"));
+    run(3);
+    REQUIRE(engine.grid());
+    // fire-medium.script: 16 flame emitters, the sparks (carrying their
+    // trails) and the smoke.
+    const std::vector<EmitterDef> effect = engine.grid()->fireEffect();
+    REQUIRE(effect.size() == 18);
+    CHECK(effect[0].additive);
+    CHECK(effect[0].density == doctest::Approx(40));
+    CHECK(effect[0].texture == "effects/particles/lightsmoke.dds");
+    CHECK(effect[0].growth == doctest::Approx(1));
+    CHECK(effect[0].growUntil == doctest::Approx(6));
+    REQUIRE(effect[0].colors.size() == 1);
+    CHECK(effect[0].colors[0].first == 0x30FFFF00u);
+    CHECK(effect[16].carried.size() == 1);
+    CHECK_FALSE(effect[17].additive);
+    CHECK(effect[17].gravity.y == doctest::Approx(3));
+    const auto fires = eval("MAIN.$gameData.$yearlyFires").toInt();
+    eval("MAIN.$grid.startFire = true");
+    run(3);
+    REQUIRE(engine.grid()->simulation()->fires().size() == 1);
+    CHECK(eval("MAIN.$gameData.$yearlyFires").toInt() == fires + 1);
+    // The fire engines can be picked: no citizen drives them, the view shows their model.
+    const auto& burning = engine.grid()->simulation()->fires().front();
+    REQUIRE_FALSE(burning.engines.empty());
+    const auto truck = engine.grid()->car(burning.engines.front());
+    REQUIRE(truck);
+    CHECK(truck->model().ends_with("fire-engine"));
+    CHECK(truck->place());
+    script::Value citizen;
+    REQUIRE(truck->call(engine.interpreter(), "getCitizen", {}, citizen));
+    CHECK(citizen.isNull());
+    for (const std::string& error : engine.interpreter().errors()) FAIL_CHECK(error);
+    std::filesystem::remove_all(user);
+}
+
 TEST_CASE("the game's graphics menu has and saves OpenCiM's settings") {
     Vfs* vfs = game();
     if (!vfs) return;

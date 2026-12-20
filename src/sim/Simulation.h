@@ -95,6 +95,7 @@ public:
         float load = 0;        ///< acceleration followed slowly, see Traffic::Car::load
         float waiting = 0;     ///< seconds standing in the traffic, not at a stop
         bool tunnel = false;   ///< under the ground: moveTunnelSound instead of moveSound
+        bool steady = false;   ///< not a vehicle (a fire): its engineSound as it is, whatever the speed
     };
     const std::vector<VehicleSound>& vehicleSounds() const { return vehicleSounds_; }
     /// Something a vehicle's script has a sound for: its doors opening or
@@ -120,6 +121,42 @@ public:
         pedestrians_->setModelMask(mask);
         serviceEraMask_ = mask;
     }
+
+    /// A fire (GSystem.dll FUN_100c48c0): the fire-medium object over a
+    /// building, burning 120 s, and up to three fire engines standing in the
+    /// nearest streets as long, which hold up the traffic.
+    struct Fire {
+        std::uint32_t id = 0;
+        std::uint32_t placement = 0; ///< the building, in City::placements
+        Vec3 position;               ///< of the fire object's middle
+        float left = 0;              ///< seconds still to burn
+        std::vector<std::uint32_t> engines; ///< their cars in the traffic
+        /// Services traffic (OpenCiM's): the engines drive from the nearest
+        /// fire station and put the fire out. Where they still have to set
+        /// out for, the seconds since it started, and since the first came.
+        bool dispatched = false;
+        std::vector<std::pair<std::uint32_t, float>> waiting; ///< segment and halt of the engines still in the station
+        std::uint32_t station = 0;   ///< the segment they set out from
+        float age = 0, fighting = -1; ///< fighting: -1 until an engine is there
+    };
+    const std::vector<Fire>& fires() const { return fires_; }
+    /// The fire's object (its sound), or null if the map's objects have none.
+    const ObjectDef* fireObject() const { return fireDef_; }
+    /// $grid.startFire: the next building looked at catches fire.
+    void startFire() { fireForced_ = true; }
+    /// No fire while the scripts disable events (the city behind the menus).
+    void setFires(bool on) { firesOn_ = on; }
+    /// Seconds a fire and its engines stay: the timers' 120 (0x78), counted
+    /// down once a second, each cell of the grid being looked at once a second.
+    static constexpr float kFireSeconds = 120;
+    /// A building catches fire with this chance each second it is looked at:
+    /// one in 2^20 (the engine's draw of (rand() & 0x1f) << 15 | (rand() & 0x7fff)).
+    static constexpr double kFireChance = 1.0 / 1048576.0;
+    /// Services traffic: seconds the engines work at the fire before it is out
+    /// (OpenCiM's), and the longest a fire burns when they cannot come.
+    static constexpr float kFightSeconds = 45, kLongestFire = 600;
+    /// Engines on their way back to the station, by car.
+    const std::vector<std::uint32_t>& returningEngines() const { return returningEngines_; }
     /// Off while the game fills the streets: tickets and repairs cost nothing.
     void setPaying(bool on) { paying_ = on; }
     void resetTrips() { citizens_->resetTrips(); }
@@ -133,6 +170,7 @@ public:
         std::vector<Transit::Boarding> boardings;
         std::vector<std::uint32_t> broken; ///< vehicles, by Transit::Vehicle::id
         std::vector<Citizens::Ride> rides;
+        std::vector<Fire> firesStarted, firesEnded;
     };
     /// Since the last call, when scripted.
     Happened takeHappened();
@@ -326,6 +364,11 @@ private:
     void createTransit(std::uint64_t seed, bool allDoors);
     void createServices(unsigned mask);
     void stepServices(float seconds);
+    void stepFires(float seconds);
+    /// Sets fire to a building of `fireCandidates_`, with its engines.
+    bool ignite(std::uint32_t placement);
+    /// The fire engine of the era (the first of game.script's list that runs then).
+    std::uint16_t fireEngineModel() const;
     void loadLines();
     void closeMonth();
     void collectAgents();
@@ -356,6 +399,17 @@ private:
     Random serviceRandom_{1};
     unsigned serviceEraMask_ = 0;
     float nextServiceCall_ = 0;
+    std::vector<Fire> fires_;
+    std::vector<std::uint32_t> returningEngines_;
+    /// Buildings that may burn: more than 3 cells each way, with homes or jobs (FUN_100c48c0).
+    std::vector<std::uint32_t> fireCandidates_;
+    /// The fire engines by era, in game.script's order: the engine takes the first of the era.
+    std::vector<std::pair<std::uint16_t, unsigned>> fireEngines_;
+    const ObjectDef* fireDef_ = nullptr;
+    bool fireForced_ = false, firesOn_ = true;
+    float fireClock_ = 0;
+    std::uint32_t nextFire_ = 1;
+    Random fireRandom_{1};
     std::array<int, 2 * kStopLooks * 6> stopKinds_{}; ///< by bus or tram, look, road and diagonal; -1: no model
     std::array<int, 2 * kStopLooks> stopPrices_{}, stopUpkeep_{}; ///< by bus or tram, and look
     std::unordered_map<std::uint32_t, int> platformUpkeep_; ///< metro platforms of the map, by stop: their $maintenanceCost

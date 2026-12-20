@@ -19,6 +19,10 @@ struct Location {
     Vec3 sunColor{1.0f, 0.941f, 0.816f};
     Vec3 ambient{0.125f, 0.125f, 0.188f};
     float sunStrength = 2.5f;
+    /// MAIN.$saturation of the location script, used by the bloom effect's
+    /// final pass: 0.5 St Petersburg, 0.6 Germany, 0.8 Finland, Tokyo and
+    /// New York, 1.0 the others.
+    float saturation = 1.0f;
     int year = 1920; ///< when the map starts
     std::string region; ///< folder of its location, such as "finland"
 

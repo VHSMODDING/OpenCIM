@@ -45,12 +45,15 @@
     X(PFNGLGETSTRINGIPROC, GetStringi)                         \
     X(PFNGLGETUNIFORMLOCATIONPROC, GetUniformLocation)         \
     X(PFNGLLINKPROGRAMPROC, LinkProgram)                       \
+    X(PFNGLMAPBUFFERRANGEPROC, MapBufferRange)                 \
+    X(PFNGLUNMAPBUFFERPROC, UnmapBuffer)                       \
     X(PFNGLSHADERSOURCEPROC, ShaderSource)                     \
     X(PFNGLUNIFORM1FPROC, Uniform1f)                           \
     X(PFNGLUNIFORM1IPROC, Uniform1i)                           \
     X(PFNGLUNIFORM2FPROC, Uniform2f)                           \
     X(PFNGLUNIFORM3FPROC, Uniform3f)                           \
     X(PFNGLUNIFORM4FPROC, Uniform4f)                           \
+    X(PFNGLUNIFORM4FVPROC, Uniform4fv)                         \
     X(PFNGLUNIFORMMATRIX4FVPROC, UniformMatrix4fv)             \
     X(PFNGLUSEPROGRAMPROC, UseProgram)                         \
     X(PFNGLVERTEXATTRIBDIVISORPROC, VertexAttribDivisor)       \

@@ -80,6 +80,9 @@ DdsImage DdsImage::parse(ByteView data) {
     else throw FormatError("DDS: unsupported pixel format");
     if (!width || !height || width > 16384 || height > 16384 || mipCount > 15) throw FormatError("DDS: invalid size");
 
+    const int faces = img.cubeMap ? 6 : 1;
+    for (int face = 0; face < faces; ++face) {
+    std::vector<Level>& chain = face == 0 ? img.levels : img.otherFaces.emplace_back();
     for (std::uint32_t i = 0; i < mipCount; ++i) {
         Level level;
         level.width = std::max(1u, width >> i);
@@ -91,10 +94,14 @@ DdsImage DdsImage::parse(ByteView data) {
         case Format::Bgra8: size = std::size_t(level.width) * level.height * 4; break;
         case Format::Bgr8: size = std::size_t(level.width) * level.height * 3; break;
         }
-        if (i > 0 && r.remaining() < size) break; // tolerate an incomplete mip chain
+        if (i > 0 && r.remaining() < size) {
+            if (face == 0) break; // tolerate an incomplete mip chain
+            throw FormatError("DDS: incomplete cube map");
+        }
         const ByteView v = r.view(size);
         level.data.assign(v.begin(), v.end());
-        img.levels.push_back(std::move(level));
+        chain.push_back(std::move(level));
+    }
     }
     return img;
 }

@@ -38,6 +38,11 @@ void main() {
         vec4 c = texture(image, vUv);
         vec4 m = texture(mask, vUv);
         colour = vec4(c.rgb * m.g + vec3(0.227) * m.b, m.r) * vColour;
+    } else if (masked == 2) {
+        // metro/ui/menus/logo.fragment: the pale part of the texture is
+        // a highlight, not company paint. Retain its white/grey shading.
+        vec4 c = texture(image, vUv);
+        colour = vec4(mix(vColour.rgb * 0.8, c.rgb, clamp(2.0 * c.r - 1.0, 0.0, 1.0)), c.a * vColour.a);
     } else {
         colour = texture(image, vUv) * vColour;
     }
@@ -80,21 +85,36 @@ UiRenderer::~UiRenderer() {
 void UiRenderer::flush() {
     if (batch_.empty()) return;
     const GLint wrap = batchRepeat_ ? GL_REPEAT : GL_CLAMP_TO_EDGE;
+    GLint imageWrapS, imageWrapT, maskWrapS = GL_REPEAT, maskWrapT = GL_REPEAT;
+    shader_->set("masked", batchMask_ ? 1 : batchLogo_ ? 2 : 0);
     if (batchMask_) {
         gl::ActiveTexture(GL_TEXTURE1);
         glBindTexture(GL_TEXTURE_2D, batchMask_);
+        glGetTexParameteriv(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, &maskWrapS);
+        glGetTexParameteriv(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, &maskWrapT);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, wrap);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, wrap);
         gl::ActiveTexture(GL_TEXTURE0);
-        shader_->set("masked", 1);
     }
     glBindTexture(GL_TEXTURE_2D, batchTexture_);
+    glGetTexParameteriv(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, &imageWrapS);
+    glGetTexParameteriv(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, &imageWrapT);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, wrap);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, wrap);
     gl::BindBuffer(GL_ARRAY_BUFFER, vbo_);
     gl::BufferData(GL_ARRAY_BUFFER, static_cast<GLsizeiptr>(batch_.size() * sizeof(Vertex)), batch_.data(), GL_STREAM_DRAW);
     glDrawArrays(GL_TRIANGLES, 0, static_cast<GLsizei>(batch_.size()));
-    if (batchMask_) shader_->set("masked", 0);
+    // These textures also serve the 3D materials. In particular, footpaths
+    // have negative atlas UVs and must retain their native repeat mode.
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, imageWrapS);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, imageWrapT);
+    if (batchMask_) {
+        gl::ActiveTexture(GL_TEXTURE1);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, maskWrapS);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, maskWrapT);
+        gl::ActiveTexture(GL_TEXTURE0);
+    }
+    if (batchMask_ || batchLogo_) shader_->set("masked", 0);
     batch_.clear();
 }
 
@@ -112,11 +132,12 @@ void UiRenderer::quad(GLuint texture, bool repeat, float x0, float y0, float x1,
     const std::uint32_t c = rgba(argb, opacity);
     if ((c >> 24) == 0) return;
     if (x1 < clip_.x0 || x0 > clip_.x1 || y1 < clip_.y0 || y0 > clip_.y1) return;
-    if (texture != batchTexture_ || repeat != batchRepeat_ || mask_ != batchMask_) {
+    if (texture != batchTexture_ || repeat != batchRepeat_ || mask_ != batchMask_ || logo_ != batchLogo_) {
         flush();
         batchTexture_ = texture;
         batchRepeat_ = repeat;
         batchMask_ = mask_;
+        batchLogo_ = logo_;
     }
     batch_.push_back({x0, y0, u0, v0, c});
     batch_.push_back({x1, y0, u1, v0, c});
@@ -131,11 +152,12 @@ void UiRenderer::turnedQuad(GLuint texture, float x0, float y0, float x1, float 
     // Turned round its middle (a tracer with `rotate`).
     const std::uint32_t c = rgba(argb, opacity);
     if ((c >> 24) == 0) return;
-    if (texture != batchTexture_ || batchRepeat_ || mask_ != batchMask_) {
+    if (texture != batchTexture_ || batchRepeat_ || mask_ != batchMask_ || logo_ != batchLogo_) {
         flush();
         batchTexture_ = texture;
         batchRepeat_ = false;
         batchMask_ = mask_;
+        batchLogo_ = logo_;
     }
     const float cx = (x0 + x1) / 2, cy = (y0 + y1) / 2, hx = (x1 - x0) / 2, hy = (y1 - y0) / 2;
     const float cs = std::cos(angle), sn = std::sin(angle);
@@ -205,9 +227,14 @@ void UiRenderer::begin() {
     shader_->set("image", 0);
     shader_->set("mask", 1);
     shader_->set("masked", 0);
+    // Drivers validate both samplers even in plain-image batches. The world
+    // renderer may have left an integer terrain texture on unit 1.
+    gl::ActiveTexture(GL_TEXTURE1);
+    glBindTexture(GL_TEXTURE_2D, textures_.white().id);
     gl::ActiveTexture(GL_TEXTURE0);
     gl::BindVertexArray(vao_);
     batchTexture_ = batchMask_ = 0;
+    logo_ = batchLogo_ = false;
 }
 
 void UiRenderer::control(ui::UiEngine& engine, const std::shared_ptr<ui::Control>& c, double ox, double oy, float opacity, Clip clip) {
@@ -258,6 +285,7 @@ void UiRenderer::control(ui::UiEngine& engine, const std::shared_ptr<ui::Control
             // The game's shader of the secondary view: its mask cuts the
             // corners and darkens the band under the quick information.
             if (c->shader == "metro/ui/secondaryview/viewport.shader" && !c->image2.empty()) mask_ = textures_.get(c->image2).id;
+            logo_ = c->shader == "metro/ui/menus/logo.shader";
             const float u0 = c->cropLeft, v0 = c->cropTop;
             const float u1 = u0 + c->cropWidth * c->tileX, v1 = v0 + c->cropHeight * c->tileY;
             const bool repeat = std::min(u0, u1) < -0.001f || std::max(u0, u1) > 1.001f || std::min(v0, v1) < -0.001f || std::max(v0, v1) > 1.001f;
@@ -265,6 +293,7 @@ void UiRenderer::control(ui::UiEngine& engine, const std::shared_ptr<ui::Control
             if (picture && tracer && tracer->turn()) turnedQuad(picture, x0, y0, x1, y1, u0, v0, u1, v1, back ? back : 0xFFFFFFFF, opacity, *tracer->turn());
             else if (picture) quad(picture, repeat, x0, y0, x1, y1, u0, v0, u1, v1, back ? back : 0xFFFFFFFF, opacity);
             mask_ = 0;
+            logo_ = false;
         } else if (back >> 24) {
             quad(white, false, x0, y0, x1, y1, 0, 0, 1, 1, back, opacity);
         }

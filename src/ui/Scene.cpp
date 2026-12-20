@@ -166,6 +166,72 @@ bool Stub::call(Interpreter& in, const std::string& name, const Args& a, Value& 
     return true;
 }
 
+bool ParticleEmitter::call(Interpreter& in, const std::string& name, const Args& a, Value& result) {
+    result = Value();
+    if (name == "setParticleScale") {
+        growth_ = static_cast<float>(arg(a, 0).toFloat());
+        growFrom_ = static_cast<float>(arg(a, 1).toFloat());
+        growUntil_ = static_cast<float>(arg(a, 2).toFloat());
+    } else if (name == "addColorRange") {
+        colors_.push_back({static_cast<std::uint32_t>(arg(a, 0).toInt()), static_cast<std::uint32_t>(arg(a, 1).toInt())});
+    } else if (name == "setTexture") {
+        texture_ = arg(a, 0).toString();
+        while (!texture_.empty() && texture_.front() == '/') texture_.erase(0, 1);
+    } else {
+        return Stub::call(in, name, a, result);
+    }
+    return true;
+}
+
+EmitterDef ParticleEmitter::def() const {
+    EmitterDef d;
+    const auto number = [&](const char* key, float& out) {
+        if (const auto it = props.find(key); it != props.end()) out = static_cast<float>(it->second.toFloat());
+    };
+    const auto vector = [&](const char* key, Vec3& out) {
+        if (const auto it = props.find(key); it != props.end()) out = vectorOf(it->second);
+    };
+    vector("position", d.position);
+    vector("direction", d.direction);
+    vector("gravitation", d.gravity);
+    number("minParticleSpeed", d.minSpeed);
+    number("maxParticleSpeed", d.maxSpeed);
+    number("minParticleAngle", d.minAngle);
+    number("maxParticleAngle", d.maxAngle);
+    number("minParticleLife", d.minLife);
+    number("maxParticleLife", d.maxLife);
+    number("minParticleOrient", d.minOrient);
+    number("maxParticleOrient", d.maxOrient);
+    number("particleSize", d.size);
+    number("particleAirResist", d.airResist);
+    number("density", d.density);
+    number("minOnTime", d.minOn);
+    number("maxOnTime", d.maxOn);
+    number("minOffTime", d.minOff);
+    number("maxOffTime", d.maxOff);
+    if (const auto it = props.find("particleBlend"); it != props.end()) {
+        const auto blend = it->second.toInt();
+        d.additive = blend == 2 || blend == 4; // BLEND_ADDITIVE, BLEND_ADDITIVE_ALPHA
+    }
+    if (const auto it = props.find("autoemit"); it != props.end()) d.autoemit = it->second.truthy();
+    d.visible = visible;
+    d.growth = growth_;
+    d.growFrom = growFrom_;
+    d.growUntil = growUntil_;
+    d.colors = colors_;
+    d.texture = texture_;
+    for (const auto& child : children)
+        if (const auto e = std::dynamic_pointer_cast<ParticleEmitter>(child); e && !e->destroyed) d.carried.push_back(e->def());
+    return d;
+}
+
+std::vector<EmitterDef> ParticleEmitter::of(const Module& owner) {
+    std::vector<EmitterDef> out;
+    for (const auto& child : owner.children)
+        if (const auto e = std::dynamic_pointer_cast<ParticleEmitter>(child); e && !e->destroyed) out.push_back(e->def());
+    return out;
+}
+
 bool Scene::call(Interpreter& in, const std::string& name, const Args& a, Value& result) {
     if (name != "tick") return Stub::call(in, name, a, result);
     // Lets what it holds live that many seconds at once (presimulate.script).
@@ -259,14 +325,21 @@ void installScene(UiEngine& engine) {
         });
     }
     for (const char* kind : {"new_sky", "new_sun", "new_light", "new_moveableObject",
-                             "new_floatingCamera", "new_flyingCamera", "new_particleEngine", "new_particleEmitter",
-                             "new_emittingParticleEmitter", "new_mover", "new_module", "new_boatContrain",
+                             "new_floatingCamera", "new_flyingCamera", "new_particleEngine", "new_mover", "new_module", "new_boatContrain",
                              "new_achievements"}) {
         const std::string name = std::string(kind).substr(4);
         in.define(kind, [&engine, name](Interpreter&, const Args& a) {
             auto s = std::make_shared<Stub>(engine, name);
             s->attach(std::dynamic_pointer_cast<Module>(arg(a, 0).object()));
             engine.stub("new_" + name + "()");
+            return Value(std::static_pointer_cast<script::Object>(s));
+        });
+    }
+    for (const char* kind : {"new_particleEmitter", "new_emittingParticleEmitter"}) {
+        const std::string name = std::string(kind).substr(4);
+        in.define(kind, [&engine, name](Interpreter&, const Args& a) {
+            auto s = std::make_shared<ParticleEmitter>(engine, name);
+            s->attach(std::dynamic_pointer_cast<Module>(arg(a, 0).object()));
             return Value(std::static_pointer_cast<script::Object>(s));
         });
     }

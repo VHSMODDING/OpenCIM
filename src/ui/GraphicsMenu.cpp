@@ -13,28 +13,33 @@ $lightModels = $settings.$lightModels : true;
 $renderScale = $settings.$renderScale : 100;
 $adaptiveResolution = $settings.$adaptiveResolution : true;
 $agentDistance = $settings.$agentDistance : 100;
+$waterReflections = $settings.$waterReflections : false;
 
 $lightModelsText = "Simplified models in the distance";
 $renderScaleText = "Maximum city resolution: ";
 $adaptiveResolutionText = "Adaptive resolution (60 FPS)";
 $agentDistanceText = "Vehicles and people up to: ";
+$waterReflectionsText = "City mirrored in the water";
 if (MAIN.$language == "fr") {
   $lightModelsText = "Modèles simplifiés au loin";
   $renderScaleText = "Résolution maximale de la ville : ";
   $adaptiveResolutionText = "Résolution adaptative (60 FPS)";
   $agentDistanceText = "Véhicules et piétons jusqu'à : ";
+  $waterReflectionsText = "Reflets de la ville dans l'eau";
 }
 if (MAIN.$language == "de") {
   $lightModelsText = "Vereinfachte Modelle in der Ferne";
   $renderScaleText = "Maximale Auflösung der Stadt: ";
   $adaptiveResolutionText = "Adaptive Auflösung (60 FPS)";
   $agentDistanceText = "Fahrzeuge und Fußgänger bis: ";
+  $waterReflectionsText = "Stadt im Wasser gespiegelt";
 }
 if (MAIN.$language == "es") {
   $lightModelsText = "Modelos simplificados a lo lejos";
   $renderScaleText = "Resolución máxima de la ciudad: ";
   $adaptiveResolutionText = "Resolución adaptativa (60 FPS)";
   $agentDistanceText = "Vehículos y peatones hasta: ";
+  $waterReflectionsText = "Ciudad reflejada en el agua";
 }
 
 $lightModelsButton = MAIN.$ui.createChoiceButton($box.$content, "self", 40, 461, 16, 16, "", macro :: setLightModels(!$lightModels), "/metro/ui/menus/checkbox.dds", "/metro/ui/menus/checkbox_se.dds", "/metro/ui/menus/checkbox.dds");
@@ -66,6 +71,21 @@ with (new_control($box.$content)) {
   .canActivate = false;
 }
 setAdaptiveResolution($adaptiveResolution);
+
+$waterReflectionsButton = MAIN.$ui.createChoiceButton($box.$content, "self", 40, 521, 16, 16, "", macro :: setWaterReflections(!$waterReflections), "/metro/ui/menus/checkbox.dds", "/metro/ui/menus/checkbox_se.dds", "/metro/ui/menus/checkbox.dds");
+function setWaterReflections($value) {
+  $waterReflections = $value;
+  MAIN.$ui.selectChoiceButton($waterReflections ? $waterReflectionsButton : null, $waterReflectionsButton);
+}
+with (new_control($box.$content)) {
+  .setRect(60, 520, 400, 18);
+  MAIN.$ui.setTextFont(current);
+  .textAlign = ALIGN_MIDDLE | ALIGN_LEFT;
+  .text = $waterReflectionsText;
+  .visible = true;
+  .canActivate = false;
+}
+setWaterReflections($waterReflections);
 
 with ($renderScaleItem = new_control($box.$content)) {
   .setRect(int($box.$content.width*0.5) + 60, 450, 400, 18);
@@ -104,7 +124,8 @@ constexpr std::string_view kSave = R"($settings.$lightModels = $lightModels;
   $settings.$renderScale = $renderScale;
   $settings.$adaptiveResolution = $adaptiveResolution;
   $settings.$agentDistance = $agentDistance;
-  $settings.exportVariables("lightModels", "renderScale", "agentDistance", "adaptiveResolution");
+  $settings.$waterReflections = $waterReflections;
+  $settings.exportVariables("lightModels", "renderScale", "agentDistance", "adaptiveResolution", "waterReflections");
   )";
 
 } // namespace

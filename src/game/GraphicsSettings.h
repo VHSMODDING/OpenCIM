@@ -19,6 +19,16 @@ struct GraphicsSettings {
     /// How far vehicles and people stay drawn, in percent of the original's
     /// distance (100: hidden once smaller than a few pixels), 100 to 400.
     int agentDistance = 100;
+    /// The city mirrored in the water (OpenCiM's: a second picture of the
+    /// scene each frame). Off as the original, whose water only reflects its
+    /// sky map (textures/envmap.dds).
+    bool waterReflections = false;
+    /// "HDR lighting" in the game's menu: the original's bloom effect, with
+    /// its automatic exposure (shaders/bloom, gsBloomEffect_OGL). On by default.
+    bool bloom = true;
+    /// The menu's saturation, 0 to 1, times the location's (MAIN.$saturation).
+    /// Only with the bloom effect, as in the original.
+    float saturation = 1.0f;
 
     /// Reads the variables it finds in `script`, and limits them to valid values.
     void read(std::string_view script);

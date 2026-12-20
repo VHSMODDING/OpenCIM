@@ -68,6 +68,48 @@ const TextureCache::Texture& TextureCache::get(const std::string& path) {
     return textures_[key] = t;
 }
 
+const TextureCache::Texture& TextureCache::cube(const std::string& path) {
+    const std::string key = "cube:" + Vfs::normalise(path);
+    if (const auto it = textures_.find(key); it != textures_.end()) return it->second;
+    Texture t = white_;
+    try {
+        const DdsImage img = DdsImage::parse(vfs_.read(path));
+        if (!img.cubeMap || img.otherFaces.size() != 5) throw FormatError("not a cube map");
+        t = Texture{0, static_cast<int>(img.levels[0].width), static_cast<int>(img.levels[0].height), GL_TEXTURE_CUBE_MAP};
+        glGenTextures(1, &t.id);
+        glBindTexture(GL_TEXTURE_CUBE_MAP, t.id);
+        glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+        const bool compressed = s3tc_ && (img.format == DdsImage::Format::Dxt1 || img.format == DdsImage::Format::Dxt5);
+        std::size_t mips = img.levels.size();
+        for (int face = 0; face < 6; ++face) {
+            DdsImage one;
+            one.format = img.format;
+            one.levels = face == 0 ? img.levels : img.otherFaces[static_cast<std::size_t>(face - 1)];
+            mips = std::min(mips, one.levels.size());
+            const GLenum target = GL_TEXTURE_CUBE_MAP_POSITIVE_X + static_cast<GLenum>(face);
+            for (std::size_t i = 0; i < one.levels.size(); ++i) {
+                const auto& level = one.levels[i];
+                const auto w = static_cast<GLsizei>(level.width), h = static_cast<GLsizei>(level.height);
+                if (compressed) {
+                    const GLenum format = img.format == DdsImage::Format::Dxt1 ? GL_COMPRESSED_RGBA_S3TC_DXT1_EXT : GL_COMPRESSED_RGBA_S3TC_DXT5_EXT;
+                    gl::CompressedTexImage2D(target, static_cast<GLint>(i), format, w, h, 0, static_cast<GLsizei>(level.data.size()), level.data.data());
+                } else {
+                    glTexImage2D(target, static_cast<GLint>(i), GL_RGBA8, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, one.toRgba(i).data());
+                }
+            }
+        }
+        glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_MAX_LEVEL, static_cast<GLint>(mips) - 1);
+        glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_MIN_FILTER, mips > 1 ? GL_LINEAR_MIPMAP_LINEAR : GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_WRAP_R, GL_CLAMP_TO_EDGE);
+    } catch (const std::exception& e) {
+        log::warning("texture " + path + ": " + e.what());
+    }
+    return textures_[key] = t;
+}
+
 GLuint TextureCache::vehiclePaint(const std::string& diffuse, const std::string& specular, bool infer) {
     const std::string key = "vehicle-paint:" + Vfs::normalise(diffuse) + ":" + Vfs::normalise(specular) + (infer ? ":inferred" : ":authored");
     if (const auto it = textures_.find(key); it != textures_.end())

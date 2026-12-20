@@ -22,6 +22,8 @@ struct Agent {
     float front = 0, rear = 0;
     bool backwards = false; ///< a vehicle unit facing against its way (the engine's unit flag 0x7c & 2)
     float wake = 0; ///< strength of a moving boat's wake
+    float speed = 0; ///< m/s, of a car in the traffic (the spray on a wet road)
+    std::uint32_t effectId = 0; ///< stable visual seed, independent of position
     bool companyPaint = false;
 };
 

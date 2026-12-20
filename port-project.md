@@ -1531,3 +1531,123 @@ Asked: a box beside the start year of the sandbox menu, to choose the start mont
 - **OpenCiM** (`src/ui/SandboxMenu.cpp`, applied when the script is read, as the graphics menu): a "Mois :" box (Month, Monat, Mes) right of the year's, built with the game's own number box (`createNumberEdit`) and showing the game's month names (`$map_date_months`). Its arrows go from December to January and back. The start date becomes the 1st of the chosen month of the chosen year.
 
 Checks: in the French game, the box shows beside the year; its arrows change the month; a game on Amsterdam started in "Octobre 1980" opens on Wednesday 1 October 1980 (shown in the time bar).
+
+### 2026-12-20 - Brighter clear days in the day and night mode
+
+Reported: London on a fine day looked grey and dull (screenshot of 1 January 1980 at noon, day and night, seasons and clear weather on).
+
+- **Cause**: the light of the day and night mode (`lightingAt`, OpenCiM's own values chosen by eye) had a sky light almost neutral grey and nearly as strong as the sun, so shadows were barely darker than sunlit walls and everything looked flat. The horizon of a clear day took the location's beige fog colour, and the low winter sun stayed orange at noon.
+- **Now** (`src/game/Lighting.cpp`): the sky light of a clear day is weaker and bluer (0.50 to 0.52, 0.58 to 0.60, 0.74 to 0.76), the sun stronger (1.75, up to 30 % more when it is low, as the original's exposure rule does), white from 16 degrees up instead of 30, and the clear horizon pale blue with a little of the location's haze. Clouds and mist (`Weather::apply`) still turn it grey. The classic light (fixed hour, the original's) is unchanged.
+- **The original's HDR lighting** is done the same day (next entry).
+
+Checks: screenshots of London on 15 June at 14:00 and 1 January at noon, before and after; tests.
+
+### 2026-12-20 - The original's HDR lighting (bloom, exposure, saturation)
+
+The game's "HDR lighting" option (`$bloom`, on by default) and its saturation slider had no effect. They now do what the engine does.
+
+- **What the engine does** (GSystem.dll, `gsBloomEffect_OGL`: input `0x100352a0`, output `0x100316d0`, fields read in its constructor `0x100315d0`; shaders `shaders/bloom/*.fragment`; script `metro/scripts/engine.script` lines 266-294): the scene is drawn into a floating point picture; its colours squared (`scale`) go into four levels of 512x256 to 64x32, each blurred across then down (`blur`); the root mean square of the red of the 64x32 level is the measured light m, and the exposure E follows it with a half-life of one second (from 0.5 at first, 1.0 if it goes wrong); the levels are added 0.40, 0.30, 0.20, 0.10 (`add`); the final pass shows `(scene + bloom) * 0.9 / (3E + 0.1)`, with the saturation (`mix` towards grey by `saturation + (1 - saturation) * weight * (max - min)`) and a soft clip of what is brighter than white (`final`). Constants read in the DLL: 3.0 (`0x10159514`), 0.1 (`0x1015661c`), 2048 (`0x10159adc`), lightness 0.9. The levels keep the picture's proportions (the written part of the 2:1 targets); the rest stays black and counts in the measure, as in the engine.
+- **Saturation**: `MAIN.$saturation` of the location script (0.5 St Petersburg, 0.6 Germany and Ulm, 0.8 Finland, Tokyo and New York, 1.0 the others) times the menu's. It rises from grey in half a second when a city is shown (engine.script). Not done: in scenarios the engine first stays grey 3 s, then turns to colour in 3 s.
+- **The scene's light with this option**: linear, as the game's shaders (`color.fragment`): `(ambient + diffuse) * texture`, the light's colours times the location's magnitude (`ARGB * magnitude / 255`), times the usual material colour 0x80 (63 of the 69 materials sampled; 5 have 0x40); a shadow takes 80 % of the sun away (`shadow.fragment`: `diffuse *= 0.2 + 0.8 * shadow`); the occlusion map darkens the texture under every light (`maps.fragment`). Without the option, OpenCiM's light stays as before.
+- **Day and night (OpenCiM's)**: the light of `lightingAt` brought to the location's strength (`hdrLighting`); the exposure does not go below 0.12, or the original's automatic exposure would turn the night into day (measured: day 0.19 to 0.29, night with its lamps 0.12, dusk 0.065).
+- **Code**: `src/render/Bloom.cpp` (the passes, written again for OpenGL 4.1, the measure read back a frame later without waiting), `CityRenderer` (RGBA16F picture, `uHdr` in the shaders), `GraphicsSettings` (`$bloom`, `$saturation`), `Location` (`MAIN.$saturation`), `hdrLighting` in `Lighting.cpp`. The landmarks' glow pass copies into a picture of the same format (OpenGL refuses a multisampled copy between formats: error 1282 at night). Secondary views keep the light without bloom, as before.
+- **Cost**: measured with `--benchmark` on London, M1 Pro, 1512x945: 0.4 ms more a frame at most (9.1 to 9.5 ms at 150 m, 32.6 to 33.0 ms at 1500 m). Nothing in the simulation.
+
+Checks: screenshots of London with the original's fixed light (8:30) and with day and night on 15 June 14:00, 1 January noon, 20:30 and 23:30.
+
+### 2026-12-20 - Rain: wet ground, puddles, spray, lightning and its sounds
+
+After the weather mod of Pfahli's OpenCiM (GPL-3.0-or-later, `port/data/mods/weather`), its rules and values written again for OpenGL. Traffic is not slowed (asked).
+
+- **Water on the ground** (`Weather.cpp`): a film and standing water counted in game hours (30 s a game hour here): the water rises with `rain^2 * (0.8 + 2.2 heavy)` and dries by `0.15 + 0.1 water` an hour, between 0 and 8; puddles are `(water - 1) / 2`, reached at 0.1 a second. A map opened in the rain starts with water 3.
+- **Wet ground** (`wetGround` in `CityRenderer.cpp`, from `wet.glsl`): on roads, pavements and squares a little darker and 15 % more saturated, a sheen as the puddles come; puddles first in the gutter along the kerb (up to 45 % of the road there), a few in the lanes and on pavements, never across a kerb; ripples while it rains; the grey sky in them, between 62 % and 110 % of the dry ground, and never brighter than it but in a flash. Grass only 3 % darker.
+- **Where the kerb is**: the ways are drawn from above into a 1024x1024 map of 256 m around the camera (4 roadway, 3 pavement, 1 verge), again when the camera has moved 96 m or the ways changed; their distances to the kerb (8 rays out to 2.2 m) are baked once into a second texture, so the ground reads one texel. Puddles fade out at 300 to 400 m.
+- **Spray** behind moving road vehicles from a quarter wet (the threshold and strength of the mod's `spray.particle`; the look is OpenCiM's, the mod's drops were too faint to see): from each rear wheel a mist that rises, spreads to 1.3 m and is left behind in about a second, and droplets thrown up at 1 to 3 m/s, slowed by the air and falling back, drawn as short streaks; full from 30 km/h; up to 96 a car, the 48 nearest cars within 140 m, computed on the GPU without state. The simulation only passes each car's speed (`Agent::speed`).
+- **Lightning**: a strike every 10 to 60 s, closeness at random: a flash of 0.35 to 0.8 rising in 0.05 s, halving every 0.12 s; thunder 0.5 to 6 s later, close, mid or distant by closeness, pitch and volume by it.
+- **Sounds** (`Soundscape`): light rain, rain, heavy rain on roofs, wet traffic, at the mod's levels; seven CC0 files from freesound.org in `content/opencim/weather/sounds` (authors in `LICENSES.txt`). No credit in `THIRD_PARTY.md` (asked); the code comments name the mod.
+- **Cost** (`--benchmark`, London, rain, M1 Pro, 1512x945): puddles and the surface map within the noise (first version with 40 reads a pixel: up to 12 ms, hence the baked distances); in all 13.0 ms at 150 m, 45.0 ms at 1500 m. Nothing in the simulation but one float a car.
+- **Found**: the dark patches on London's roads, dry or wet, are the game's asphalt texture.
+
+Checks: screenshots of London in clear weather, rain and storm, 15 June 14:00; tests (the only failure is the known one, `test_installation.cpp:3616`, trains overlapping).
+
+### 2026-12-20 - The original's water
+
+OpenCiM's water (a flat turquoise sheet, nearly opaque, with the city mirrored in it) is replaced by the original's, read from the game (`metro/shaders/water/water.vertex`, `water.fragment`; `waterMaterial` in `metro/scripts/engine.script`).
+
+- **Shader**: four scrolled samples of `water-n` and `water-n2` (scales 0.0527, 0.0313, 0.0898, 0.0703, the original's speeds), normal `n1 * n2 + n3 * n4`; sun diffuse and specular (glossiness 128) with the material 0xAA0C1010 and specular 0x606060; the sky map `textures/envmap.dds` reflected with `0.2 * (2 + 1.4 dot(n, view))`; shadows as the original (diffuse `0.2 + 0.8 shadow`, reflection `0.5 + 0.5 shadow`); alpha `(0xAA / 255 + r)` times the depth.
+- **Depth**: the alpha of the original's vertices, `clamp((-0x140 - height) >> 2, 0, 255)` doubled (GSystem.dll `createWaterVertex`, as in Pfahli's OpenCiM `docs/renderer/terrain.md` section 7), read per pixel from the terrain's heights: the bed shows near the banks, with the original's foam `(0.55, 0.55, 0.60)`; the waves' alpha `1 + 0.1 wave` (no vertex waves: still one sheet).
+- **Kept from OpenCiM**: boat wakes and rain rings on the surface; the sky map dimmed at night (the original has no night).
+- **Option**: "City mirrored in the water" (`$waterReflections`, graphics menu, off as the original): the old mirror picture of the city, in place of the sky map.
+- **Cube maps**: `DdsImage` reads the six faces, `TextureCache::cube` uploads them.
+- **Cost** (`--benchmark`, London, M1 Pro, 1512x945): without the mirror 11.6 ms at 150 m and 29.0 ms at 3000 m, against 13.0 and 39.6 ms with it (the old default).
+
+Checks: screenshots of the Thames by a bridge at 14:00 and 23:00, from 160 m and 40 m.
+
+### 2026-12-20 - Rain and snow that can be seen
+
+Rain was drawn but could not be seen: drops 0.3 to 0.5 pixels wide, at most 4 pixels long, and their opacity divided again by their width (a seventh at 250 m). Snowflakes under a pixel, and a chosen snowfall could open in a lull (0.18). A storm kept sharp sun shadows. All OpenCiM's own (the original has no weather).
+
+- **Rain** (`kFallVertex`, `drawPrecipitation`): drops about a pixel wide, as long as the streak a drop falling 6 to 9 m/s draws in a 1/30 s exposure (0.25 to 0.6 m, 3 to 30 pixels); far drops at 45 % from 400 m instead of vanishing; 24000 instead of 14000; density `rain^1.4`, so a normal rain is about a third of a downpour, its drops shorter and fainter (opacity 0.40 near, 0.55 far, times `0.45 + 0.55 rain`). No grey overlay.
+- **Snow**: flakes of 2 to 6 pixels across, varied, at 55 % far away; density `sqrt(snow)`; the chosen "snow" weather never drops below about half (its lull 0.55 instead of 0.24).
+- **Light under a covered sky** (`Weather::apply`): the sun `(1 - 0.95 overcast) * (1 - 0.7 max(rain, snow))` instead of `1 - 0.8 overcast`: no shadows in a storm, the light of the sky alone.
+
+- **Cost** (`--benchmark`, London, M1 Pro, 1512x945): rain 11.0 ms at 150 m and 38.1 ms at 1500 m, storm 10.9 and 37.2 ms, snow 11.1 and 44.4 ms (the drops are instanced quads; the frames are faster than before mostly because the water no longer draws the city twice).
+
+Checks: screenshots of London from 250 m in rain, storm and snow, 15 June 14:00.
+
+### 2026-12-20 - Restrain HDR glare and light the Paris monuments
+
+- HDR no longer runs the separate landmark/sign halo before its own bloom. Night bloom fades to 25% strength; night lights use half-strength input values to match the HDR lighting scale before exposure. A shared highlight shoulder preserves hue and stone detail instead of bleaching bright surfaces towards white.
+- Four inward-facing projectors reveal the Eiffel Tower's lower arches and first-deck underside. Additional downlights illuminate the paving between the legs.
+- The obelisk model has four warm ground projectors, with cone, range, surface normals and material occlusion; the profile also follows its distant mesh.
+- Checked OpenGL captures at 23:30 of Westminster/Big Ben, the Arc de Triomphe, the obelisk and the Eiffel Tower with installed game data; no rendering errors.
+
+### 2026-12-20 - Arc de Triomphe floodlights and ground contact
+
+- Replaced the Arc's uniform monument emission with aimed ground floodlights, separate low/upper beams, and interior vault fixtures. The local mesh shadow atlas now covers the Arc too; softened shadow sampling and a small indirect contribution retain the sculpture relief. Distant meshes reuse the same rig.
+- Reference: nocturnal photographs and recessed perimeter fixtures in https://www.lightzoomlumiere.fr/photos/christo-arc-de-triomphe-emballe-dates-souvenirs-lumiere/ and https://wakamaga.com/entry/arc-de-triomphe . This is an artistic approximation, not a survey of the real installation.
+- Verified the apparent floating was not a height error: the Paris03 terrain around the monument and its placed base are both at 6 m (mesh minimum approximately zero). Added broad reflected illumination on the paved forecourt and a soft approximation of contact shadows around its four piers, following placement rotation and scale. The shared lamp field now carries colour and intensity separately so the Arc's reflected pools remain subdued.
+- Build and unit suite pass. OpenGL night captures checked from two sides, with a daylight check; no rendering errors.
+
+### 2026-12-20 - Water appearing on dry terrain
+
+- The water fragment shader used terrain depth alone and ignored the grid's water flag (`0x2000`), so it flooded dry depressions too. It now rejects dry cells before evaluating shoreline depth, waves or reflections, while retaining the underground excavation mask.
+- Reproduced false pools beneath trees in two southern Paris areas (camera targets 2400,2880 and 1660,2880); both return to dry terrain after the fix. Checked the Seine near the Louvre with city reflections enabled as well. Build and unit suite pass; captures report no rendering errors.
+
+### 2026-12-20 - Preserve company logo whites in the sandbox menu
+
+- `UiRenderer` now implements the original `metro/ui/menus/logo.fragment` for controls using `logo.shader`: blend the company colour at 80% with the source image using `clamp(2 * red - 1, 0, 1)`. Previously ordinary texture multiplication tinted the white areas as well.
+- Logo batches are kept separate from ordinary images and secondary-view masks; parent/control opacity still applies. Checked the French sandbox menu with blue and red company colours, comparing the previous multiplication and the restored shader on the same logo. Build and unit suite pass; no rendering or script errors in the final captures.
+
+### 2026-12-20 - Wet paths, sky reflections and finer tyre spray
+
+- Reproduced the saturated white park paths in Amsterdam near 1963.5,1204.5. `GRID_ITEM_ALLEY` was missing from the renderer's way classification, so paths used the glossy miscellaneous-object wet highlight. Alleys now use a porous wet-ground material, preserving the authored atlas. UI image batches also restore shared texture wrapping and bind a valid float mask texture after the world's integer terrain textures.
+- With the day/night or weather sky active, water now reflects that sky's horizon, zenith, clouds and sunlight instead of the original fixed sunny-city cube. The classic cube has a little reflection roughness, and optional scene reflections use a smaller wave distortion.
+- Replaced large wheel droplets/puffs with small ballistic streaks and short, low, elongated haze. Rear axle/track estimates come from the vehicle, with pitch and reversing accounted for. Stable per-car/unit seeds replace the position-dependent seed that reshuffled the effect during movement. Density follows speed and standing water; distant subpixel drops lose coverage instead of widening into white beads. This remains a short-lived procedural approximation rather than a persistent fluid simulation.
+- Validation: build and unit suite pass; rainy Amsterdam park captures and repeated sandbox frames checked. A controlled 24-frame moving-car render compared 0 and 17 m/s with the same camera: spray appears only with speed, changes over time and stays subtle; OpenGL error 0.
+
+### 2026-12-20 - Fires and fire engines
+
+- Real rule read in the engine (GSystem.dll, grid update FUN_100c48c0, created by hand in Ghidra at 0x100c48c0 because the analysis had not found it). Every cell of the grid is looked at once a game second; each draws `(rand() & 0x1f) << 15 | (rand() & 0x7fff)` and its first building catches fire on 0, the second on 1, and so on: one chance in 2^20 a building and a second. Only `GRID_ITEM_BUILDING` items wider than 3 cells both ways and with homes or jobs (type `+0x2e8` and `+0x304`, the arrays of addHomePlaces and addWorkPlaces) burn, never in the editor (markers shown) nor with `disableEvents`, and only when the era has a fire engine (game.script's first `GRID_VISIT_EMERGENCY_FIRE` car of the era mask). `$grid.startFire` (grid `+0x24c`) forces the next one and goes down.
+- The fire is the `fire-medium` object (environment.script), 6 cells square: anywhere on the building wider than 6 cells, else at its corner one cell out; timer 120 (0x78), counted once a second. Up to three fire engines are placed with the same timer on the road ways nearest to it (FUN_100e24f0 and FUN_100e21e0: the ways within 1.5 times the nearest squared distance, height counted 16 times, one drawn each time, kept if none stands within 3 cells). The engine scripts are `GRID_ITEM_TIMER` with `GRID_PATH_BLOCKER` paths: they hold up the traffic. Here they are halted emergency cars in the traffic, warning lights on, so the cars behind wait and then take other ways. OpenCiM's: they stand along the lane where the original turns them a random quarter.
+- The object's script is told `onCreateInstance` and `onRemoveInstance` (events 0xc and 0xd): fire-medium.script puts "A fire is raging!" in the news ticker (clicking it shows the place) and counts `$yearlyFires` for the annual report. Its crackling loop (`engineSound`) is heard as the vehicles are.
+- Measured rates: Helsinki 1154 buildings may burn (about 4 fires an hour of play), Amsterdam 1106, Berlin 2818 (10), Tokyo 3457 (12), London 1995 4848 (17 an hour; its saved game counts 14 fires in the year so far, a game year lasting some 53 minutes).
+- Particles: `new_particleEmitter` and `new_emittingParticleEmitter` are now script objects that keep what the scripts set (FUN_1005e550, defaults of FUN_1005dcf0), with setParticleScale, addColorRange and setTexture. `ParticleField` (src/game/ParticleEffect.cpp) runs them as the engine does (spawn FUN_1005c3f0, life FUN_1005c020): speed and angle round the direction at any bearing, velocity += (gravitation - velocity x airResist) x dt, size growing by `rate` from `from` to `until` seconds of life, colour going from the range's first to its second value, on and off times, and the emitters carried by each particle of an emitting emitter (the sparks' trails). fire-medium.script gives 16 flame emitters, the sparks and the smoke. Drawn as pictures facing the camera with the game's lightsmoke.dds, blended or added, the blended ones from the farthest, lit by the ambient light as shaders/particles does. OpenCiM's: with the enhanced night (lit windows), the flames give their own light. Particles move in the interface's time (real time in the game) and stand still while paused.
+- Unrelated fix needed to start the renderer: the tyre spray shader of the current work named a variable `active`, a reserved word for this GLSL compiler; renamed `sprayActive`.
+- Verified: build; new tests for the particles (synthetic), for the rule in Berlin (startFire, era 3 engines halted with warning lights within 150 m, 120 s then gone with their cars, nothing while events are off) and through the game's interface in a Helsinki sandbox (18 emitters read from the script with their values, `$yearlyFires` + 1). Full suite: 190 of 191 cases pass; "vehicles do not run through each other" fails on London's city trains (4 overlaps, 2 allowed), and fails the same with fires turned off, so it predates this work. OpenGL capture of a fire at night in Helsinki: flames, sparks, the fire engine with its lights, the red news in the ticker; no rendering or script error.
+
+### 2026-12-20 - Emergency vehicles can be clicked
+
+- The query tool skipped every car without a citizen driving it, so ambulances, police cars and fire engines on a call (services traffic option) and the fire engines at a fire could not be picked. They are now picked like the city's trains and ships: no citizen (`getCitizen` null), the secondary view films the vehicle and gives its model's name and info. Line vehicles still go through their own objects.
+- Verified: the sandbox fire test picks a fire engine (model, place, no citizen).
+
+### 2026-12-20 - White dotted seams along pavement edges
+
+- Reproduced under rain on Amsterdam's small-road curve at 894,1002. Terrain coverage was discarded at the pixel centre while road geometry covered individual MSAA samples, leaving uncovered samples showing the brighter scene background along the pavement perimeter.
+- Terrain now calculates the road/tunnel/foundation cutout per sample with `interpolateAtSample` and writes `gl_SampleMask`. Lighting and wet-ground shading still run once per pixel. Foundation passes and underground excavation masks follow the same coverage test.
+- Checked the same close-up before/after: dotted seams disappear. Render checks pass with antialiasing disabled, 2 samples and 4 samples; no rendering errors. Build, unit suite and whitespace checks pass.
+
+### 2026-12-20 - Fire engines drive to the fires (services traffic)
+
+- User request. With the services traffic option (OpenCiM's own), the fire engines no longer appear at the fire as in the original: they set out from the nearest staffed fire station that has a way there, one after the other (the station's exit has room for one at a time), warning lights on, to the places the original's rule picks (nearest road ways, up to three, 3 cells apart). The fire burns at least its 120 s and goes out once the first engine has worked there 45 s (OpenCiM's); if none can come it burns out after 120 s, at most 600 s. The engines then drive back to their station without lights and leave the streets there (or after 15 min, or 2 min stuck). Without the option, or without a fire station, the original's behaviour stays.
+- Verified: new test in Berlin (2 engines, the first there after 46 s, the fire out after 121 s, all back and gone); fire, services traffic, emergency lane change, query tool and vehicle sound tests pass.

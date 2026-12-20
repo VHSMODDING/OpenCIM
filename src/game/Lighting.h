@@ -38,6 +38,13 @@ Lighting classicLighting(const Location& location);
 /// Light at an hour of the day, for the extended mode. Not in the original.
 Lighting lightingAt(const Location& location, float hour, int dayOfYear = 79);
 
+/// The same light for the HDR lighting option: in the values of the game's
+/// shaders, (ambient + 0.1) * magnitude and diffuse * magnitude, times the
+/// usual material's 0.5 (its 0x80 colour), lit linearly. `shown` is the
+/// light of the screen (weather included); `dayNight` when it came from
+/// lightingAt, whose daylight is brought to the location's strength.
+Lighting hdrLighting(const Lighting& shown, const Location& location, bool dayNight);
+
 struct LandmarkShow {
     float sparkle = 0;
     bool newYear = false;

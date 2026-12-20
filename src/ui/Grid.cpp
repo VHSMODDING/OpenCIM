@@ -66,6 +66,13 @@ void Grid::set(Interpreter& in, const std::string& name, const Value& value) {
     if (name == "disableEvents") {
         disableEvents_ = value.truthy();
         if (sim_) sim_->setPaying(!disableEvents_);
+        if (sim_) sim_->setFires(!disableEvents_);
+        return;
+    }
+    if (name == "startFire") {
+        // The engine's flag: the next building it looks at catches fire, and
+        // the flag goes down again (FUN_100c48c0).
+        if (value.truthy() && sim_) sim_->startFire();
         return;
     }
     Stub::set(in, name, value);
@@ -564,6 +571,8 @@ bool Grid::load(Interpreter& in, const std::string& path, std::optional<std::uin
                                    static_cast<float>(color & 255) / 255.0f});
         } catch (const std::exception&) {}
         sim_->showMarkers(markers);
+        sim_->setFires(!disableEvents_);
+        fireInstances_.clear();
     } catch (const std::exception& e) {
         log::error("grid: " + path + ": " + e.what());
         sim_.reset();
@@ -704,8 +713,28 @@ void Grid::makeStops() {
 
 void Grid::report(double seconds) {
     const Simulation::Happened happened = sim_->takeHappened();
-    if (disableEvents_) return; // the streets fill up: nothing to tell
     auto& in = engine.interpreter();
+    // Fires, as the engine tells the fire object of its instances
+    // (onCreateInstance and onRemoveInstance, events 0xc and 0xd of
+    // FUN_100c48c0): fire-medium.script puts the news in the ticker, counts
+    // the fires of the year, and takes the news away.
+    if (const auto type = types_.find("fire-medium"); type != types_.end() && type->second.object) {
+        for (const Simulation::Fire& f : happened.firesStarted) {
+            auto instance = std::make_shared<Stub>(engine, "gridItem");
+            instance->props["position"] = makeVector(toScript(f.position));
+            instance->props["type"] = object(type->second.object);
+            fireInstances_[f.id] = instance;
+            in.fire(type->second.object, "onCreateInstance", Value(), {object(instance)});
+        }
+        for (const Simulation::Fire& f : happened.firesEnded) {
+            const auto it = fireInstances_.find(f.id);
+            if (it == fireInstances_.end()) continue;
+            const auto instance = it->second;
+            fireInstances_.erase(it);
+            in.fire(type->second.object, "onRemoveInstance", Value(), {object(instance)});
+        }
+    }
+    if (disableEvents_) return; // the streets fill up: nothing to tell
     for (const Transit::Boarding& b : happened.boardings)
         if (const auto v = vehicle(b.vehicleId))
             in.fire(v, "onGetPassenger", Value(), {object(citizen(b.citizen)), Value(static_cast<double>(b.waited)), Value(b.alreadyPaid)});
@@ -785,6 +814,12 @@ Vec3 Grid::toScript(Vec3 p) const {
 Vec3 Grid::toMap(Vec3 p) const {
     if (!city_) return p;
     return {p.x + static_cast<float>(city_->map.width) * city_->map.cellSize * 0.5f, p.y, p.z + static_cast<float>(city_->map.depth) * city_->map.cellSize * 0.5f};
+}
+
+std::vector<EmitterDef> Grid::fireEffect() const {
+    const auto it = types_.find("fire-medium");
+    if (it == types_.end() || !it->second.object) return {};
+    return ParticleEmitter::of(*it->second.object);
 }
 
 Value Grid::type(const std::string& name) const {
@@ -911,7 +946,9 @@ std::shared_ptr<GridCitizen> Grid::citizen(std::uint32_t id) {
 
 std::shared_ptr<GridCar> Grid::car(std::uint32_t id) {
     const Traffic::Car* found = sim_ ? sim_->traffic().find(id) : nullptr;
-    if (!found || found->driver == Traffic::kNone) return nullptr;
+    // Ambulances, police cars and fire engines on a call have no citizen at
+    // the wheel: their secondary view shows the model, as for the city's trains.
+    if (!found || (found->driver == Traffic::kNone && !found->emergencyService)) return nullptr;
     auto& known = cars_[id];
     auto c = known.lock();
     if (!c) known = c = std::make_shared<GridCar>(engine, link_, id, found->driver);
@@ -1318,7 +1355,8 @@ std::shared_ptr<GridThing> Grid::pick(float x, float y, bool stopsOnly, int tran
                 }
             }
             for (const Traffic::Car& c : sim_->traffic().cars()) {
-                if (c.driver == Traffic::kNone || c.at >= c.path.size()) continue;
+                // Line vehicles are picked above; driverless cars are the emergency services'.
+                if ((c.driver == Traffic::kNone && !c.emergencyService) || c.at >= c.path.size()) continue;
                 if (here && Transit::distance(sim_->network().position(c.path[c.at], c.s), *here) > 30) continue;
                 parts.clear();
                 sim_->traffic().appendAgents(c, parts);

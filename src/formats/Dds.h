@@ -18,6 +18,8 @@ struct DdsImage {
     Format format = Format::Dxt1;
     bool cubeMap = false;
     std::vector<Level> levels; ///< mip chain of the image, or of the first cube face
+    /// A cube map's other five faces (+X first is `levels`; then -X, +Y, -Y, +Z, -Z), each its mip chain.
+    std::vector<std::vector<Level>> otherFaces;
 
     static DdsImage parse(ByteView data);
     /// Expands one mip level to RGBA8.

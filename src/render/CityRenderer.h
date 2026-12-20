@@ -3,9 +3,11 @@
 #include "formats/ObjectMesh.h"
 #include "formats/Skeleton.h"
 #include "game/City.h"
+#include "game/ParticleEffect.h"
 #include "game/Lighting.h"
 #include "game/VehicleAnimation.h"
 #include "game/WalkCycle.h"
+#include "render/Bloom.h"
 #include "render/Camera.h"
 #include "render/Shader.h"
 #include "render/TextureCache.h"
@@ -28,6 +30,7 @@ struct Atmosphere {
     float mist = 0;
     float wind = 1;            ///< 1: the breeze of the original's trees (trees.shader)
     float wetness = 0, snowCover = 0;
+    float puddles = 0, heavy = 0; ///< standing water and heavy rain, 0 to 1
     float flash = 0;           ///< lightning
     float spring = 0, autumn = 0, bare = 0, dry = 0; ///< the year on trees and grass
     bool windows = false;      ///< at night, lights in the windows of buildings that have no light map
@@ -59,6 +62,11 @@ struct RenderOptions {
     /// below the ground, in earth dug out around them.
     bool underground = false;
     Atmosphere atmosphere;
+    /// The original's "HDR lighting": the scene lit linearly, as the game's
+    /// shaders do, in a floating point picture finished by Bloom.
+    bool hdr = false;
+    bool waterReflections = false; ///< the city mirrored in the water (OpenCiM's)
+    BloomParams bloom;
 };
 
 struct RenderStats {
@@ -78,6 +86,8 @@ public:
     CityRenderer& operator=(const CityRenderer&) = delete;
 
     void setCity(const City& city);
+    /// The HDR lighting's exposure starts over (a new city, as a new bloom effect).
+    void resetExposure() { if (bloom_) bloom_->reset(); }
     /// A model that agents refer to by index; `walk` is set for people.
     struct AgentKind {
         const ObjectDef* def = nullptr;
@@ -88,6 +98,9 @@ public:
     /// Call after setCity(). What the kinds point to is only read here.
     void setAgentKinds(const std::vector<AgentKind>& kinds);
     void setAgents(const std::vector<Agent>& agents);
+    /// The particles of the effects (the fires' flames, sparks and smoke), as
+    /// ParticleField gives them, with its emitters (their picture and blending).
+    void setParticles(const std::vector<Particle>& particles, const std::vector<ParticleField::Flat>& emitters);
     /// The ways of the lines shown, drawn over the city (metro/shaders/path).
     void setLinePaths(const std::vector<LinePath>& paths);
     /// The ground changed in these cells: first x and z, then those after the last.
@@ -171,6 +184,9 @@ private:
         bool seasonalLeaves = false;
         bool winterCanopy = false; ///< the birch has no usable bare-branch crown
         float snowRetention = 1;
+        /// Of a way: 4 roadway, 3 sidewalk, 1 grass verge (the classes of
+        /// Pfahli's OpenCiM surface map); 0 anything else.
+        int surface = 0;
         std::vector<BeaconLens> beaconLenses;
         float opacity = 1;
         Vec3 color{1, 1, 1};
@@ -217,6 +233,8 @@ private:
         bool cathedral = false;
         bool notreDame = false;
         bool monument = false;
+        bool arc = false;
+        bool obelisk = false;
         LouvreModel louvre = LouvreModel::None;
         LandmarkModel landmark = LandmarkModel::None;
         std::size_t projectorRig = 0; // 1-based index, shared with the detailed mesh at distance
@@ -262,8 +280,19 @@ private:
     GLuint updateShadows(const Camera& camera, const RenderOptions& options, RenderStats& stats);
     bool shadowsUsable(const Camera& camera, float needed, const RenderOptions& options) const;
     void drawCasters(RenderStats& stats);
+    /// The ways seen from above around the camera, as their surface class: where
+    /// the ground's water finds the kerb. Drawn again when the camera has moved
+    /// far or the ways changed, and only while the ground is wet.
+    void updateSurfaceMap(const Camera& camera, RenderStats& stats);
+    GLuint surfaceTexture_ = 0, surfaceTarget_ = 0, surfaceDepth_ = 0;
+    /// Baked from it once per drawing: the distances to the kerb, so that the
+    /// ground reads one texel instead of 40.
+    GLuint surfaceInfo_ = 0, surfaceInfoTarget_ = 0;
+    Mat4 surfaceMatrix_;
+    Vec3 surfaceCentre_;
+    bool surfaceValid_ = false;
     void resizeShadows(int size);
-    void resizeTarget(int width, int height, int samples);
+    void resizeTarget(int width, int height, int samples, bool hdr);
     void deleteTarget();
     void drawObjects(bool translucent, const RenderOptions& options, RenderStats& stats);
     void updateStreetLights();
@@ -280,6 +309,16 @@ private:
     void drawLampHalos(const Camera& camera, const Mat4& viewProjection, const RenderOptions& options, RenderStats& stats);
     void drawLinePaths(const Camera& camera, const Mat4& viewProjection, float seconds, const RenderOptions& options, RenderStats& stats);
     void drawPrecipitation(const Camera& camera, const Mat4& viewProjection, float seconds, const RenderOptions& options, RenderStats& stats);
+    /// The particles as the game's shaders/particles draw them: pictures
+    /// facing the camera, lit by the ambient light, blended or added.
+    void drawParticles(const Camera& camera, const Mat4& viewProjection, const RenderOptions& options, RenderStats& stats);
+    struct ParticleGroup {
+        std::string texture;
+        bool additive = false;
+        std::vector<std::array<float, 9>> particles; ///< position, size, orient, rgba
+    };
+    std::vector<ParticleGroup> particleGroups_;
+    GLuint particleVao_ = 0, particleBuffer_ = 0;
     static Batch::Kind kindOf(const ObjectDef* def);
     /// The kind a batch is culled as: kindOf, with tram rails and metro tracks
     /// kept as far as the roads they lie on or beside.
@@ -296,7 +335,7 @@ private:
     };
     std::vector<PathDraw> paths_;
     GLuint pathVao_ = 0, pathBuffer_ = 0;
-    Shader objectShader_, terrainShader_, waterShader_, shadowShader_, earthShader_, skyShader_, fallShader_, lampHaloShader_, sparkleShader_, beaconShader_, fireworksShader_, landmarkGlowShader_, projectorShadowShader_;
+    Shader surfaceShader_, surfaceBakeShader_, sprayShader_, objectShader_, terrainShader_, waterShader_, shadowShader_, earthShader_, skyShader_, fallShader_, lampHaloShader_, sparkleShader_, beaconShader_, fireworksShader_, particleShader_, landmarkGlowShader_, projectorShadowShader_;
     std::vector<std::array<float, 4>> boatWakes_;
     struct Projector {
         Vec3 position, colour, festive;
@@ -311,6 +350,7 @@ private:
     std::vector<ProjectorRig> projectorRigs_;
     GLuint projectorFallback_ = 0;
     GLuint glowTarget_ = 0, glowTexture_ = 0;
+    bool glowHdr_ = false;
     int glowWidth_ = 0, glowHeight_ = 0;
     GLuint emptyVao_ = 0;
     GLuint fallVao_ = 0, fallBuffer_ = 0;   ///< what falls: a quad, and a random place for each drop
@@ -333,6 +373,9 @@ private:
     bool reflectionActive_ = false, hasWater_ = false;
     std::array<GLuint, 3> targetBuffers_{}; ///< colour, depth, resolved colour
     int targetWidth_ = 0, targetHeight_ = 0, targetSamples_ = -1;
+    bool targetHdr_ = false;
+    GLuint sceneTexture_ = 0; ///< the resolved picture with HDR lighting, read by bloom_
+    std::unique_ptr<Bloom> bloom_;
 
     std::unordered_map<std::string, GpuMesh> meshes_;
     std::vector<Batch> batches_;
@@ -351,10 +394,14 @@ private:
     bool streetLightsDirty_ = true;
     float streetLightCell_ = 6;
     std::vector<std::array<float, 5>> streetAgentPositions_;
+    /// Wet-road spray: position, yaw, speed, rear axle, half track, seed, pitch.
+    std::vector<std::array<float, 9>> sprays_;
+    void drawSpray(const Camera& camera, const Mat4& viewProjection, float seconds, const RenderOptions& options, RenderStats& stats);
     struct EmergencyLight { Vec3 position, color; float radius; };
     std::vector<EmergencyLight> emergencyLights_;
     GLuint groundTextureArray_ = 0; ///< owned by the texture cache
-    GLuint waterTexture_ = 0, earthTexture_ = 0, baseTexture_ = 0; ///< idem
+    GLuint waterTexture_ = 0, earthTexture_ = 0, baseTexture_ = 0;
+    GLuint waterTexture2_ = 0, skyMap_ = 0; ///< water-n2, and the sky map of the water (a cube) ///< idem
     std::vector<std::int16_t> heights_;
     std::vector<std::uint16_t> attributes_; ///< as in attributeTexture_; 0x100 in the second one: dug out
     // The engine digs by blocks of 16 x 16 cells (GSystem.dll, FUN_100d6ab0).

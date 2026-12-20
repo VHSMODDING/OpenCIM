@@ -6,6 +6,7 @@
 #include "game/Calendar.h"
 #include "game/Lighting.h"
 #include "game/MapList.h"
+#include "game/ParticleEffect.h"
 #include "game/RealisticCity.h"
 #include "game/Terrain.h"
 #include "script/Parser.h"
@@ -24,6 +25,53 @@ std::string asText(const Bytes& b) { return {b.begin(), b.end()}; }
 } // namespace
 
 TEST_SUITE("game") {
+
+TEST_CASE("particles live, grow, fade and carry their own emitters as the engine's do") {
+    EmitterDef flame;
+    flame.direction = {0, 1, 0};
+    flame.minSpeed = flame.maxSpeed = 3;
+    flame.minAngle = flame.maxAngle = 0;
+    flame.minLife = flame.maxLife = 2;
+    flame.size = 0.5f;
+    flame.growth = 1, flame.growFrom = 0.1f, flame.growUntil = 6;
+    flame.airResist = 0;
+    flame.gravity = {0, 0, 0};
+    flame.density = 10;
+    flame.additive = true;
+    flame.colors = {{0x30FFFF00, 0x00FF0000}};
+    flame.autoemit = true;
+    EmitterDef spark = flame;
+    spark.density = 20;
+    spark.minLife = spark.maxLife = 0.5f;
+    EmitterDef carrier = flame;
+    carrier.density = 2;
+    carrier.carried = {spark};
+    ParticleField field;
+    field.setEffect({flame, carrier});
+    REQUIRE(field.emitters().size() == 3);
+    CHECK(field.emitters()[1].carried.size() == 1);
+    std::vector<ParticleField::Site> sites{{7, {100, 0, 100}, 0}};
+    for (int i = 0; i < 10; ++i) field.update(sites, 0.1f);
+    std::size_t flames = 0, sparks = 0;
+    for (const Particle& p : field.particles()) {
+        if (p.emitter == 0) {
+            ++flames;
+            CHECK(p.position.y >= 0);
+            CHECK(p.position.y <= 3.01f); // 3 m/s, no gravity, at most 1 s old
+            CHECK(p.size >= 0.5f * 0.99f);
+            CHECK(p.size <= 0.5f * 1.91f);
+            CHECK(((p.color >> 24) & 0xFF) <= 0x30); // fading from the first colour
+        }
+        if (p.emitter == 2) ++sparks;
+    }
+    CHECK(flames >= 9);
+    CHECK(flames <= 11);
+    CHECK(sparks > 0); // emitted by the carrier's particles
+    // The place goes: no new particle, the others die out.
+    for (int i = 0; i < 30; ++i) field.update({}, 0.1f);
+    CHECK(field.particles().empty());
+}
+
 
 TEST_CASE("station lighting excludes station wagons and unrelated stations") {
     ObjectDef def;

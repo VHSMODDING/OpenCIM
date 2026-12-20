@@ -246,6 +246,7 @@ void App::applyGraphics() {
     slowFrames_ = fastFrames_ = 0;
     render_.scale = static_cast<float>(adaptiveScale_) / 100;
     render_.lightModels = graphics_.lightModels;
+    render_.waterReflections = graphics_.waterReflections;
     render_.agentDistance = static_cast<float>(graphics_.agentDistance) / 100;
     if (textures_) textures_->setAnisotropy(graphics_.anisotropy);
     if (!hidden()) SDL_GL_SetSwapInterval(graphics_.vsync ? 1 : 0);
@@ -427,12 +428,44 @@ void App::updateLight(double elapsed) {
         advanceRemastered(*city_, dayIndex(simulation_->company().date()), speed_, elapsed);
         applyRemasteredLighting(city_->location);
         render_.overview = mode_ == Mode::Enhanced;
+        finishLight(*city_, elapsed, dayNightOn());
     } else if (dayAndNight_ && mode_ == Mode::Enhanced) {
         render_.light = lightingAt(city_->location, simulation_->hour());
         render_.atmosphere.windows = render_.atmosphere.headlights = true;
         illuminateLandmarks(render_.atmosphere, simulation_->hour(), render_.light.darkness, screenshotDay_.value_or(dayIndex(simulation_->company().date())),
                             1440.0f / std::max(1, speed_));
-    } else render_.light = classicLighting(city_->location);
+        finishLight(*city_, elapsed, true);
+    } else {
+        render_.light = classicLighting(city_->location);
+        finishLight(*city_, elapsed, false);
+    }
+    if (!city_) render_.hdr = false;
+}
+
+void App::finishLight(const City& city, double elapsed, bool cycle) {
+    plainLight_ = render_.light;
+    render_.hdr = graphics_.bloom;
+    if (!render_.hdr) return;
+    if (bloomCity_ != city.serial) {
+        bloomCity_ = city.serial;
+        bloomSeconds_ = 0;
+        if (renderer_) renderer_->resetExposure();
+    }
+    bloomSeconds_ += static_cast<float>(elapsed);
+    render_.light = hdrLighting(render_.light, city.location, cycle);
+    BloomParams& b = render_.bloom;
+    // engine.script: the saturation rises from grey in half a second once the
+    // city is shown, to the location's times the menu's.
+    // (In a scenario the engine first waits 3 s, grey, and turns to colour in
+    // 3 s; OpenCiM does not tell scenarios apart here yet.)
+    const float rise = hidden() ? 1.0f : std::clamp(bloomSeconds_ * 2.0f, 0.0f, 1.0f);
+    b.saturation = rise * city.location.saturation * graphics_.saturation;
+    b.saturationWeight = 1.0f;
+    // The original has a fixed hour; at night its exposure would light up the
+    // dark city: OpenCiM keeps it from going below a daylight value.
+    b.exposureFloor = cycle ? 0.12f : 0.0f;
+    b.strength = 1.0f - 0.75f * render_.light.darkness;
+    b.settle = hidden();
 }
 
 void App::handleEvent(const SDL_Event& event) {
@@ -600,6 +633,24 @@ void App::measureFrames(int count, int w, int h) {
     log::info(line);
 }
 
+void App::stepParticles(float seconds) {
+    // The fires: their object's emitters at each, in the interface's time
+    // (real time in the game); still while the game is paused.
+    const auto grid = ui_ ? ui_->grid() : nullptr;
+    if (!grid || !grid->city() || !grid->simulation()) {
+        fireParticles_.clear();
+        return;
+    }
+    const auto& fires = grid->simulation()->fires();
+    if (fireParticlesCity_ != grid->city()->serial || (fireParticles_.empty() && !fires.empty())) {
+        fireParticles_.setEffect(grid->fireEffect());
+        fireParticlesCity_ = grid->city()->serial;
+    }
+    std::vector<ParticleField::Site> sites;
+    for (const Simulation::Fire& f : fires) sites.push_back({f.id, f.position, kPi}); // placed unturned: yaw pi, as placeItem
+    fireParticles_.update(sites, grid->timeSpeed() > 0 ? seconds : 0.0f);
+}
+
 bool App::drawUiScene(int pixelsW, int pixelsH, float seconds) {
     uiCityDrawn_ = false;
     const float sinceLast = std::clamp(seconds - uiSeconds_, 0.0f, 0.1f);
@@ -631,6 +682,7 @@ bool App::drawUiScene(int pixelsW, int pixelsH, float seconds) {
     } else {
         renderer_->setAgents(grid->simulation()->agents());
     }
+    renderer_->setParticles(fireParticles_.particles(), fireParticles_.emitters());
     Camera camera;
     camera.target = view->target;
     camera.pitch = view->tilt;
@@ -639,6 +691,7 @@ bool App::drawUiScene(int pixelsW, int pixelsH, float seconds) {
     camera.fovY = view->fovDegrees * kPi / 180.0f;
     const Location& location = grid->city()->location;
     applyRemasteredLighting(location);
+    finishLight(*grid->city(), sinceLast, dayNightOn());
     render_.overview = remastered_.freeCamera;
     if (remastered_.freeCamera) {
         const City& city = *grid->city();
@@ -649,9 +702,12 @@ bool App::drawUiScene(int pixelsW, int pixelsH, float seconds) {
     stats_ = renderer_->draw(camera, pixelsW, pixelsH, seconds, render_);
     render_.underground = false;
     uiCityDrawn_ = true;
-    if (sound_)
+    if (sound_) {
         sound_->hearVehicles(grid->timeSpeed() > 0 ? grid->simulation() : nullptr, camera.eye(), camera.yaw, camera.distance,
                              sinceLast * static_cast<float>(grid->timeSpeed()), grid->underground());
+        const bool weather = remastered_.weather != RemasteredSettings::WeatherOff && !grid->underground();
+        sound_->weather(weather ? &weather_.sky() : nullptr, weather_.takeStrike(), sinceLast);
+    }
     return true;
 }
 
@@ -692,6 +748,8 @@ void App::applyRemasteredLighting(const Location& location) {
         a.mist = sky.mist;
         a.wind = sky.wind;
         a.wetness = sky.wetness;
+        a.puddles = sky.puddles;
+        a.heavy = sky.heavy;
         a.snowCover = sky.snowCover;
         a.flash = sky.flash;
         a.spring = sky.season.spring;
@@ -773,6 +831,9 @@ GLuint App::drawTargetScene(const ui::Viewport& viewport, int width, int height)
     RenderOptions options = render_;
     options.scale = 1;
     options.samples = 0;
+    // Secondary views have no bloom pass here: the light as before it.
+    options.hdr = false;
+    options.light = plainLight_;
     return renderer_->drawToTexture(camera, width, height, w, h, uiSeconds_, options);
 }
 
@@ -1217,6 +1278,7 @@ int App::takeScreenshot() {
         for (double t = 0; t < options_.uiSeconds && ui_; t += 1.0 / 30) {
             ui_->update(1.0 / 30);
             updateRemastered(1.0 / 30);
+            stepParticles(1.0f / 30);
             if (next >= options_.uiActions.size() || t < due) continue;
             const std::string& a = options_.uiActions[next++];
             due = t + 1;
@@ -1310,6 +1372,7 @@ int App::run() {
                 loadGraphics();
             }
             updateRemastered(elapsed);
+            stepParticles(static_cast<float>(elapsed));
             if (const auto url = ui_->takeUrl()) SDL_OpenURL(url->c_str());
             if (ui_->quitting()) {
                 // Started on its own, the game's interface is the program;
@@ -1357,6 +1420,8 @@ int App::run() {
         if (sound_) {
             sound_->update(city_ ? &*city_ : nullptr, speed_ > 0 ? simulation_.get() : nullptr, camera_.target, camera_.yaw, camera_.distance);
             sound_->hearVehicles(speed_ > 0 ? simulation_.get() : nullptr, camera_.eye(), camera_.yaw, camera_.distance, elapsed * static_cast<float>(speed_), render_.underground);
+            const bool weather = city_ && remastered_.weather != RemasteredSettings::WeatherOff && !render_.underground;
+            sound_->weather(weather ? &weather_.sky() : nullptr, weather_.takeStrike(), static_cast<float>(elapsed));
         }
 
         ImGui_ImplOpenGL3_NewFrame();

@@ -82,6 +82,8 @@ public:
     /// The scripts count metres from the middle of the map, OpenCiM from its corner.
     Vec3 toScript(Vec3 p) const;
     Vec3 toMap(Vec3 p) const;
+    /// The particle emitters of the fire object's script (fire-medium.script).
+    std::vector<EmitterDef> fireEffect() const;
     /// What getGridObject gives for a type, or null.
     Value type(const std::string& name) const;
     /// The name of a type given as its object or as text.
@@ -196,6 +198,8 @@ private:
     std::unordered_map<std::uint32_t, std::weak_ptr<GridWorldVehicle>> worldVehicles_; ///< by WorldVehicles id
     std::unordered_map<std::uint32_t, std::weak_ptr<GridCharacter>> characters_; ///< by serial
     std::unordered_map<std::uint32_t, int> moods_; ///< citizens with a mood, as last told (onCitizenMood)
+    /// The fires burning, as told to fire-medium.script (its $instance), by Simulation::Fire::id.
+    std::unordered_map<std::uint32_t, std::shared_ptr<Stub>> fireInstances_;
     std::unordered_map<std::uint32_t, std::shared_ptr<GridPiece>> pieces_; ///< by Simulation::Thing
     std::unordered_map<std::uint32_t, std::shared_ptr<GridPiece>> markers_; ///< by item
     mutable std::uint64_t projected_ = 0; ///< the frame projection_ is for

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 #include "core/Math.h"
+#include "game/ParticleEffect.h"
 #include "ui/Controls.h"
 
 #include <map>
@@ -44,6 +45,25 @@ public:
         result = Value(std::int64_t{0});
         return true;
     }
+};
+
+/// `new_particleEmitter(owner)` and `new_emittingParticleEmitter(owner)`: it
+/// keeps what the script tells it (FUN_1005e550), for the effects drawn with
+/// an object's instances (the fire's, metro/objects/misc/fire-medium.script).
+/// An emitter made on another emitter is carried by that one's particles.
+class ParticleEmitter : public Stub {
+public:
+    ParticleEmitter(UiEngine& engine, std::string name) : Stub(engine, std::move(name)) {}
+    bool call(script::Interpreter& in, const std::string& name, const std::vector<Value>& args, Value& result) override;
+    /// What it emits, with the emitters its particles carry.
+    EmitterDef def() const;
+    /// The emitters of an object's script: the children of its type.
+    static std::vector<EmitterDef> of(const Module& owner);
+
+private:
+    float growth_ = 0, growFrom_ = 0, growUntil_ = 1000;
+    std::vector<std::pair<std::uint32_t, std::uint32_t>> colors_;
+    std::string texture_;
 };
 
 /// `$window.video.new_textureTarget(width, height, ...)`: a picture that the

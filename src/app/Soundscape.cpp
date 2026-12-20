@@ -10,6 +10,9 @@ namespace ocim {
 namespace {
 
 constexpr std::size_t kMusic = 0, kAmbience = 1;
+constexpr std::size_t kRain = 2; ///< and the three channels after it: light, steady, heavy rain, wet traffic
+constexpr const char* kRainSounds[] = {"addons/opencim/weather/sounds/light-rain.mp3", "addons/opencim/weather/sounds/slowly-raining-loop.mp3",
+                                       "addons/opencim/weather/sounds/heavy-rain-roof.mp3", "addons/opencim/weather/sounds/cars-rainy-street.mp3"};
 constexpr float kQueued = 0.25f; // seconds kept ahead of the sound card
 
 std::string ambiencePath(Surroundings s) {
@@ -89,6 +92,46 @@ float Soundscape::random(float a, float b) {
     return a + (b - a) * static_cast<float>(random_ >> 8) / 16777216.0f;
 }
 
+void Soundscape::weather(const Sky* sky, float strike, float seconds) {
+    if (!stream_) return;
+    // weather.script, updateSound: the levels of each loop.
+    float volume[4] = {};
+    if (sky && ambience) {
+        const float w = sky->rain, h = sky->heavy;
+        const float level = std::min(1.0f, w * 1.3f);
+        volume[0] = 0.55f * level * (1 - h) * (1 - w);
+        volume[1] = 0.55f * level * (1 - h) * w;
+        volume[2] = 0.7f * level * h;
+        volume[3] = 0.22f * std::clamp((sky->wetness - 0.2f) / 0.8f, 0.0f, 1.0f) * (1 - 0.5f * h);
+    }
+    // With the game's ambience volume, the mod's levels at its default.
+    const float gain = std::min(1.0f, ambienceVolume / 0.2f);
+    for (std::size_t i = 0; i < 4; ++i) {
+        const float v = volume[i] * gain;
+        // Started above a whisper, stopped at silence.
+        if (v > 0.005f && rainPaths_[i].empty()) play(kRain + i, kRainSounds[i], rainPaths_[i]);
+        else if (v <= 0.005f && !rainPaths_[i].empty()) play(kRain + i, "", rainPaths_[i]);
+        mixer_.setVolume(kRain + i, v);
+    }
+    // weather.script, strike: the sound comes 0.5 to 6 s after the flash (340 m/s).
+    if (strike >= 0 && sky) thunders_.push_back({0.5f + 5.5f * (1 - strike), strike});
+    for (std::size_t i = 0; i < thunders_.size();) {
+        Thunder& t = thunders_[i];
+        t.wait -= seconds;
+        if (t.wait > 0) {
+            ++i;
+            continue;
+        }
+        // Near: the sharp blast; middle: a clap that rolls on; far: a low rumble.
+        const char* file = t.close > 0.65f ? "thunder-blast-close.mp3" : t.close > 0.3f ? "thunder-clap.mp3" : "thunder-distant.mp3";
+        if (const auto pcm = sound(std::string("addons/opencim/weather/sounds/") + file); pcm && ambience) {
+            const float v = (0.25f + 0.65f * t.close) * gain, pitch = 0.85f + random(0.0f, 0.2f) + 0.1f * t.close;
+            mixer_.play3d(pcm, false, v, v, pitch);
+        }
+        thunders_.erase(thunders_.begin() + static_cast<std::ptrdiff_t>(i));
+    }
+}
+
 std::shared_ptr<const Mixer::Pcm> Soundscape::sound(const std::string& path) {
     const auto [it, added] = sounds_.try_emplace(path);
     if (added) {
@@ -149,7 +192,10 @@ void Soundscape::hearVehicles(Simulation* simulation, Vec3 eye, float yaw, float
         const ObjectDef& def = *v.def;
         const ObjectDef::Sound* snd = nullptr;
         float volume = 0, pitch = 1;
-        if (def.engineSound.any()) {
+        if (v.steady) {
+            snd = &def.engineSound; // a fire's loop, as recorded
+            volume = 1;
+        } else if (def.engineSound.any()) {
             snd = &def.engineSound;
             volume = std::clamp(v.load, 0.4f, 1.0f);
             pitch = std::clamp(v.speed * 0.2f, 0.4f, 1.0f);

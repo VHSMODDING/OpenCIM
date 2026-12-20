@@ -60,6 +60,7 @@ private:
     std::vector<Vertex> batch_;
     GLuint batchTexture_ = 0, batchMask_ = 0, mask_ = 0;
     bool batchRepeat_ = false;
+    bool logo_ = false, batchLogo_ = false;
     int width_ = 0, height_ = 0, pixelsW_ = 0, pixelsH_ = 0;
     Clip clip_{};
     double time_ = 0;

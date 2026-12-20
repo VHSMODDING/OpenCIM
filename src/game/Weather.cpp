@@ -163,6 +163,7 @@ Weather::Kind Weather::pick(const Climate& climate, int dayOfYear, float hour) {
 void Weather::reset(const RemasteredSettings& settings, const Climate& climate, int dayOfYear, float hour) {
     started_ = true;
     sky_ = {};
+    water_ = 0;
     snowTime_ = unit() * 150;
     kind_ = Clear;
     if (settings.weather == RemasteredSettings::WeatherDynamic) kind_ = pick(climate, dayOfYear, hour);
@@ -178,8 +179,11 @@ void Weather::reset(const RemasteredSettings& settings, const Climate& climate, 
         sky_.snowCover = unit() * 0.65f;
     if (settings.weather == RemasteredSettings::WeatherSnow)
         sky_.snowCover = 0.45f;
-    // A map opens in the middle of its current weather, including precipitation.
+    // A map opens in the middle of its current weather, including precipitation
+    // and the water it has left on the ground.
+    if (kind_ == Rain || kind_ == Storm) water_ = 3;
     update(25, settings, climate, dayOfYear, hour);
+    sky_.puddles = std::clamp((water_ - 1) / 2, 0.0f, 1.0f);
 }
 
 void Weather::update(float seconds, const RemasteredSettings& settings, const Climate& climate, int dayOfYear, float hour) {
@@ -220,7 +224,9 @@ void Weather::update(float seconds, const RemasteredSettings& settings, const Cl
     if (snowing && snow > 0) {
         // Snow showers range from sparse flurries to sustained heavy snowfall.
         const float pulse = 0.5f + 0.5f * std::sin(snowTime_ * 0.035f);
-        snow = std::clamp(snow * (0.24f + 1.25f * pulse), 0.0f, 1.0f);
+        // Chosen in the menu, it always properly snows.
+        const float lull = kind_ == Snow ? 0.55f : 0.24f;
+        snow = std::clamp(snow * (lull + 1.25f * pulse), 0.0f, 1.0f);
         look.mist *= 0.35f + 0.65f * snow;
     }
     if (snowing && kind_ == Storm) look.wind = 2.5f; // a blizzard, no lightning
@@ -232,29 +238,43 @@ void Weather::update(float seconds, const RemasteredSettings& settings, const Cl
     sky_.snow = approach(sky_.snow, snow * cover, rate * 1.4f, seconds);
     sky_.mist = approach(sky_.mist, look.mist, rate * 0.6f, seconds);
     sky_.wind = approach(sky_.wind, look.wind, rate, seconds);
+    sky_.heavy = approach(sky_.heavy, kind_ == Storm && !snowing ? 1.0f : 0.0f, rate, seconds);
     // The ground: wet in a minute of rain, dry in a few without it.
     if (sky_.rain > 0.05f) sky_.wetness = std::min(1.0f, sky_.wetness + seconds * sky_.rain / 30);
     else sky_.wetness = std::max(0.0f, sky_.wetness - seconds * (0.2f + 0.8f * (1 - sky_.clouds)) / 150);
+    // Standing water, after Pfahli's OpenCiM weather (weather.script,
+    // updateGround), its game hours as 30 real seconds: filled by the square of
+    // the rain (drizzle hardly adds any), more in heavy rain, drained by the
+    // gutters. Puddles from 1 unit (about 50 s of steady rain), full at 3;
+    // they last some minutes after the rain, longer than the film.
+    constexpr float kHour = 30;
+    water_ = std::clamp(water_ + seconds / kHour * (sky_.rain * sky_.rain * (0.8f + 2.2f * sky_.heavy) - (0.15f + 0.1f * water_)), 0.0f, 8.0f);
+    const float wantPuddles = std::clamp((water_ - 1) / 2, 0.0f, 1.0f);
+    sky_.puddles += std::clamp(wantPuddles - sky_.puddles, -0.1f * seconds, 0.1f * seconds);
     if (sky_.snow > 0.05f) sky_.snowCover = std::min(1.0f, sky_.snowCover + seconds * sky_.snow / 100);
     else if (sky_.temperature > 1 && settings.weather != RemasteredSettings::WeatherSnow) sky_.snowCover = std::max(0.0f, sky_.snowCover - seconds * std::max(0.1f, sky_.temperature) / 400);
     // Melting snow wets the ground.
     if (sky_.snowCover > 0 && sky_.temperature > 1) sky_.wetness = std::max(sky_.wetness, sky_.snowCover * 0.8f);
 
-    // Lightning: a strike every few seconds in a storm, in two or three flickers.
+    // Lightning, after Pfahli's OpenCiM weather (weather.script, strike):
+    // 10 to 60 real seconds apart; one soft pulse, up in 0.05 s and gone in
+    // about half a second, brighter when nearer, never a white-out.
     flashAge_ += seconds;
     if (kind_ == Storm && !snowing && sky_.rain > 0.4f) {
         nextStrike_ -= seconds;
         if (nextStrike_ <= 0) {
+            const float close = unit();
+            flashPeak_ = 0.35f + 0.45f * close;
             flashAge_ = 0;
-            struck_ = true;
-            nextStrike_ = 4 + unit() * 11;
+            strike_ = close;
+            nextStrike_ = 10 + 50 * unit();
         }
     }
     const float a = flashAge_;
-    sky_.flash = a < 0.08f ? 1.0f : a < 0.16f ? 0.15f : a < 0.24f ? 0.8f : a < 0.7f ? 0.5f * (1 - (a - 0.24f) / 0.46f) : 0.0f;
+    sky_.flash = a < 0.05f ? flashPeak_ * a / 0.05f : a < 0.8f ? flashPeak_ * std::pow(0.5f, (a - 0.05f) / 0.12f) : 0.0f;
 }
 
-bool Weather::takeStrike() { return std::exchange(struck_, false); }
+float Weather::takeStrike() { return std::exchange(strike_, -1.0f); }
 
 float Weather::visibility() const {
     const float v = 1 - 0.35f * sky_.clouds * 0.5f - 0.45f * std::max(sky_.rain, sky_.snow * 1.3f) - 0.8f * sky_.mist;
@@ -265,7 +285,9 @@ Lighting Weather::apply(Lighting light) const {
     const Sky& s = sky_;
     const float overcast = ramp(0.25f, 1.0f, s.clouds);
     // The sun goes behind the clouds; the light of the sky stays, greyer.
-    const float sun = 1 - 0.8f * overcast;
+    // Under a covered sky no shadows are left; in the rain the light is the
+    // sky's alone (OpenCiM's).
+    const float sun = (1 - 0.95f * overcast) * (1 - 0.7f * std::max(s.rain, s.snow));
     const Vec3 grey{0.62f, 0.64f, 0.68f};
     const float level = (light.sunColor.x + light.sunColor.y + light.sunColor.z) / 3 * 0.35f + (light.ambient.x + light.ambient.y + light.ambient.z) / 3 * 0.6f;
     light.sunColor = light.sunColor * sun;
@@ -278,8 +300,10 @@ Lighting Weather::apply(Lighting light) const {
     // Dark storms light the lamps.
     light.darkness = std::max(light.darkness, ramp(0.75f, 1.0f, s.clouds) * 0.4f * std::max(s.rain, s.snow));
     if (s.flash > 0) {
+        // As Pfahli's OpenCiM: the flash lifts the sun and the sky light.
         const Vec3 white{0.85f, 0.88f, 1.0f};
-        light.ambient = light.ambient + white * (1.6f * s.flash);
+        light.sunColor = light.sunColor * (1 + 1.1f * s.flash);
+        light.ambient = light.ambient * (1 + 1.6f * s.flash) + white * (0.25f * s.flash);
         light.fogColor = light.fogColor + white * (0.5f * s.flash);
     }
     return light;

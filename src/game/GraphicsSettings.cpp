@@ -67,6 +67,10 @@ void GraphicsSettings::read(std::string_view script) {
     flag("adaptiveResolution", adaptiveResolution);
     number("renderScale", renderScale, 50, 100);
     number("agentDistance", agentDistance, 100, 400);
+    flag("waterReflections", waterReflections);
+    flag("bloom", bloom);
+    if (const auto v = valueOf(script, "saturation"); v && !v->empty())
+        saturation = std::clamp(static_cast<float>(std::strtod(v->c_str(), nullptr)), 0.0f, 1.0f);
 }
 
 std::string GraphicsSettings::writeTo(std::string script) const {
@@ -78,6 +82,7 @@ std::string GraphicsSettings::writeTo(std::string script) const {
     write(script, "adaptiveResolution", adaptiveResolution ? "true" : "false");
     write(script, "renderScale", std::to_string(renderScale));
     write(script, "agentDistance", std::to_string(agentDistance));
+    write(script, "waterReflections", waterReflections ? "true" : "false");
     return script;
 }
 

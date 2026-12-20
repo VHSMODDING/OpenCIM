@@ -64,6 +64,9 @@ ctest --test-dir build -C Release --output-on-failure
 
 A tag `vX.Y.Z` pushed to GitHub runs `.github/workflows/release.yml`: it builds `OpenCiM.app` for Apple Silicon and Intel, and Windows and Linux x64 folders, each with `content`, and publishes them with the notes of `.github/release-notes.md`. Update the version in `CMakeLists.txt` and the notes before tagging.
 
+For notarized macOS builds, the release maintainer can run `bash scripts/setup-macos-signing.sh v0.9.0` from the repository. It creates a certificate request if needed, guides the maintainer through obtaining a Developer ID Application certificate and an Apple app-specific password, sets encrypted GitHub Actions secrets, and rebuilds the selected release. An existing certificate can be supplied as the first argument (`.p12`). The workflow signs both executables with the hardened runtime, notarizes and staples the app before packaging. If signing credentials have yet to be configured, the macOS builds use ad hoc signatures.
+
+
 ## Facts about formats
 
 Do not guess. Each statement in `docs/formats` is one of:

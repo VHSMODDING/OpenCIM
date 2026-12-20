@@ -20,12 +20,15 @@ The active completion checklist is in [Stabilisation before 1.0](docs/STABILIZAT
   - [x] Money: calendar, purchases, tickets, fines, upkeep, energy, wages, wear
   - [x] Loans, breakdowns, depots
   - [x] Changing lines on a journey
+  - [x] Configurable operating hours per transport line, including overnight service, retained in saves
   - [x] Trams and trolleys: lines on the map's rails, laying rails
   - [x] Metro: lines through the map's stations, laying tracks and building stations
   - [x] Boats, helicopters: waterways, docks, heliports, flights
 - [x] **0.6 Original Interface**: the game's own menus and in-game interface, drawn from its files
   - [x] Main menu, options, map and campaign selection, loading screen
   - [x] Stops, lines, vehicles and money through the game's own panels
+  - [x] Building catalogue search and improved line statistics
+  - [x] Tram track placement and metro station connections corrected
   - [x] The other building tools: rails, metro, stations, docks, heliports and demolition, with the mouse. Roads are only built in the map editor in the original (see 0.8)
   - [x] Underground view
   - [x] Saving and loading a game from the game's menus
@@ -45,6 +48,7 @@ The active completion checklist is in [Stabilisation before 1.0](docs/STABILIZAT
     - [x] Stage 3: roads, alleys, bridges, tunnels, railways and the network
     - [x] Stage 4: timeline (actions dated by the time bar) and undo
 - [ ] **0.9 Living city**: the citizens as the player sees and follows them
+  - [x] Persistent citizen identities, household and job assignments, schedules and ongoing journeys in OpenCiM saves
   - [x] Clicking a walker or a car opens the secondary view on its citizen (portrait, name, home, work, destination, way of travel, pins, camera following), as in the original
   - [x] Realistic time without endless jams: trips seen at most an hour and a half of the day, drivers leave a car after standing a minute, departures for work count the trip, evening outings spread out
   - [x] The main camera follows what the secondary view shows (a click on its picture), until the right button or a move of the view by hand

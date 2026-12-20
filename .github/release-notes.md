@@ -1,8 +1,10 @@
-OpenCiM 0.8.5 brings visual improvements, gameplay fixes and a new optional vehicle maintenance setting.
+## OpenCiM 0.9.0
 
-- Fires have been restored.
-- HDR is enabled and lighting has been improved.
-- The optional **Realistic Wear** setting lets maintenance gradually restore vehicle condition and reduces excessive breakdowns.
-- Fixed display banners and displayed missions.
+- Transport lines now have configurable operating hours.
+- Citizens persist throughout the game and across saves and reloads.
+- Improved night lighting, building windows, stained glass and vehicle lights.
+- Fixed tram track placement and improved metro track connections.
+- Improved line statistics, optional Line Statistics Plus integration and building catalogue search.
+- Improved save restoration and campaign objectives, with all 32 installed original save packages tested.
 
-OpenCiM remains a work in progress. Windows builds are checked automatically; gameplay on a Windows computer has not been verified.
+Original save compatibility remains partial.

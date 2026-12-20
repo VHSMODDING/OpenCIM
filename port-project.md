@@ -1797,3 +1797,8 @@ Still open:
 - Underground view: roads and buildings are not drawn there and the ground has holes under fully covered cells (FUN_100d6ab0, 0xf00), through which the engine shows the viewport's clear colour 0xFF373028 (engine.script). OpenCiM showed the fog colour, so roads and buildings appeared as glowing white shapes. The clear colour is now the engine's brown under the ground.
 - Checked with a scratch exploration on Berlin (two stations, both ends, 8 directions, levels -2/-3/-4, both drag directions): every drag leaving a station now passes, except through the station itself or under water. Ramp `metro_subway_ground`: tunnels leave and reach its underground end; ground tracks from its ground end; elevated tracks from a ground dead end and into it climb and come down by 0x80 a piece; a subway track under a ground end does not join it.
 - New installation tests: the subway tool in the original interface lays a tunnel from a station's end pointed at its own depth while the tool is one level above (fails without the start rule), and tunnels leave a station towards the three depths in five directions with slopes of at most 0x80. `opencim --underground` takes screenshots of the underground view.
+
+### 2026-12-20 - OpenCiM 0.9.0
+
+- Operating hours per line, persistent citizens and simulation state, improved night lighting, building search and line statistics.
+- Corrected tram track placement and metro connections. The detailed compatibility and validation results are in COMPATIBILITY.md and docs/STABILIZATION.md.

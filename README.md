@@ -13,11 +13,11 @@ OpenCiM reimplements the game engine and loads the cities, vehicles, textures an
 </p>
 
 <p align="center">
-  <strong>OpenCiM 0.8.5 for macOS and Windows</strong><br>
+  <strong>OpenCiM 0.9.0 for macOS, Windows and Linux</strong><br>
   <a href="https://github.com/VHSMODDING/OpenCIM/releases/latest"><strong>Download</strong></a> · <a href="#download-and-install">Install</a> · <a href="COMPATIBILITY.md">Compatibility notes</a>
 </p>
 
-> **Status: work in progress (0.8.5).** The game runs in its own interface, driven by its scripts: menus, sandbox games, every kind of line (bus, tram, metro, boat, helicopter), the building tools, saving, scenarios and the campaign, and the map editor. Campaign integration tests complete 45 route objectives, seven line-count objectives, ten cash-balance objectives and additional fleet, modernization and company objectives, including Berlin’s final passenger-and-balance objective. Native saved citizen and vehicle states are partially supported. This is not a complete replacement for the original game yet. See [What works](#what-works) for the current limits.
+> **Status: work in progress (0.9.0).** The game runs in its own interface, driven by its scripts: menus, sandbox games, every kind of line (bus, tram, metro, boat, helicopter), the building tools, saving, scenarios and the campaign, and the map editor. Campaign integration tests complete 45 route objectives, seven line-count objectives, ten cash-balance objectives and additional fleet, modernization and company objectives, including Berlin’s final passenger-and-balance objective. Native saved citizen and vehicle states are partially supported. This is not a complete replacement for the original game yet. See [What works](#what-works) for the current limits.
 
 ## About this project
 
@@ -49,12 +49,12 @@ The [development journal](port-project.md) records the work as it progresses.
 
 | Platform | Download | Status |
 |---|---|---|
-| macOS 15 Sequoia or later, Apple Silicon (M1 and later) | `OpenCiM-0.8.5-macOS-AppleSilicon.zip` | Tested on macOS Sequoia and an M1 Pro, with compatibility gaps |
-| Windows 10 and 11, 64-bit | `OpenCiM-0.8.5-Windows-x64.zip` | Built automatically, not yet tested on a Windows computer |
-| macOS Intel | None yet | x86-64 build, tests and rendering verified under Rosetta |
-| Linux, SteamOS, Steam Deck | None yet | Linux build workflow configured; runtime verification pending |
+| macOS 15 Sequoia or later, Apple Silicon (M1 and later) | `OpenCiM-0.9.0-macOS-AppleSilicon.zip` | Tested on macOS Sequoia and an M1 Pro, with compatibility gaps |
+| Windows 10 and 11, 64-bit | `OpenCiM-0.9.0-Windows-x64.zip` | Built automatically, not yet tested on a Windows computer |
+| macOS 15 Sequoia or later, Intel | `OpenCiM-0.9.0-macOS-Intel.zip` | x86-64 build, tests and rendering verified under Rosetta |
+| Linux, SteamOS, Steam Deck | `OpenCiM-0.9.0-Linux-x64.tar.gz` | Linux build workflow configured; runtime verification pending |
 
-Version **0.8.5** is under active development. See [COMPATIBILITY.md](COMPATIBILITY.md) for tested features and known differences from the original.
+Version **0.9.0** is under active development. See [COMPATIBILITY.md](COMPATIBILITY.md) for tested features and known differences from the original.
 
 ## Requirements
 
@@ -145,7 +145,7 @@ In the game's interface, stops, lines and vehicles are made with the original pa
 2. Plan stops for the return journey too: vehicles only serve stops on their own side of the street.
 3. Choose *Done* (or press Escape), select a bus and click *Add*. Citizens can then walk to the stops and use the line.
 
-Use *Pause*, *Delete line* and the small *x* buttons to manage lines and vehicles. Scenario maps can contain existing lines.
+Use *Pause*, *Delete line* and the small *x* buttons to manage lines and vehicles. Each line can have operating hours, including overnight service and 24-hour service. Scenario maps can contain existing lines.
 
 Trams can use the map's rails, and rails can be laid along roads. Metro tracks can be laid and stations built underground, at ground level or elevated, and docks and heliports can be built for boat and helicopter lines. Buildings, trees, rails, tracks and stops can be demolished, and a game can be saved and loaded from the original menus.
 
@@ -169,7 +169,7 @@ Trams can use the map's rails, and rails can be laid along roads. Metro tracks c
 | Original saved games | Partial import of native citizen identities, drivers, walkers, line vehicles and passengers; native autonomous trains, boats and aircraft are partially restored; unresolved motion remains |
 | Not yet implemented | Traffic lights, vehicle and building sounds, and full mod support |
 
-OpenCiM's own saves retain the company, lines, citizen schedules, ongoing trips, parked vehicles, autonomous traffic, and service state through versioned extensions.
+OpenCiM's own saves retain the company, lines, operating hours, citizen identities and schedules, ongoing trips, parked vehicles, autonomous traffic, and service state through versioned extensions.
 
 See [COMPATIBILITY.md](COMPATIBILITY.md) for detailed feature and platform status, known differences and tested add-ons, and [ROADMAP.md](ROADMAP.md) for the plan.
 

@@ -12,6 +12,10 @@ on:
       tag:
         description: Tag of the release to build
         required: true
+      macos_only:
+        description: Re-sign the existing macOS release archives
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -40,6 +44,7 @@ jobs:
         with:
           ref: ${{ env.TAG }}
       - name: Build
+        if: ${{ !inputs.macos_only }}
         run: |
           cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DOPENCIM_BUILD_TESTS=ON -DCMAKE_OSX_ARCHITECTURES="$MAC_ARCH" -DCMAKE_OSX_DEPLOYMENT_TARGET=15.0
           cmake --build build --config Release --parallel 4
@@ -49,7 +54,18 @@ jobs:
             "$executable" --help >/dev/null
           done
       - name: Test
+        if: ${{ !inputs.macos_only }}
         run: ctest --test-dir build -C Release --output-on-failure
+      - name: Extract existing release
+        if: ${{ inputs.macos_only }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version="${TAG#v}"
+          gh release download "$TAG" --pattern "OpenCiM-${version}-macOS-${MAC_PACKAGE}.zip" --dir "$RUNNER_TEMP"
+          mkdir -p dist
+          ditto -x -k "$RUNNER_TEMP/OpenCiM-${version}-macOS-${MAC_PACKAGE}.zip" dist
+          test -x dist/OpenCiM.app/Contents/MacOS/opencim
       - name: Package
         env:
           MACOS_CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE }}
@@ -60,10 +76,12 @@ jobs:
         run: |
           version="${TAG#v}"
           app=dist/OpenCiM.app
-          mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
-          cp build/opencim build/opencim-cli "$app/Contents/MacOS/"
-          cp -R content "$app/Contents/Resources/content"
-          cp src/app/assets/opencim.icns "$app/Contents/Resources/OpenCiM.icns"
+          if [[ ! -d "$app" ]]; then
+            mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+            cp build/opencim build/opencim-cli "$app/Contents/MacOS/"
+            cp -R content "$app/Contents/Resources/content"
+            cp src/app/assets/opencim.icns "$app/Contents/Resources/OpenCiM.icns"
+          fi
           cat > "$app/Contents/Info.plist" <<EOF
           <?xml version="1.0" encoding="UTF-8"?>
           <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -95,16 +113,23 @@ jobs:
             trap 'security delete-keychain "$keychain" 2>/dev/null || true; rm -rf "$signing_dir"' EXIT
             keychain_password="$(openssl rand -hex 24)"
             printf '%s' "$MACOS_CERTIFICATE" | base64 -D > "$signing_dir/certificate.p12"
-            # Apple's keychain importer does not support every modern
-            # PKCS#12 encryption/MAC format emitted by newer OpenSSL versions.
-            # Repackage with compatible algorithms, keeping the key in a pipe.
-            set -o pipefail
+            # Repackage with algorithms supported by Apple's keychain.
+            # Keep the temporary identity private and delete it after import.
+            umask 077
             openssl_bin="$(brew --prefix openssl@3)/bin/openssl"
-            "$openssl_bin" pkcs12 -in "$signing_dir/certificate.p12" -passin env:MACOS_CERTIFICATE_PASSWORD -nodes | \
-              "$openssl_bin" pkcs12 -export -out "$signing_dir/keychain-compatible.p12" \
-                -passout env:MACOS_CERTIFICATE_PASSWORD -keypbe PBE-SHA1-3DES -certpbe PBE-SHA1-3DES -macalg sha1
+            "$openssl_bin" pkcs12 -in "$signing_dir/certificate.p12" -passin env:MACOS_CERTIFICATE_PASSWORD \
+              -clcerts -nokeys -out "$signing_dir/certificate.pem"
+            "$openssl_bin" pkcs12 -in "$signing_dir/certificate.p12" -passin env:MACOS_CERTIFICATE_PASSWORD \
+              -nocerts -nodes -out "$signing_dir/private.pem"
+            "$openssl_bin" pkcs12 -export -in "$signing_dir/certificate.pem" -inkey "$signing_dir/private.pem" \
+              -out "$signing_dir/keychain-compatible.p12" -passout env:MACOS_CERTIFICATE_PASSWORD \
+              -keypbe PBE-SHA1-3DES -certpbe PBE-SHA1-3DES -macalg sha1
+            rm -f "$signing_dir/private.pem"
             security create-keychain -p "$keychain_password" "$keychain"
             security unlock-keychain -p "$keychain_password" "$keychain"
+            curl --fail --silent --show-error --location https://www.apple.com/certificateauthority/DeveloperIDG2CA.cer \
+              --output "$signing_dir/DeveloperIDG2CA.cer"
+            security import "$signing_dir/DeveloperIDG2CA.cer" -k "$keychain"
             security import "$signing_dir/keychain-compatible.p12" -k "$keychain" -P "$MACOS_CERTIFICATE_PASSWORD" -T /usr/bin/codesign
             security set-key-partition-list -S apple-tool:,apple: -s -k "$keychain_password" "$keychain"
             identity="$(security find-identity -v -p codesigning "$keychain" | awk '/Developer ID Application/{print $2; exit}')"
@@ -122,6 +147,7 @@ jobs:
             xcrun stapler staple "$app"
             xcrun stapler validate "$app"
             spctl --assess --type execute --verbose "$app"
+            umask 022
           else
             codesign --force --deep --sign - "$app"
           fi
@@ -137,6 +163,7 @@ jobs:
           path: OpenCiM-*-macOS-${{ matrix.package }}.zip
 
   windows:
+    if: ${{ !inputs.macos_only }}
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -164,6 +191,7 @@ jobs:
           path: OpenCiM-*-Windows-x64.zip
 
   linux:
+    if: ${{ !inputs.macos_only }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -199,6 +227,7 @@ jobs:
 
   publish:
     needs: [macos, windows, linux]
+    if: ${{ always() && needs.macos.result == 'success' && (inputs.macos_only || (needs.windows.result == 'success' && needs.linux.result == 'success')) }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4

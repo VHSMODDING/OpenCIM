@@ -1,0 +1,27 @@
+// OpenCiM: the underground view stays while the metro is being built.
+// Laying subway tracks opens the underground view by itself (minimap.script,
+// $undergroundForced) and any other tool closed it again, so the camera went
+// back to the surface as soon as a stop was added to a line. Adding stops to a
+// line and placing a metro station now keep the underground view; other tools
+// go back to the surface as before.
+
+$player = MAIN.$player;
+
+// game.script calls it on every add-on's game script.
+function updateERA($year) {
+}
+
+event $player.onModeChange::($oldMode) {
+  $minimap = MAIN.$minimap : false;
+  if (!$minimap) return;
+  if (!$minimap.$undergroundForced) return;
+  if ($player.editMode == GRIDMODE_ADD_STOP) {
+    $minimap.$undergroundForced = false;
+  } else if ($player.editMode == GRIDMODE_PLACE_OBJECT) {
+    // The object is chosen just after the tool (toolbar.script, selectObject).
+    $minimap.$undergroundForced = false;
+    skip_frame;
+    $object = $player.toolObject;
+    if (!($object && $object.type == GRID_ITEM_METRO_STATION) && MAIN.$grid.viewMode == GRID_VIEW_UNDERGROUND) $minimap.toggleUndergroundView();
+  }
+}

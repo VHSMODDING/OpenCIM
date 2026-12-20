@@ -459,6 +459,13 @@ void ObjectCatalog::add(const Vfs& vfs, const std::string& name, const std::stri
             } catch (const std::exception& e) {
                 log::warning("mask " + bmp + ": " + e.what());
             }
+    // A trailer is painted as the vehicle it belongs to (metro01b with metro01).
+    if (const auto it = trailerOf_.find(name); it != trailerOf_.end()) def.trailerTransport = it->second;
+    if (def.transport >= 0)
+        for (const std::string& t : def.trailers) {
+            trailerOf_[t] = def.transport;
+            if (const auto d = defs_.find(t); d != defs_.end()) d->second.trailerTransport = def.transport;
+        }
     defs_[name] = std::move(def);
 }
 
@@ -480,6 +487,67 @@ void ObjectCatalog::addDiagonal(const Vfs& vfs, const std::string& name, const s
         def.length = std::max(1, diagonalSteps(def.length));
     }
     defs_[name] = std::move(def);
+}
+
+void ObjectCatalog::addBuilding(const Vfs& vfs, const std::string& category, const std::string& name, const std::string& model,
+                                int width, int length, int targetWidth, int targetLength) {
+    // environment.script, loadBuilding().
+    add(vfs, name, model + ".object");
+    const std::string diagonal = model + "b.object";
+    if (vfs.exists(diagonal)) add(vfs, name + "b", diagonal);
+    else if (width > 0 && length > 0) addDiagonal(vfs, name + "b", diagonal, model + ".object", width, length, targetWidth, targetLength);
+    for (const std::string& n : {name, name + "b"})
+        if (const auto it = defs_.find(n); it != defs_.end()) it->second.category = category;
+}
+
+void ObjectCatalog::addAllLocations(const Vfs& vfs) {
+    // Every location of the game and its add-ons: metro/locations/x,
+    // metro/location-data/x, addons/y/locations/x...
+    std::vector<std::string> locations;
+    for (const auto& [key, file] : vfs.files()) {
+        if (!key.ends_with("/location.script")) continue;
+        const std::string dir = file.path.substr(0, file.path.size() - std::string("/location.script").size());
+        const std::string parent = toLower(dir.substr(0, dir.rfind('/')));
+        if (!parent.ends_with("/locations") && !parent.ends_with("/location-data")) continue;
+        if (toLower(dir) != toLower(location_)) locations.push_back(dir);
+    }
+    const auto folder = [](const std::string& dir) { return toLower(dir.substr(dir.rfind('/') + 1)); };
+    std::sort(locations.begin(), locations.end(), [&](const std::string& a, const std::string& b) { return folder(a) < folder(b); });
+    locations.insert(locations.begin(), location_);
+
+    std::unordered_map<std::string, std::string> byModel; // lower-case mesh path, name
+    for (const auto& [name, def] : defs_)
+        if (!def.category.empty() && !def.generatedDiagonal) byModel.emplace(toLower(def.meshPath), name);
+    for (std::size_t l = 0; l < locations.size(); ++l) {
+        const std::string place = folder(locations[l]);
+        const std::string list = scanAssignment(stripComments(vfs.readText(locations[l] + "/location.script")), "$envsets");
+        for (std::size_t i = list.find('"'); i != std::string::npos; i = list.find('"', i)) {
+            const std::string script = stringLiteral(list, i);
+            if (!vfs.exists(script)) continue;
+            for (const ScriptCall& call : scanCalls(vfs.readText(script))) {
+                if (call.function != "loadBuilding") continue;
+                LocationBuilding b;
+                b.location = place;
+                b.category = stringArg(call, 0);
+                std::string model = stringArg(call, 2);
+                if (b.category.empty() || stringArg(call, 1).empty() || model.empty()) continue;
+                model = model.front() == '/' ? model.substr(1) : "metro/objects/" + model;
+                b.model = "/" + model;
+                b.width = intArg(call, 3), b.length = intArg(call, 4), b.targetWidth = intArg(call, 5), b.targetLength = intArg(call, 6);
+                if (l == 0) {
+                    b.name = stringArg(call, 1);
+                } else if (const auto it = byModel.find(toLower(model + ".object")); it != byModel.end()) {
+                    b.name = it->second;
+                } else {
+                    b.name = place + ":" + stringArg(call, 1);
+                    b.foreign = true;
+                    addBuilding(vfs, b.category, b.name, model, b.width, b.length, b.targetWidth, b.targetLength);
+                    byModel.emplace(toLower(model + ".object"), b.name);
+                }
+                locationBuildings_.push_back(std::move(b));
+            }
+        }
+    }
 }
 
 void ObjectCatalog::loadEnvironment(const Vfs& vfs, const std::string& scriptPath) {
@@ -511,10 +579,12 @@ void ObjectCatalog::loadEnvironment(const Vfs& vfs, const std::string& scriptPat
             std::erase_if(playerVehicles_, [&](const PlayerVehicle& other) { return other.name == name; });
             playerVehicles_.push_back(std::move(v));
         }
+        if (call.function == "loadBuilding") {
+            addBuilding(vfs, stringArg(call, 0), name, model, intArg(call, 3), intArg(call, 4), intArg(call, 5), intArg(call, 6));
+            continue;
+        }
         const std::string diagonal = model + "b.object";
-        if (call.function == "loadBuilding" && intArg(call, 3) > 0 && intArg(call, 4) > 0)
-            addDiagonal(vfs, name + "b", diagonal, model + ".object", intArg(call, 3), intArg(call, 4), intArg(call, 5), intArg(call, 6));
-        else if ((call.function == "loadProp" || call.function == "loadTree") && intArg(call, first + 2))
+        if ((call.function == "loadProp" || call.function == "loadTree") && intArg(call, first + 2))
             addDiagonal(vfs, name + "b", diagonal, model + ".object", 0, 0, 0, 0);
         else if (!call.function.ends_with("Vehicle") && vfs.exists(diagonal))
             add(vfs, name + "b", diagonal);
@@ -554,6 +624,11 @@ ObjectCatalog ObjectCatalog::forLocation(const Vfs& vfs, const std::string& loca
         } catch (const std::exception& e) {
             log::warning("environment " + script + ": " + e.what());
         }
+    }
+    try {
+        catalog.addAllLocations(vfs);
+    } catch (const std::exception& e) {
+        log::warning("buildings of the other locations: " + std::string(e.what()));
     }
     log::info("catalog: " + std::to_string(catalog.size()) + " objects from " + catalog.location_);
     return catalog;

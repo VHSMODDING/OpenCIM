@@ -567,7 +567,7 @@ void Citizens::step(float seconds, Traffic& traffic, Pedestrians& pedestrians, T
         if (c.state == State::ToStop) {
             const auto journey = journeys_.find(i);
             if (const auto point = stopPoints_.find(i); point != stopPoints_.end()) {
-                if (transit.sites()[journey->second.from()].way == RoadNetwork::Metro) descents_.push_back({i, c.kind, point->second});
+                if (transit.climbs(journey->second.from())) descents_.push_back({i, c.kind, point->second});
                 stopPoints_.erase(point);
             }
             transit.wait(i, c.kind, journey->second);

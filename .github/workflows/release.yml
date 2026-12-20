@@ -28,12 +28,14 @@ jobs:
           ref: ${{ env.TAG }}
       - name: Build
         run: |
-          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DOPENCIM_BUILD_TESTS=OFF -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=15.0
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DOPENCIM_BUILD_TESTS=ON -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=15.0
           cmake --build build --config Release --parallel 4
           for executable in build/opencim build/opencim-cli; do
             otool -l "$executable" | awk '/LC_BUILD_VERSION/{found=1} found && /minos/{if ($2 != "15.0") exit 1; ok=1; exit} END {if (!ok) exit 1}'
             "$executable" --help >/dev/null
           done
+      - name: Test
+        run: ctest --test-dir build -C Release --output-on-failure
       - name: Package
         run: |
           version="${TAG#v}"
@@ -77,8 +79,10 @@ jobs:
           ref: ${{ env.TAG }}
       - name: Build
         run: |
-          cmake -S . -B build -DOPENCIM_BUILD_TESTS=OFF -DOPENCIM_BUNDLED_ZLIB=ON
+          cmake -S . -B build -A x64 -DOPENCIM_BUILD_TESTS=ON -DOPENCIM_BUNDLED_ZLIB=ON
           cmake --build build --config Release --parallel 4
+      - name: Test
+        run: ctest --test-dir build -C Release --output-on-failure
       - name: Package
         shell: pwsh
         run: |

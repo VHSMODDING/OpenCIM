@@ -1091,12 +1091,14 @@ float Simulation::stopAppeal(std::uint32_t site, std::uint8_t look) const {
     return kind < 0 ? 0.7f : kinds_[static_cast<std::size_t>(kind)].def->attractiveness;
 }
 
-std::optional<Agent> Simulation::pieceAgent(const ObjectDef& def, Vec3 position, float yaw) const {
-    const auto& kinds = railKinds_.contains(&def) ? railKinds_ : metroKinds_;
-    const auto it = kinds.find(&def);
-    if (it == kinds.end()) return std::nullopt;
+std::optional<Agent> Simulation::pieceAgent(const ObjectDef& def, Vec3 position, float yaw) {
+    // Roads and the editor's objects get their model the first time they are shown,
+    // so that what a tool plans is drawn before anything of its kind was built.
+    const auto rail = railKinds_.find(&def);
+    const auto kind = rail != railKinds_.end() ? std::optional<std::uint16_t>(rail->second) : builtKind(def);
+    if (!kind) return std::nullopt;
     Agent a;
-    a.kind = it->second;
+    a.kind = *kind;
     a.position = position;
     a.yaw = yaw;
     return a;
@@ -1550,7 +1552,7 @@ void Simulation::collectAgents() {
         if (!stop.original)
             if (const auto a = stopAgent(i, stop.look)) agents_.push_back(*a);
         for (std::size_t k = 0; k < stop.queue.size(); ++k) {
-            const auto [p, yaw] = queueSpot(i, k);
+            const auto [p, yaw] = queueSpot(i, k, stop.queue[k].citizen);
             agents_.push_back(pedestrians_->standing(stop.queue[k].citizen, stop.queue[k].kind, p, yaw));
         }
     }
@@ -1608,7 +1610,7 @@ void Simulation::walkDoors() {
         // On a metro platform only the doors alongside it: a train longer
         // than its station has cars beyond its ends.
         const std::optional<Platform> platform =
-            transit_->sites()[use.stop].way == RoadNetwork::Metro ? platformOf(use.stop) : std::nullopt;
+            transit_->climbs(use.stop) ? platformOf(use.stop) : std::nullopt;
         if (platform) {
             const Vec3 axis = platform->end - platform->start;
             const float len2 = std::max(1e-4f, axis.x * axis.x + axis.z * axis.z);
@@ -1618,12 +1620,20 @@ void Simulation::walkDoors() {
                 if (t > -0.02f && t < 1.02f) beside.push_back(d);
             }
             if (!beside.empty()) doors = std::move(beside);
-            const Door& d = doors.front();
-            const Vec3 out = d.outside - d.inside, mid = (platform->start + platform->end) * 0.5f - d.inside;
-            count.offPlatform += out.x * mid.x + out.z * mid.z < 0;
+            // And only those that open onto the platform: the line of its
+            // middle lies outside them. Otherwise people went round to the
+            // track side and into the car through its side.
+            std::vector<Door> facing;
+            for (const Door& d : doors) {
+                const float t = std::clamp(((d.inside.x - platform->start.x) * axis.x + (d.inside.z - platform->start.z) * axis.z) / len2, 0.0f, 1.0f);
+                const Vec3 out = d.outside - d.inside, mid = platform->start + axis * t - d.inside;
+                if (out.x * mid.x + out.z * mid.z > 0) facing.push_back(d);
+            }
+            if (facing.empty()) ++count.offPlatform;
+            else doors = std::move(facing);
         }
         // Those getting on go to the door nearest to where they wait.
-        const Vec3 waitedAt = use.enter ? queueSpot(use.stop, use.queued).first : Vec3{};
+        const Vec3 waitedAt = use.enter ? queueSpot(use.stop, use.queued, use.citizen).first : Vec3{};
         const Door& door = use.enter ? *std::min_element(doors.begin(), doors.end(), [&](const Door& a, const Door& b) {
             return Transit::distance(a.outside, waitedAt) < Transit::distance(b.outside, waitedAt);
         }) : doors[static_cast<std::size_t>(use.door) % doors.size()];
@@ -1644,22 +1654,43 @@ void Simulation::walkDoors() {
         }
         else w.points = {door.inside, door.outside};
         for (std::size_t i = 1; i < w.points.size(); ++i) w.length += Transit::distance(w.points[i - 1], w.points[i]);
-        const float seconds = w.length / std::max(0.1f, w.speed);
+        float seconds = w.length / std::max(0.1f, w.speed);
         // The vehicle waits for them (OpenCiM: the engine's own waiting time
         // for its walkers is not known).
         transit_->holdVehicle(use.car, seconds);
+        Vec3 toward = transit_->sites()[use.stop].position;
+        if (!use.enter) {
+            const Citizens::Info info = citizens_->info(use.citizen);
+            if (info.target < city_.placements.size()) toward = city_.placements[info.target].position;
+        }
+        if (!use.enter && platform) {
+            // Off the train, along the platform to its end on the side of the
+            // way out, where they go into the station (OpenCiM: the original's
+            // walk there is not known; before, they vanished at the door).
+            const Vec3 axis = platform->end - platform->start;
+            const float len2 = std::max(1e-4f, axis.x * axis.x + axis.z * axis.z);
+            const auto along = [&](Vec3 v) {
+                return std::clamp(((v.x - platform->start.x) * axis.x + (v.z - platform->start.z) * axis.z) / len2, 0.0f, 1.0f);
+            };
+            const auto onLine = [&](float t) { return platform->start + axis * t; };
+            Vec3 exit = transit_->walkPoint(use.stop, toward);
+            if (const Stairs* foot = nearestStairs(exit, 3)) exit = foot->points.back();
+            w.points.push_back(onLine(along(door.outside)));
+            w.points.push_back(onLine(along(exit)));
+            w.length = 0;
+            for (std::size_t i = 1; i < w.points.size(); ++i) w.length += Transit::distance(w.points[i - 1], w.points[i]);
+            seconds = w.length / std::max(0.1f, w.speed);
+        }
         // Under the ground they come up by the station's entrance, otherwise
         // they set out from the door.
         if (!use.enter) {
             float held = seconds;
-            if (transit_->sites()[use.stop].way == RoadNetwork::Metro) {
+            if (transit_->climbs(use.stop)) {
                 // Up the stairs of the entrance they will come out by, after
-                // the platform (OpenCiM: the walk on the platform is not shown).
-                const Citizens::Info info = citizens_->info(use.citizen);
-                const Vec3 toward = info.target < city_.placements.size() ? city_.placements[info.target].position : transit_->sites()[use.stop].position;
+                // the platform.
                 held += walkStairs(use.citizen, use.kind, transit_->walkPoint(use.stop, toward), false, seconds);
             }
-            transit_->delayArrival(use.citizen, held, transit_->sites()[use.stop].way == RoadNetwork::Metro ? std::nullopt : std::optional(door.outside));
+            transit_->delayArrival(use.citizen, held, transit_->climbs(use.stop) ? std::nullopt : std::optional(door.outside));
         }
         doorWalks_.push_back(std::move(w));
     }
@@ -1709,10 +1740,43 @@ std::optional<std::pair<Vec3, Vec3>> Simulation::stairShape(const ObjectDef& def
     return it->second;
 }
 
-float Simulation::walkStairs(std::uint32_t citizen, std::uint8_t kind, Vec3 at, bool down, float delay) {
+std::optional<std::pair<Vec3, Vec3>> Simulation::flightShape(const ObjectDef& def) {
+    // A flight going up from the street: its foot, the middle of its lowest
+    // vertices, and its top, the middle of its highest ones, in its own metres.
+    const auto [it, added] = flightShapes_.try_emplace(&def);
+    if (!added) return it->second;
+    try {
+        const ObjectMesh o = ObjectMesh::parse(vfs_.read(def.meshPath));
+        const auto& v = o.mesh.vertices;
+        if (v.empty()) return std::nullopt;
+        float lo = v.front().position.y, hi = lo;
+        for (const Vertex& x : v) lo = std::min(lo, x.position.y), hi = std::max(hi, x.position.y);
+        if (hi - lo < 2) return std::nullopt;
+        Vec3 low, high;
+        float lows = 0, highs = 0;
+        for (const Vertex& x : v) {
+            if (x.position.y < lo + 0.5f) low = low + x.position, ++lows;
+            else if (x.position.y > hi - 0.5f) high = high + x.position, ++highs;
+        }
+        low = low * (1 / lows);
+        high = high * (1 / highs);
+        low.y = std::max(low.y, 0.0f);
+        it->second = std::pair{low, high};
+    } catch (const std::exception&) {
+    }
+    return it->second;
+}
+
+const Simulation::Stairs* Simulation::nearestStairs(Vec3 at, float within) const {
     const Stairs* best = nullptr;
     for (const Stairs& s : stairs_)
-        if (Transit::distance(s.position, at) < 3 && (!best || Transit::distance(s.position, at) < Transit::distance(best->position, at))) best = &s;
+        if (!s.points.empty() && Transit::distance(s.position, at) < within &&
+            (!best || Transit::distance(s.position, at) < Transit::distance(best->position, at))) best = &s;
+    return best;
+}
+
+float Simulation::walkStairs(std::uint32_t citizen, std::uint8_t kind, Vec3 at, bool down, float delay) {
+    const Stairs* best = nearestStairs(at, 3);
     if (!best) {
         ++doorCounts_[RoadNetwork::Metro].stairless;
         return 0;
@@ -1762,11 +1826,14 @@ void Simulation::findEntrances() {
     // An elevated station's stairs (metroe_station0.script): a landing on the
     // street (stairs_metroe0b), then a flight of pieces of one cell, each
     // 1.5 m higher (stairs_metroe0a05), up to the platform.
-    std::vector<Vec3> landings, flights;
+    std::vector<Vec3> landings, flights, escalators;
+    std::vector<Placement> monoStairs;
     const auto elevated = [&](const Placement& p) {
         if (!p.def) return;
         if (p.def->name == "stairs_metroe0b") landings.push_back(p.position);
         else if (p.def->name == "stairs_metroe0a05") flights.push_back(p.position);
+        else if (p.def->name == "stairs_metrou0a05") escalators.push_back(p.position);
+        else if (p.def->name == "stairs_mono") monoStairs.push_back(p);
     };
     for (const Placement& p : city_.placements)
         if (!(p.item < itemGone_.size() && itemGone_[p.item])) {
@@ -1806,6 +1873,72 @@ void Simulation::findEntrances() {
         entrances.push_back(landing);
         stairs_.push_back({landing, std::move(points)});
     }
+    // An underground station (metrou_station0.script): from the platform a
+    // flight of pieces of one cell, each 1.5 m higher (stairs_metrou0a05), up
+    // to the hall (service_metrou0), and the entrance on the street
+    // (stairs_metrou0b) comes down into the hall. Its stairs go on through
+    // the hall and down the flight to the platform, so that people are seen
+    // all the way (OpenCiM: the models have no walk paths).
+    std::vector<bool> taken(escalators.size(), false);
+    for (std::size_t first = 0; first < escalators.size(); ++first) {
+        if (taken[first]) continue;
+        // The lowest piece of its flight: none adjacent below it.
+        bool lowest = true;
+        for (std::size_t j = 0; j < escalators.size() && lowest; ++j)
+            if (j != first && flatDistance(escalators[j], escalators[first]) < 3.5f && escalators[j].y < escalators[first].y - 0.1f) lowest = false;
+        if (!lowest) continue;
+        std::vector<Vec3> chain{escalators[first]};
+        taken[first] = true;
+        for (;;) {
+            std::size_t next = escalators.size();
+            for (std::size_t j = 0; j < escalators.size(); ++j)
+                if (!taken[j] && flatDistance(escalators[j], chain.back()) < 3.5f && escalators[j].y > chain.back().y + 0.1f) next = j;
+            if (next == escalators.size()) break;
+            taken[next] = true;
+            chain.push_back(escalators[next]);
+        }
+        if (chain.size() < 2) continue;
+        Vec3 up = chain.back() - chain.front();
+        up.y = 0;
+        up = normalize(up);
+        // The entrance whose foot is nearest the top of the flight.
+        Stairs* entrance = nullptr;
+        for (Stairs& st : stairs_)
+            if (!st.points.empty() && st.points.back().y > chain.back().y - 3 &&
+                flatDistance(st.points.back(), chain.back()) < 35 &&
+                (!entrance || flatDistance(st.points.back(), chain.back()) < flatDistance(entrance->points.back(), chain.back())))
+                entrance = &st;
+        if (!entrance) continue;
+        const Vec3 top = chain.back() + up * 3.0f + Vec3{0, 1.5f, 0};
+        entrance->points.push_back({top.x, top.y, top.z});
+        for (std::size_t i = chain.size(); i-- > 0;) entrance->points.push_back(chain[i]);
+        entrance->points.push_back(chain.front() - up * 2.0f);
+    }
+    // A monorail station (Tokyo's mono-station.script): one flight of stairs
+    // (stairs_mono) from the street up to its platforms. People climb it
+    // from its foot, the lowest end of the model, to its top.
+    std::vector<std::uint32_t> raised;
+    for (const Placement& p : monoStairs) {
+        const auto flight = flightShape(*p.def);
+        if (!flight) continue;
+        const float c = std::cos(p.yaw), s = std::sin(p.yaw);
+        const auto at = [&](Vec3 v) { return Vec3{v.x * c + v.z * s, v.y, v.z * c - v.x * s} + p.position; };
+        const Vec3 foot = at(flight->first), top = at(flight->second);
+        Vec3 way = top - foot;
+        way.y = 0;
+        way = normalize(way);
+        Vec3 street = foot - way * 2.0f;
+        street.y = std::max(foot.y, city_.groundHeight(street.x, street.z));
+        entrances.push_back(street);
+        stairs_.push_back({street, {street, foot, top, top + way * 2.0f}});
+        for (std::uint32_t i = 0; i < transit_->sites().size(); ++i) {
+            const RoadNetwork::StopSite& site = transit_->sites()[i];
+            if (site.way == RoadNetwork::Tram && !site.removed && std::hypot(site.position.x - p.position.x, site.position.z - p.position.z) < 20 &&
+                site.position.y > top.y - 3)
+                raised.push_back(i);
+        }
+    }
+    transit_->setRaised(std::move(raised));
     transit_->setEntrances(std::move(entrances));
 }
 
@@ -1850,17 +1983,21 @@ std::optional<Simulation::Platform> Simulation::platformOf(std::uint32_t site) c
     return best;
 }
 
-std::pair<Vec3, float> Simulation::queueSpot(std::uint32_t stop, std::size_t k) const {
-    // On a metro platform people stand all along it, as in the original's
-    // underground view, facing the track.
-    if (transit_->sites()[stop].way == RoadNetwork::Metro)
+std::pair<Vec3, float> Simulation::queueSpot(std::uint32_t stop, std::size_t k, std::uint32_t citizen) const {
+    // On a metro platform people stand along it, as in the original's
+    // underground view, on the half beside the track of their stop, facing it:
+    // on a platform between two tracks, those of each way stand on its side.
+    // The place is the person's own, kept while they wait (by their number,
+    // not their rank in the queue, which changes as others get on).
+    if (transit_->climbs(stop))
         if (const auto f = platformOf(stop)) {
-            const std::uint32_t h = static_cast<std::uint32_t>(k) * 2654435761u;
+            const std::uint32_t h = (citizen + 0x9E3779B9u * (stop + 1)) * 2654435761u;
             const float along = static_cast<float>(h >> 8 & 0xFFFF) / 65535.0f, across = static_cast<float>(h >> 24) / 255.0f;
-            Vec3 p = f->start + (f->end - f->start) * along + f->across * ((across - 0.5f) * 0.6f);
-            const Vec3 track = network_->position(transit_->sites()[stop].segment, transit_->sites()[stop].halt) - p;
-            const Vec3 toward = f->across * ((track.x * f->across.x + track.z * f->across.z) > 0 ? 1.0f : -1.0f);
-            return {p, std::atan2(toward.x, toward.z)};
+            const Vec3 line = f->start + (f->end - f->start) * along;
+            const Vec3 track = network_->position(transit_->sites()[stop].segment, transit_->sites()[stop].halt) - line;
+            const float side = (track.x * f->across.x + track.z * f->across.z) > 0 ? 1.0f : -1.0f;
+            const Vec3 p = line + f->across * (side * (0.08f + 0.28f * across));
+            return {p, std::atan2(f->across.x * side, f->across.z * side)};
         }
     // People queue on the kerb behind the shelter, in rows, and look at the road.
     const RoadNetwork::StopSite& site = transit_->sites()[stop];
@@ -1877,7 +2014,7 @@ std::optional<Simulation::Waiting> Simulation::waiting(std::uint32_t citizen) co
         if (!stops[i].built) continue;
         const auto& queue = stops[i].queue;
         for (std::size_t k = 0; k < queue.size(); ++k)
-            if (queue[k].citizen == citizen) return Waiting{queueSpot(i, k).first, queue[k].mood()};
+            if (queue[k].citizen == citizen) return Waiting{queueSpot(i, k, citizen).first, queue[k].mood()};
     }
     return std::nullopt;
 }

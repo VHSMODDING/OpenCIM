@@ -317,6 +317,13 @@ public:
     /// The ways into the stations from the street: under the ground, the
     /// stations' entrances (station_metroEntrance).
     void setEntrances(std::vector<Vec3> entrances) { entrances_ = std::move(entrances); }
+    /// Stops other than the metro's that are reached by stairs: the monorail's
+    /// platforms, up in the air.
+    void setRaised(std::vector<std::uint32_t> stops) { raised_ = std::move(stops); }
+    /// The stop is reached by the stairs of its station: the metro's, and the raised ones.
+    bool climbs(std::uint32_t stop) const {
+        return sites()[stop].way == RoadNetwork::Metro || std::find(raised_.begin(), raised_.end(), stop) != raised_.end();
+    }
     /// Where one walks to, or from, to use a stop coming from `toward`: an
     /// entrance of its station within reach, the nearest to `toward`, or the stop.
     Vec3 walkPoint(std::uint32_t stop, Vec3 toward) const;
@@ -368,6 +375,7 @@ private:
     };
     std::vector<Held> held_;
     std::vector<Vec3> entrances_;
+    std::vector<std::uint32_t> raised_;
     std::vector<Breakdown> breakdowns_;
     Random random_;
     std::array<float, 5> tickets_{380, 420, 520, 650, 1250};

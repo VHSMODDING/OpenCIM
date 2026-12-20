@@ -38,7 +38,11 @@ std::vector<int> dataValues(const City& city, const Simulation& sim, std::uint32
 /// The main view in a data mode (FUN_100ec350): each object of the map that
 /// has a value gets its colour over it, a quarter opaque. Items of the map
 /// and colours 0xAARRGGBB.
-std::vector<std::pair<std::uint32_t, std::uint32_t>> overlay(const City& city, const Simulation& sim, std::uint32_t mode);
+/// `planned`: stops the player is placing (kind and position), which the
+/// catchment mode counts as the engine counts its stop under the pointer
+/// (kind -1: of the kind the mode shows).
+std::vector<std::pair<std::uint32_t, std::uint32_t>> overlay(const City& city, const Simulation& sim, std::uint32_t mode,
+                                                             const std::vector<std::pair<int, Vec3>>& planned = {});
 
 /// The colour of a value, 0xAARRGGBB: red, yellow, then green (FUN_100e7c90).
 std::uint32_t ramp(int value);

@@ -254,7 +254,8 @@ private:
     /// Blocks dug out for the underground view, from the tunnels there are now.
     void updateDug();
     void drawEarth(RenderStats& stats);
-    float surface(float x, float z) const; ///< height of the ground at a cell corner near there
+    float surface(float x, float z) const;
+    float lid(float x, float z) const; ///< height of the ground at a cell corner near there
     void cull(const View& view, RenderStats& stats);
     void bindInstances(const Batch& batch) const;
     /// Brings the shadows up to date and gives the map to read, 0 for none.

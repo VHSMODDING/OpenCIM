@@ -71,7 +71,7 @@ double coveredRoadShare(const City& city) {
 
 } // namespace
 
-TEST_SUITE("installation") {
+TEST_SUITE_BEGIN("installation");
 
 TEST_CASE("amusement rides contain continuously animated geometry") {
     const Vfs* vfs = game();
@@ -2211,22 +2211,24 @@ TEST_CASE("the map editor lays roads, alleys, railways, bridges and tunnels, and
     lay("GRIDMODE_LAY_ROAD, GRIDROAD_EXPRESS", bx + 8, bz + 8, bx + 24, bz + 8);
     CHECK(nameAt(bx + 16, bz + 8) == "road_express_basic");
     // An alley node is one cell: the pointer goes 2 cells before them (screen() aims at the middle of a road node).
-    lay("GRIDMODE_LAY_ALLEY, 0, 0, false, false, 2", bx + 22, bz - 12, bx + 22, bz - 4);
-    CHECK(nameAt(bx + 24, bz - 6) == "alley_footpath_basic");
+    // (clear of the avenue, whose pavement reaches 8 cells from its node)
+    lay("GRIDMODE_LAY_ALLEY, 0, 0, false, false, 2", bx + 22, bz - 8, bx + 22, bz);
+    CHECK(nameAt(bx + 24, bz - 4) == "alley_footpath_basic");
     CHECK(count("alley_footpath_deadend") == 2);
     // A bridge.
     lay("GRIDMODE_LAY_BRIDGE, GRIDROAD_SMALL", bx + 8, bz - 8, bx + 20, bz - 8);
     CHECK(nameAt(bx + 12, bz - 8) == "bridge_rsmall_gap");
     CHECK(nameAt(bx + 8, bz - 8) == "bridge_rsmall_end2");
     // A tunnel on flat ground is too close to the surface; through a hill it is laid
+    // (its east end clear of the large road's end, whose pavement it would otherwise share)
     // (the hill only under its middle pieces, 0x200 over them, so that it hides no end from the pointer).
     const auto before = sim.builtThings().size();
-    lay("GRIDMODE_LAY_TUNNEL, GRIDROAD_SMALL", bx - 20, bz - 20, bx - 4, bz - 20);
+    lay("GRIDMODE_LAY_TUNNEL, GRIDROAD_SMALL", bx - 24, bz - 20, bx - 8, bz - 20);
     CHECK(sim.builtThings().size() == before);
     for (int z = bz - 20; z < bz - 16; ++z)
-        for (int x = bx - 16; x < bx - 4; ++x) map.cells[static_cast<std::size_t>(z) * map.width + static_cast<std::size_t>(x)].height += 0x300;
-    lay("GRIDMODE_LAY_TUNNEL, GRIDROAD_SMALL", bx - 20, bz - 20, bx - 4, bz - 20);
-    CHECK(nameAt(bx - 12, bz - 20) == "tunnel_rsmall_gap");
+        for (int x = bx - 20; x < bx - 8; ++x) map.cells[static_cast<std::size_t>(z) * map.width + static_cast<std::size_t>(x)].height += 0x300;
+    lay("GRIDMODE_LAY_TUNNEL, GRIDROAD_SMALL", bx - 24, bz - 20, bx - 8, bz - 20);
+    CHECK(nameAt(bx - 16, bz - 20) == "tunnel_rsmall_gap");
     CHECK(count("tunnel_rsmall_") == 5);
 
     // The bulldozer on the junction: the three roads around become dead ends.
@@ -2882,7 +2884,6 @@ TEST_CASE("in a sandbox game the build menu's dock and heliport are placed with 
     std::filesystem::remove_all(user);
 }
 
-}
 
 TEST_CASE("every task of the scenarios starts and is checked without a script error") {
     Vfs* vfs = game();
@@ -3131,6 +3132,13 @@ TEST_CASE("two monorail stations joined by a monorail track carry a line of mono
     CHECK(simulation.addStop(line, stops.front(), 0));
     CHECK(simulation.addStop(line, stops.back(), 0));
     for (const auto& h : transit.line(line)->hops) CHECK_FALSE(h.route.empty());
+    // Up in the air the platforms are reached by the station's stairs, from the street.
+    for (const auto s : stops) {
+        CHECK(transit.climbs(s));
+        const Vec3 from = transit.walkPoint(s, transit.sites()[s].position + Vec3{500, 0, 0});
+        CHECK(transit.sites()[s].position.y - from.y > 5);
+        CHECK(std::hypot(from.x - transit.sites()[s].position.x, from.z - transit.sites()[s].position.z) < 20);
+    }
     std::uint16_t type = 0;
     while (type < transit.types().size() && (!transit.types()[type].name.starts_with("mono") || !simulation.onSale(type))) ++type;
     REQUIRE(type < transit.types().size());
@@ -3448,6 +3456,7 @@ TEST_CASE("the stop tool takes the straight road under the pointer, on its side"
 
 TEST_CASE("city boats keep to the water and queue behind each other instead of running through") {
     const Vfs* vfs = game();
+    if (!vfs) return;
     for (const char* path : {"metro/maps/amsterdam.grid", "addons/london/maps/london.grid"}) {
         if (!vfs->exists(path)) continue;
         const City city = City::load(*vfs, path);
@@ -3561,7 +3570,6 @@ std::size_t overlaps(const std::vector<Body>& bodies, float clearance) {
 
 } // namespace
 
-TEST_SUITE("installation") {
 TEST_CASE("vehicles do not run through each other") {
     const Vfs* vfs = game();
     if (!vfs) return;
@@ -3608,7 +3616,6 @@ TEST_CASE("vehicles do not run through each other") {
         CHECK(rails <= 2);
         CHECK(water <= 12);
     }
-}
 }
 
 TEST_CASE("vehicles open their doors at stops, make their sounds and keep their units coupled") {
@@ -3730,3 +3737,5 @@ TEST_CASE("vehicles open their doors at stops, make their sounds and keep their 
     CHECK(stairs > 0);
     CHECK(turned > trains * 9 / 10);
 }
+
+TEST_SUITE_END();

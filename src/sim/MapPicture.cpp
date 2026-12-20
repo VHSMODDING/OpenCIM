@@ -53,7 +53,8 @@ std::vector<std::uint16_t> carsByCell(const City& city, const Simulation& sim) {
 
 class Values {
 public:
-    Values(const City& city, const Simulation& sim, std::uint32_t mode) : city_(city), sim_(sim), mode_(mode) {
+    Values(const City& city, const Simulation& sim, std::uint32_t mode, const std::vector<std::pair<int, Vec3>>& planned = {})
+        : city_(city), sim_(sim), mode_(mode) {
         if ((mode & kModeMask) == kTraffic) cars_ = carsByCell(city, sim);
         if ((mode & kModeMask) == kCatchment) {
             // ui.script: (type of stop + 1) << 12. The stops of that kind and their reach.
@@ -62,6 +63,8 @@ public:
             const auto& stops = sim.transit().stops();
             for (std::size_t i = 0; i < stops.size() && i < sites.size(); ++i)
                 if (stops[i].built && !sites[i].removed && static_cast<int>(sites[i].way) == way) stops_.push_back(sites[i].position);
+            for (const auto& [kind, position] : planned)
+                if (kind == way || kind < 0) stops_.push_back(position);
             reach_ = Transit::catchment(way);
         }
     }
@@ -195,9 +198,14 @@ std::vector<int> dataValues(const City& city, const Simulation& sim, std::uint32
     return values;
 }
 
-std::vector<std::pair<std::uint32_t, std::uint32_t>> overlay(const City& city, const Simulation& sim, std::uint32_t mode) {
+std::vector<std::pair<std::uint32_t, std::uint32_t>> overlay(const City& city, const Simulation& sim, std::uint32_t mode,
+                                                             const std::vector<std::pair<int, Vec3>>& planned) {
     std::vector<std::pair<std::uint32_t, std::uint32_t>> out;
-    const std::vector<int> values = dataValues(city, sim, mode);
+    std::vector<int> values(city.placements.size(), -1);
+    if (mode & kModeMask) {
+        const Values value(city, sim, mode, planned);
+        eachStanding(city, sim, [&](const Placement& p, std::uint32_t i) { values[i] = value(p, i, footprint(p, city.map.cellSize)); });
+    }
     for (std::uint32_t i = 0; i < values.size(); ++i)
         if (values[i] >= 0) out.emplace_back(city.placements[i].item, (ramp(values[i]) & 0x40FFFFFF));
     return out;

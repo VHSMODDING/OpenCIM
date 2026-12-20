@@ -271,7 +271,7 @@ public:
     GridMap saveMap() const;
     void setLineActive(std::uint32_t line, bool active) { transit_->setActive(line, active, *traffic_); }
     /// The agent that shows a model at a place, or none when it is not one of kinds().
-    std::optional<Agent> pieceAgent(const ObjectDef& def, Vec3 position, float yaw) const;
+    std::optional<Agent> pieceAgent(const ObjectDef& def, Vec3 position, float yaw);
     /// The model of a stop, to show it before it is built. No kind: nothing to show.
     /// The $attractiveness of the stop model that a place gets with that look.
     float stopAppeal(std::uint32_t site, std::uint8_t look) const;
@@ -320,7 +320,7 @@ public:
 
 private:
     /// The k-th place of a stop's queue, and which way people look there.
-    std::pair<Vec3, float> queueSpot(std::uint32_t stop, std::size_t k) const;
+    std::pair<Vec3, float> queueSpot(std::uint32_t stop, std::size_t k, std::uint32_t citizen) const;
     bool realistic_ = false;
     void step(float seconds);
     void createTransit(std::uint64_t seed, bool allDoors);
@@ -454,9 +454,14 @@ private:
     /// along them from the street.
     struct Stairs { Vec3 position; std::vector<Vec3> points; };
     std::vector<Stairs> stairs_;
+    /// The stairs whose entrance stands within `within` metres of `at`, the nearest.
+    const Stairs* nearestStairs(Vec3 at, float within) const;
     /// Where the steps of an entrance model start and end, in its own metres (none: unknown).
     std::unordered_map<const ObjectDef*, std::optional<std::pair<Vec3, Vec3>>> stairShapes_;
+    std::unordered_map<const ObjectDef*, std::optional<std::pair<Vec3, Vec3>>> flightShapes_;
     std::optional<std::pair<Vec3, Vec3>> stairShape(const ObjectDef& def);
+    /// A flight of stairs going up from the street (Tokyo's monorail): its foot and its top, in its own metres.
+    std::optional<std::pair<Vec3, Vec3>> flightShape(const ObjectDef& def);
     /// A walk on the stairs of the entrance at `at`, down or up; its seconds, 0 for none.
     float walkStairs(std::uint32_t citizen, std::uint8_t kind, Vec3 at, bool down, float delay = 0);
     std::vector<DoorWalk> doorWalks_;

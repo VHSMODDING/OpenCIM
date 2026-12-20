@@ -1969,10 +1969,18 @@ std::vector<CityRenderer::Part> CityRenderer::loadParts(const GpuMesh& mesh, con
         // material is opaque. Some older diffuse maps have no paint alpha.
         const bool companyVehicle = def && !def->name.starts_with("era") &&
             ((def->transport >= 0 && def->transport <= 4) || def->transport == 7 ||
+             (def->trailerTransport >= 0 && def->trailerTransport <= 4) || def->trailerTransport == 7 ||
              meshPath.find("/bus") != std::string::npos || meshPath.find("/tram") != std::string::npos ||
              meshPath.find("/metro/") != std::string::npos || meshPath.find("/waterbus") != std::string::npos);
-        if (companyVehicle && m.alpha != Material::Alpha::None && (!binaryAlpha || normalAlpha)) part.tinted = true;
-        if (def && ((def->name.starts_with("era") && !def->colorMap.empty()) || companyVehicle) && m.alpha == Material::Alpha::None && !m.diffuse.empty()) {
+        // The line's colour, the company's (linepanel.script), as the game's
+        // shaders/default/colorize.fragment lays it: diffuse *= mix(1, colour,
+        // mask), the mask being the normal map's alpha when the material has
+        // one, else the diffuse map's alpha. No guessing.
+        if (companyVehicle) {
+            part.tinted = true;
+            if (part.normal) part.paintMask = part.normal;
+        }
+        if (def && def->name.starts_with("era") && !def->colorMap.empty() && m.alpha == Material::Alpha::None && !m.diffuse.empty()) {
             // Include the Japanese kei cars, SUVs and delivery vehicles too.
             // Riders and liveried trailers require an authored paint mask.
             const bool infer = meshPath.find("motorcycle") == std::string::npos && meshPath.find("scooter") == std::string::npos &&
@@ -1983,7 +1991,7 @@ std::vector<CityRenderer::Part> CityRenderer::loadParts(const GpuMesh& mesh, con
                 part.tinted = true;
             }
         }
-        if (part.tinted && binaryAlpha && normalAlpha && part.diffuse == textures_.get(folder + "/" + m.diffuse).id) part.paintMask = part.normal;
+        if (!companyVehicle && part.tinted && binaryAlpha && normalAlpha && part.diffuse == textures_.get(folder + "/" + m.diffuse).id) part.paintMask = part.normal;
         const bool tintMask = part.tinted && !tint && !(def && def->type == "GRID_ITEM_TREE");
         part.alphaTest = m.cutsOut(tintMask, binaryAlpha);
         part.swapUv = m.swapUv() && mesh.hasUv2;
@@ -2662,7 +2670,7 @@ void CityRenderer::setAgents(const std::vector<Agent>& agents) {
             auto& instances = batches_[i].instances;
             instances.push_back({a.position.x, a.position.y, a.position.z, a.yaw, 1, 1, a.pitch, a.tint.x + (a.marked ? kMark : 0), a.tint.y, a.tint.z});
             instances.back().lights = static_cast<float>(a.lights);
-            if (a.companyPaint) instances.back().overlay[0] = -1;
+            (void)a.companyPaint; // painted as any tint: colorize.fragment multiplies
             if (batches_[i].streetLamp)
                 lamps.push_back({static_cast<float>(a.kind), a.position.x, a.position.y, a.position.z, a.yaw});
         }
@@ -2854,6 +2862,15 @@ void CityRenderer::drawTerrain(const Camera& camera, const Frustum& frustum, Ren
     glDisable(GL_POLYGON_OFFSET_FILL);
 }
 
+float CityRenderer::lid(float x, float z) const {
+    // The ground, or over a river the water's surface.
+    const float ground = surface(x, z);
+    if (attributes_.empty()) return ground;
+    const auto at = [](float v, std::uint32_t n) { return static_cast<std::uint32_t>(std::clamp(v, 0.0f, static_cast<float>(n - 1))); };
+    const std::uint16_t a = attributes_[(std::size_t(at(z / cellSize_, mapDepth_)) * mapWidth_ + at(x / cellSize_, mapWidth_)) * 2];
+    return a & 0x2000 ? std::max(ground, static_cast<float>(GridMap::kWaterLevel) * GridMap::kHeightUnit) : ground;
+}
+
 float CityRenderer::surface(float x, float z) const {
     if (heights_.empty()) return 0;
     const auto at = [](float v, std::uint32_t n) { return static_cast<std::uint32_t>(std::clamp(v, 0.0f, static_cast<float>(n - 1))); };
@@ -3010,6 +3027,13 @@ void CityRenderer::cull(const View& view, RenderStats& stats) {
                 if (i.y < -1e5f) continue;
                 // Underground, of what moves: tunnel pieces and what is clearly below the ground.
                 if (view.underground && b.agents && !b.tunnel && i.y > surface(i.x, i.z) - 2) continue;
+                // Above, what lies under the ground or the river bed is not
+                // drawn: the ground hides it on land, but through the water a
+                // tunnel or a station's box would show. Ramps reach the surface
+                // and are kept.
+                if (!view.underground && (b.tunnel || b.agents) && i.y < lid(i.x, i.z) - 2.5f &&
+                    (b.agents || i.y + b.mesh->boundsMax.y < lid(i.x, i.z) - 0.25f))
+                    continue;
                 Vec3 center;
                 float radius;
                 if (index < b.staticBounds.size()) {
@@ -3301,6 +3325,10 @@ void CityRenderer::drawScene(const Camera& camera, float aspect, float seconds, 
     if (given.underground) {
         underground = given;
         underground.light.darkness = 1;
+        // No rain, wet ground or snow reaches the tunnels.
+        underground.atmosphere.wetness = 0;
+        underground.atmosphere.rain = 0;
+        underground.atmosphere.snowCover = 0;
     }
     const RenderOptions& options = given.underground ? underground : given;
     const bool things = options.objects || options.agents;

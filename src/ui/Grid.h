@@ -121,6 +121,9 @@ public:
     std::vector<Agent> preview;
     /// What the player's tool would take away of the map, to mark it in the view: indices in GridMap::items.
     std::vector<std::uint32_t> marked;
+    /// The stops the player's tool would build (kind and position): the
+    /// catchment view shows their reach as they move.
+    std::vector<std::pair<int, Vec3>> plannedStops;
     /// In a data mode of `viewMode`, the colour laid over each object of the
     /// map that has a value: items and 0xAARRGGBB. Brought up to date once a second.
     const std::vector<std::pair<std::uint32_t, std::uint32_t>>& dataOverlay();
@@ -179,6 +182,7 @@ private:
     std::vector<std::pair<std::uint32_t, std::uint32_t>> overlay_;
     std::int64_t overlayMode_ = 0;
     double overlayTime_ = -1;
+    std::vector<std::pair<int, Vec3>> overlayStops_;
     std::unique_ptr<Simulation> sim_;
     std::shared_ptr<GridLink> link_;
     std::shared_ptr<Stub> citizens_;

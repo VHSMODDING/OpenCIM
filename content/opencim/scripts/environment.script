@@ -1,0 +1,11 @@
+// OpenCiM: the building menu lists the buildings of every location, whatever
+// the map, by location and then by category ("France - Commercial"). The
+// original lists only those of the map's location, by category. The engine
+// knows them all (Grid.locationBuildings()): a building of another location
+// keeps its own name when the map's location has its model already, and is
+// called "location:name" otherwise.
+
+// The environment scripts are deleted once loaded, and their threads with
+// them: the work is in buildings.script, which stays until the next level.
+if (MAIN.$opencimBuildings : false) delete MAIN.$opencimBuildings;
+MAIN.$opencimBuildings = load "/addons/opencim/scripts/buildings.script";

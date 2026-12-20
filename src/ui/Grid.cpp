@@ -143,6 +143,21 @@ bool Grid::call(Interpreter& in, const std::string& name, const Args& a, Value& 
         result = it != types_.end() && it->second.object ? object(it->second.object) : Value();
         return true;
     }
+    if (name == "locationBuildings") {
+        // OpenCiM: the buildings of every location for the building menu,
+        // each [location, category, name, model, w, l, targetW, targetL, foreign].
+        auto list = std::make_shared<script::List>();
+        if (city_)
+            for (const LocationBuilding& b : city_->catalog.locationBuildings()) {
+                auto entry = std::make_shared<script::List>();
+                for (const std::string& text : {b.location, b.category, b.name, b.model}) entry->items.emplace_back(text);
+                for (const int n : {b.width, b.length, b.targetWidth, b.targetLength}) entry->items.emplace_back(static_cast<std::int64_t>(n));
+                entry->items.emplace_back(b.foreign);
+                list->items.emplace_back(Value(entry));
+            }
+        result = Value(list);
+        return true;
+    }
     if (name == "findNames") {
         auto list = std::make_shared<script::List>();
         for (const std::string& n : findNames(toMap(vectorOf(arg(a, 0))), arg(a, 1).truthy())) list->items.emplace_back(n);
@@ -681,7 +696,10 @@ void Grid::makeStops() {
     for (std::uint32_t i = 0; i < stops.size(); ++i)
         if (stops[i].built) stop(i);
     const auto made = stops_;
-    for (const auto& s : made) engine.interpreter().fire(shared_from_this(), "transportStopCreated", Value(), {object(s)});
+    for (const auto& s : made) {
+        s->announced = true;
+        engine.interpreter().fire(shared_from_this(), "transportStopCreated", Value(), {object(s)});
+    }
 }
 
 void Grid::report(double seconds) {
@@ -1118,8 +1136,18 @@ const std::vector<std::pair<std::uint32_t, std::uint32_t>>& Grid::dataOverlay() 
         overlayMode_ = mode;
         return overlay_;
     }
-    if (mode != overlayMode_ || engine.seconds() - overlayTime_ >= 1 || engine.seconds() < overlayTime_) {
-        overlay_ = mappicture::overlay(*city_, *sim_, static_cast<std::uint32_t>(mode));
+    const auto samePlanned = [&] {
+        if (plannedStops.size() != overlayStops_.size()) return false;
+        for (std::size_t i = 0; i < plannedStops.size(); ++i) {
+            const auto& [k, a] = plannedStops[i];
+            const auto& [l, b] = overlayStops_[i];
+            if (k != l || a.x != b.x || a.z != b.z) return false;
+        }
+        return true;
+    };
+    if (mode != overlayMode_ || !samePlanned() || engine.seconds() - overlayTime_ >= 1 || engine.seconds() < overlayTime_) {
+        overlay_ = mappicture::overlay(*city_, *sim_, static_cast<std::uint32_t>(mode), plannedStops);
+        overlayStops_ = plannedStops;
         overlayMode_ = mode;
         overlayTime_ = engine.seconds();
     }
@@ -1186,10 +1214,16 @@ void Grid::changed(const std::vector<std::pair<Vec3, std::string>>& names) {
             if (const auto p = sim_->standing(t); p && length(p->position - at) < 0.1f)
                 if (const auto o = std::dynamic_pointer_cast<GridPiece>(thing(t))) o->props["name"] = Value(name);
     }
+    // A stop the view or a tool asked for since it was built has its object
+    // already: the scripts were still not told of it, and it had no label.
     std::vector<std::shared_ptr<GridStop>> fresh;
     for (std::uint32_t i = 0; i < built.size(); ++i)
-        if (built[i].built && std::none_of(stops_.begin(), stops_.end(), [&](const auto& s) { return s->site == i; })) fresh.push_back(stop(i));
-    for (const auto& s : fresh) in.fire(shared_from_this(), "transportStopCreated", Value(), {object(s)});
+        if (built[i].built)
+            if (const auto s = stop(i); !s->announced) fresh.push_back(s);
+    for (const auto& s : fresh) {
+        s->announced = true;
+        in.fire(shared_from_this(), "transportStopCreated", Value(), {object(s)});
+    }
 }
 
 std::optional<Vec3> Grid::ground(float x, float y) const {

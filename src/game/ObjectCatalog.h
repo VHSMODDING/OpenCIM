@@ -160,6 +160,7 @@ struct ObjectDef {
     std::string displayName;           ///< name of a text, such as "$vehicle_bus01"
     std::vector<std::string> trailers; ///< object names
     std::vector<bool> trailerTurned;   ///< the second value of each: the unit faces backwards (the end cab of a metro)
+    int trailerTransport = -1;         ///< a trailer of a line vehicle: that vehicle's $type (-1 for none)
     float fuel = 0, electricity = 0;   ///< units used a month
     float reliability = 0, attractiveness = 0;
     int maintenance = 0;               ///< stops: $maintenanceCost, cents a month at level 100
@@ -190,6 +191,18 @@ struct PlayerVehicle {
     int fromMonth = 1, fromDay = 1, toMonth = 12, toDay = 31;
 };
 
+/// A building of a location's envsets, for the building menu that lists
+/// those of every location (an OpenCiM addition): the original lists only
+/// the buildings of the map's location.
+struct LocationBuilding {
+    std::string location;  ///< folder of the location, e.g. "france"
+    std::string category;  ///< as given to loadBuilding, e.g. "commercial"
+    std::string name;      ///< the name it has in this catalog
+    std::string model;     ///< "/" and the path of its mesh, without ".object"
+    int width = 0, length = 0, targetWidth = 0, targetLength = 0; ///< the sizes for its diagonal form
+    bool foreign = false;  ///< added by OpenCiM: not in the map's own location
+};
+
 class ObjectCatalog {
 public:
     /// Loads the objects available on a map, as its location script lists them.
@@ -210,17 +223,26 @@ public:
     std::size_t size() const { return defs_.size(); }
     const std::unordered_map<std::string, ObjectDef>& all() const { return defs_; }
     const std::string& location() const { return location_; }
+    /// The buildings of every location, the map's own first. A building of
+    /// another location whose model this catalog has already keeps its
+    /// name; any other is added as "location:name".
+    const std::vector<LocationBuilding>& locationBuildings() const { return locationBuildings_; }
 
 private:
+    void addAllLocations(const Vfs& vfs);
+    void addBuilding(const Vfs& vfs, const std::string& category, const std::string& name, const std::string& model,
+                     int width, int length, int targetWidth, int targetLength);
     void loadEnvironment(const Vfs& vfs, const std::string& scriptPath);
     void add(const Vfs& vfs, const std::string& name, const std::string& mesh);
     void addDiagonal(const Vfs& vfs, const std::string& name, const std::string& mesh, const std::string& source,
                      int width, int length, int targetWidth, int targetLength);
 
     std::unordered_map<std::string, ObjectDef> defs_;
+    std::unordered_map<std::string, int> trailerOf_; ///< trailer names, with the $type of the vehicle that pulls them
     std::string location_;
     std::vector<std::string> trafficVehicles_, pedestrians_;
     std::vector<PlayerVehicle> playerVehicles_;
+    std::vector<LocationBuilding> locationBuildings_;
 };
 
 } // namespace ocim

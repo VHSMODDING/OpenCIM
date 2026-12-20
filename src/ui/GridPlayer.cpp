@@ -310,7 +310,12 @@ bool GridPlayer::apply() {
             recordChanges(*recording, *sim, *before, after);
             recording->end();
         }
-        for (const auto& thing : done.added) thing->destroy();
+        // The planned stop goes as plan() lets it go: its scripts take away its
+        // labels (ui.script, onDestroy), which otherwise stayed on the screen.
+        for (const auto& thing : done.added) {
+            if (done.site != Transit::kNone) in.fire(thing, "onDestroy");
+            thing->destroy();
+        }
         grid->preview.clear();
         grid->marked.clear();
         dragging_ = false;
@@ -374,6 +379,7 @@ void GridPlayer::plan(Project project) {
     if (grid) {
         grid->preview.clear();
         grid->marked.clear();
+        grid->plannedStops.clear();
         if (Simulation* sim = grid->simulation()) {
             for (const auto& thing : project_.added) {
                 if (const auto stop = std::dynamic_pointer_cast<GridStop>(thing)) {
@@ -383,6 +389,15 @@ void GridPlayer::plan(Project project) {
                 }
             }
             for (Agent& a : grid->preview) a.marked = !project_.valid;
+            // Stops, tram stops, stations, docks and heliports alike.
+            if (project_.site < sim->transit().sites().size()) {
+                const auto& site = sim->transit().sites()[project_.site];
+                grid->plannedStops.emplace_back(static_cast<int>(site.way), site.position);
+            }
+            // A station, a dock or a heliport: its stop items (the platforms),
+            // of the kind the view shows (-1).
+            for (const auto& piece : project_.metro.pieces)
+                if (piece.def && piece.def->stop) grid->plannedStops.emplace_back(-1, sim->placeOf(piece).position);
             for (const Simulation::Thing t : sim->partsOf(project_.thing, true)) {
                 if (!(t & (Simulation::kBuiltThing | Simulation::kStopThing))) {
                     grid->marked.push_back(t);

@@ -692,7 +692,7 @@ void Transit::delayArrival(std::uint32_t citizen, float seconds, std::optional<V
 
 Vec3 Transit::walkPoint(std::uint32_t stop, Vec3 toward) const {
     const RoadNetwork::StopSite& site = sites()[stop];
-    if (site.way != RoadNetwork::Metro || entrances_.empty()) return site.position;
+    if (!climbs(stop) || entrances_.empty()) return site.position;
     // An entrance of the station: within 75 m of the platform, half the
     // length of a station and some (an OpenCiM choice: the engine's rule for
     // the entrance people use is not known).

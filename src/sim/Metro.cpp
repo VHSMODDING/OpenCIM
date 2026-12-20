@@ -390,7 +390,28 @@ std::string MetroLayout::blocked(const Piece& p, const std::unordered_set<std::u
                     if (other->disableTram) return "Trams cannot go there.";
                     if (const int t = wayType(other->type); b.way == way && t >= 2 && t <= 6 && b.low == low) continue; // FUN_100ea530
                 }
-                if (way != kNone && b.way != kNone && b.way != way) continue; // roads of neighbouring nodes
+                if (way != kNone && b.way != kNone && b.way != way) {
+                    // FUN_100ea530: two roads or alleys on the ground (GRID_ITEM_COVER) meet
+                    // when they share a quarter of a cell, whatever their nodes; so a
+                    // large road cannot be laid over a small one. Other ways of
+                    // neighbouring nodes are left to their own rules.
+                    const ObjectDef* other = defs_.at(b.id);
+                    const int mineType = wayType(def.type), theirType = wayType(other->type);
+                    if (!(mineType >= 1 && mineType <= 7 && theirType >= 1 && theirType <= 7 && def.covers && other->covers && !def.bridge && !other->bridge)) continue;
+                    // Pavements that touch at a join are left alone: one way stands on
+                    // the other only when it covers the middle of the other's node.
+                    const auto middleOf = [](std::uint32_t node, int type) {
+                        const int half = type == 1 ? 0 : 2;
+                        return std::pair{static_cast<std::int16_t>(node & 0xFFFF) + half, static_cast<std::int16_t>(node >> 16) + half};
+                    };
+                    const auto [tx, tz] = middleOf(b.way, theirType);
+                    const bool overTheirs = tx >= p.x && tx < p.x + w && tz >= p.z && tz < p.z + l;
+                    bool overMine = false;
+                    if (const auto [mx, mz] = middleOf(way, mineType); mx >= 0 && mz >= 0 && mx < static_cast<int>(city_.map.width) && mz < static_cast<int>(city_.map.depth))
+                        if (const auto c = blocks_.find(static_cast<std::uint32_t>(mz) * city_.map.width + static_cast<std::uint32_t>(mx)); c != blocks_.end())
+                            overMine = std::any_of(c->second.begin(), c->second.end(), [&](const Block& o) { return o.id == b.id; });
+                    if (!overTheirs && !overMine) continue;
+                }
                 // FUN_100ba2e0: an optional item in the way is taken away.
                 if (b.optional) {
                     if (std::find(removed.begin(), removed.end(), b.id) == removed.end()) removed.push_back(b.id);

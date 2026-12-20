@@ -96,6 +96,8 @@ public:
     bool has(const std::string& member) const override;
     void report();
     std::uint32_t site;
+    /// The scripts were told of it (transportStopCreated): ui.script gives it its label then.
+    bool announced = false;
     /// Not built yet: the stop the tool shows, with this look.
     std::optional<std::uint8_t> planned;
 

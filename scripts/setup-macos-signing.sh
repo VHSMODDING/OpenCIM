@@ -99,4 +99,8 @@ printf '%s' "$apple_id" | gh secret set APPLE_ID --repo "$repo"
 printf '%s' "$team_id" | gh secret set APPLE_TEAM_ID --repo "$repo"
 printf '%s' "$app_password" | gh secret set APPLE_APP_PASSWORD --repo "$repo"
 unset certificate_password app_password
-gh workflow run release.yml --repo "$repo" --ref main -f "tag=$tag"
+if gh release view "$tag" --repo "$repo" >/dev/null 2>&1; then
+    gh workflow run release.yml --repo "$repo" --ref main -f "tag=$tag" -f macos_only=true
+else
+    gh workflow run release.yml --repo "$repo" --ref main -f "tag=$tag"
+fi

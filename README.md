@@ -71,11 +71,7 @@ Download the file for your system from the [latest release](https://github.com/V
 ### macOS
 
 1. Unzip the download and move `OpenCiM.app` to the *Applications* folder.
-2. The application is not notarised by Apple, so macOS refuses to open it the first time. Open *System Settings > Privacy & Security* and click *Open Anyway*, or run once in the Terminal:
-   ```sh
-   xattr -dr com.apple.quarantine /Applications/OpenCiM.app
-   ```
-3. Open OpenCiM.
+2. Open OpenCiM. The official macOS 0.9.0 archives are Developer ID signed and notarised by Apple. macOS may ask for confirmation on first launch.
 
 ### Windows
 

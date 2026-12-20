@@ -7,4 +7,6 @@
 - Improved line statistics, optional Line Statistics Plus integration and building catalogue search.
 - Improved save restoration and campaign objectives, with all 32 installed original save packages tested.
 
+The macOS archives are now Developer ID signed and notarized by Apple.
+
 Original save compatibility remains partial.

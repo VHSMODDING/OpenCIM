@@ -1802,3 +1802,7 @@ Still open:
 
 - Operating hours per line, persistent citizens and simulation state, improved night lighting, building search and line statistics.
 - Corrected tram track placement and metro connections. The detailed compatibility and validation results are in COMPATIBILITY.md and docs/STABILIZATION.md.
+
+### 2026-12-20 - Notarized macOS distribution
+
+- Configured Developer ID signing, hardened runtime, Apple notarization and ticket stapling for both macOS architectures. Added a workflow option to sign existing release archives without rebuilding the game. Gatekeeper verification is part of packaging.

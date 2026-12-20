@@ -4342,19 +4342,19 @@ void CityRenderer::drawSpray(const Camera& camera, const Mat4& viewProjection, f
     if (strength <= 0.01f || sprays_.empty() || !options.agents) return;
     // The nearest cars within 140 m.
     const Vec3 eye = camera.eye();
-    std::vector<std::pair<float, std::size_t>> near;
+    std::vector<std::pair<float, std::size_t>> nearby;
     for (std::size_t i = 0; i < sprays_.size(); ++i) {
         const auto& s = sprays_[i];
         const float dx = s[0] - eye.x, dy = s[1] - eye.y, dz = s[2] - eye.z;
         const float d2 = dx * dx + dy * dy + dz * dz;
-        if (d2 < 140.0f * 140.0f) near.push_back({d2, i});
+        if (d2 < 140.0f * 140.0f) nearby.push_back({d2, i});
     }
-    if (near.empty()) return;
-    const std::size_t count = std::min<std::size_t>(kSprayEmitters, near.size());
-    std::partial_sort(near.begin(), near.begin() + static_cast<std::ptrdiff_t>(count), near.end());
+    if (nearby.empty()) return;
+    const std::size_t count = std::min<std::size_t>(kSprayEmitters, nearby.size());
+    std::partial_sort(nearby.begin(), nearby.begin() + static_cast<std::ptrdiff_t>(count), nearby.end());
     std::array<float, kSprayEmitters * 4> emitter{}, motion{}, wheels{};
     for (std::size_t k = 0; k < count; ++k) {
-        const auto& s = sprays_[near[k].second];
+        const auto& s = sprays_[nearby[k].second];
         // A crawl creates little spray; a faster car gradually develops a fan.
         const float fast = std::clamp((s[4] - 3.0f) / 14.0f, 0.0f, 1.0f);
         std::copy_n(s.begin(), 4, emitter.begin() + static_cast<std::ptrdiff_t>(k * 4));

@@ -7,6 +7,7 @@
 #include "formats/Dds.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 
 #ifndef GL_COMPRESSED_RGBA_S3TC_DXT1_EXT
@@ -295,10 +296,44 @@ GLuint TextureCache::buildingWindows(const std::string& specular, int threshold)
         const auto rgba = image.toRgba(level);
         const std::size_t count = static_cast<std::size_t>(w) * h;
         Bytes candidates(count), mask(count * 4, 0);
+        bool grains = false;
         for (std::size_t i = 0; i < count; ++i) {
             const auto* p = &rgba[i * 4];
             const auto lo = std::min({p[0], p[1], p[2]}), hi = std::max({p[0], p[1], p[2]});
             candidates[i] = lo >= threshold && hi - lo <= 45;
+        }
+        // Some specular maps paint the glass as grey grain (Amsterdam's canal
+        // houses, some corner houses): only scattered grains pass the
+        // threshold, and windows lit in specks. There, take every greyish
+        // texel down to a low threshold and close the holes between grains
+        // (one texel grown, then shrunk). Crisp maps keep their own mask, with
+        // the mullions: the grainy mask is used only when the crisp one covers
+        // less than 35 % of it.
+        {
+            Bytes soft(count), grown(count, 0);
+            for (std::size_t i = 0; i < count; ++i) {
+                const auto* p = &rgba[i * 4];
+                const auto lo = std::min({p[0], p[1], p[2]}), hi = std::max({p[0], p[1], p[2]});
+                soft[i] = lo >= 70 && hi - lo <= 60;
+            }
+            const auto around = [&](const Bytes& in, std::size_t i, bool all) {
+                const std::size_t x = i % w, y = i / w;
+                for (std::size_t yy = y ? y - 1 : 0; yy <= std::min<std::size_t>(y + 1, h - 1); ++yy)
+                    for (std::size_t xx = x ? x - 1 : 0; xx <= std::min<std::size_t>(x + 1, w - 1); ++xx)
+                        if (static_cast<bool>(in[yy * w + xx]) != all) return !all;
+                return all;
+            };
+            for (std::size_t i = 0; i < count; ++i) grown[i] = around(soft, i, false);
+            std::size_t crisp = 0, grainy = 0;
+            for (std::size_t i = 0; i < count; ++i) {
+                soft[i] = around(grown, i, true);
+                crisp += candidates[i] != 0;
+                grainy += soft[i] != 0;
+            }
+            if (grainy > 0 && crisp * 100 < grainy * 35) {
+                candidates = std::move(soft);
+                grains = true;
+            }
         }
         // Buckingham's authored atlas: only glazing, excluding the bright
         // balustrade, cornices, gate metal and stone window surrounds.
@@ -344,8 +379,13 @@ GLuint TextureCache::buildingWindows(const std::string& specular, int threshold)
                 }
             }
         }
+        struct Pane {
+            std::vector<std::size_t> texels;
+            std::size_t x0, y0, x1, y1;
+            std::size_t group;
+        };
+        std::vector<Pane> panes;
         std::vector<std::size_t> pane;
-        bool any = false;
         for (std::size_t i = 0; i < count; ++i) {
             if (!candidates[i]) continue;
             pane.clear();
@@ -367,14 +407,68 @@ GLuint TextureCache::buildingWindows(const std::string& specular, int threshold)
             // Ignore specks and materials with an almost uniformly bright
             // specular map, such as metal cladding or a reflective roof.
             if (pane.size() < 3 || pane.size() > count / 5) continue;
-            const auto seed = static_cast<std::uint8_t>((i * 2654435761u) >> 16);
+            std::size_t x0 = w, y0 = h, x1 = 0, y1 = 0;
             for (const std::size_t p : pane) {
-                mask[p * 4] = 255;
-                mask[p * 4 + 1] = seed;
-                mask[p * 4 + 3] = 255;
+                x0 = std::min<std::size_t>(x0, p % w);
+                x1 = std::max<std::size_t>(x1, p % w);
+                y0 = std::min<std::size_t>(y0, p / w);
+                y1 = std::max<std::size_t>(y1, p / w);
             }
-            any = true;
+            // Grainy glass: the closed grains are the whole window, with
+            // ragged edges. A window is a rectangle: fill its box when the
+            // grains cover most of it (not two windows joined at a corner).
+            if (grains && pane.size() * 2 >= (x1 - x0 + 1) * (y1 - y0 + 1)) {
+                pane.clear();
+                for (std::size_t y = y0; y <= y1; ++y)
+                    for (std::size_t x = x0; x <= x1; ++x) pane.push_back(y * w + x);
+            }
+            panes.push_back({pane, x0, y0, x1, y1, panes.size()});
         }
+        // The panes of one window, apart only by a mullion (a few texels) and
+        // side by side or one above the other, light together: they share a
+        // middle. Windows stand further apart on the facades.
+        const std::size_t mullion = std::max<std::size_t>(2, w / 170);
+        const auto root = [&](std::size_t i) {
+            while (panes[i].group != i) i = panes[i].group = panes[panes[i].group].group;
+            return i;
+        };
+        const auto gap = [](std::size_t a0, std::size_t a1, std::size_t b0, std::size_t b1) {
+            return b0 > a1 ? b0 - a1 - 1 : a0 > b1 ? a0 - b1 - 1 : 0;
+        };
+        const auto overlap = [](std::size_t a0, std::size_t a1, std::size_t b0, std::size_t b1) {
+            const std::size_t lo = std::max(a0, b0), hi = std::min(a1, b1);
+            return hi >= lo ? hi - lo + 1 : 0;
+        };
+        for (std::size_t a = 0; a < panes.size(); ++a)
+            for (std::size_t b = a + 1; b < panes.size(); ++b) {
+                const Pane &p = panes[a], &q = panes[b];
+                const std::size_t gx = gap(p.x0, p.x1, q.x0, q.x1), gy = gap(p.y0, p.y1, q.y0, q.y1);
+                if (gx > mullion || gy > mullion) continue;
+                const std::size_t ox = overlap(p.x0, p.x1, q.x0, q.x1), oy = overlap(p.y0, p.y1, q.y0, q.y1);
+                const std::size_t width = std::min(p.x1 - p.x0, q.x1 - q.x0) + 1, height = std::min(p.y1 - p.y0, q.y1 - q.y0) + 1;
+                if (ox * 2 >= width || oy * 2 >= height) panes[root(a)].group = root(b);
+            }
+        std::vector<std::array<std::size_t, 4>> boxes(panes.size(), {w, h, 0, 0});
+        for (std::size_t i = 0; i < panes.size(); ++i) {
+            auto& box = boxes[root(i)];
+            box = {std::min(box[0], panes[i].x0), std::min(box[1], panes[i].y0), std::max(box[2], panes[i].x1), std::max(box[3], panes[i].y1)};
+        }
+        for (std::size_t i = 0; i < panes.size(); ++i) {
+            // Red: glass. Green: 255 for grainy glass (the shader leaves the
+            // texture's frames and mullions out). Blue and alpha: the middle
+            // of the window in the texture, so that it is lit or dark as a
+            // whole (CityRenderer chooses by the room at that point).
+            const auto& box = boxes[root(i)];
+            const auto middleX = static_cast<std::uint8_t>(std::min<std::size_t>(255, ((box[0] + box[2] + 1) * 256) / (2 * w)));
+            const auto middleY = static_cast<std::uint8_t>(std::min<std::size_t>(255, ((box[1] + box[3] + 1) * 256) / (2 * h)));
+            for (const std::size_t p : panes[i].texels) {
+                mask[p * 4] = 255;
+                mask[p * 4 + 1] = grains ? 255 : 0;
+                mask[p * 4 + 2] = middleX;
+                mask[p * 4 + 3] = middleY;
+            }
+        }
+        const bool any = !panes.empty();
         if (!any) {
             textures_[key] = white_;
             return 0;

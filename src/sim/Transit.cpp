@@ -239,7 +239,9 @@ void Transit::setCondition(std::uint32_t id, std::size_t vehicle, float conditio
     Line* l = find(id);
     if (!l || vehicle >= l->vehicles.size()) return;
     l->vehicles[vehicle].condition = condition;
-    if (metres) l->vehicles[vehicle].metres = *metres;
+    // The scripts give the distance kept with the company's records, that of
+    // the last month's end: the month starts there.
+    if (metres) l->vehicles[vehicle].metres = l->vehicles[vehicle].monthStart = *metres;
     if (carried) l->vehicles[vehicle].carried = *carried;
 }
 
@@ -280,7 +282,7 @@ bool Transit::addVehicle(std::uint32_t id, std::uint16_t type, std::size_t at, f
     v.id = nextVehicle_++;
     v.type = type;
     v.condition = condition;
-    v.metres = metres;
+    v.metres = v.monthStart = metres;
     if (!l->stops.empty()) v.stop = l->stops[at % l->stops.size()];
     l->vehicles.push_back(std::move(v));
     return true;
@@ -737,7 +739,8 @@ void Transit::step(float seconds, Traffic& traffic) {
             if (const Traffic::Car* car = traffic.find(v.car)) {
                 v.metres += static_cast<double>(car->speed * seconds);
                 // Only a moving vehicle breaks down.
-                if (!v.standing && !v.failing && random_.unit() < breakdownChance(v.condition) * seconds) v.failing = true;
+                const float chance = realisticWear_ ? realisticBreakdownChance(v.condition, v.upkeep < 0 ? 50.0f : v.upkeep) : breakdownChance(v.condition);
+                if (!v.standing && !v.failing && random_.unit() < chance * seconds) v.failing = true;
             }
             if (v.car == kNone) {
                 if (l.stops.empty()) continue;
@@ -779,9 +782,32 @@ void Transit::credit(const Boarding& b, std::int64_t cents) {
 void Transit::closeMonth(const std::array<int, 5>& care) {
     for (Line& l : lines_)
         for (Vehicle& v : l.vehicles) {
-            v.condition = Company::wear(v.condition, v.metres, types_[v.type].reliability, care[static_cast<std::size_t>(std::clamp(types_[v.type].transport, 0, 4))]);
+            const int c = care[static_cast<std::size_t>(std::clamp(types_[v.type].transport, 0, 4))];
+            if (realisticWear_) {
+                // Without the scripts the age is not known: counted as new.
+                v.upkeep = static_cast<float>(c);
+                v.condition = Company::realisticWear(v.condition, v.worn, v.metres - v.monthStart, types_[v.type].reliability, c, 0);
+            } else {
+                v.condition = Company::wear(v.condition, v.metres, types_[v.type].reliability, c);
+            }
+            v.monthStart = v.metres;
             v.earnedLastMonth = std::exchange(v.earned, 0);
         }
+}
+
+void Transit::setUpkeep(std::uint32_t id, std::size_t vehicle, float upkeep) {
+    Line* l = find(id);
+    if (l && vehicle < l->vehicles.size()) l->vehicles[vehicle].upkeep = std::clamp(upkeep, 0.0f, 100.0f);
+}
+
+float Transit::wearMonth(std::uint32_t id, std::size_t vehicle, float reliability, int care, double ageYears) {
+    Line* l = find(id);
+    if (!l || vehicle >= l->vehicles.size()) return 1;
+    Vehicle& v = l->vehicles[vehicle];
+    v.upkeep = static_cast<float>(std::clamp(care, 0, 100));
+    v.condition = Company::realisticWear(v.condition, v.worn, v.metres - v.monthStart, reliability, care, ageYears);
+    v.monthStart = v.metres;
+    return v.condition;
 }
 
 } // namespace ocim

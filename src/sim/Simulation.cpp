@@ -177,6 +177,7 @@ Simulation::Simulation(const Vfs& vfs, const City& city, const Options& options)
 
     company_ = Company::load(vfs, city.path, seed, city.catalog.location());
     createTransit(seed, options.allDoors);
+    transit_->setRealisticWear(options.realisticWear);
     loadLines();
 
     // Citizens: the saved number, or everyone who has a home.

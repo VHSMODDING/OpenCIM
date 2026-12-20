@@ -70,6 +70,7 @@ void RemasteredSettings::read(std::string_view script) {
     flag("allDoors", allDoors);
     flag("servicesTraffic", servicesTraffic);
     flag("realisticCity", realisticCity);
+    flag("realisticWear", realisticWear);
     flag("realisticTime", realisticTime);
     flag("lockYear", lockYear);
     flag("buildMod", buildMod);

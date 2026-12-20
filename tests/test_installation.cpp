@@ -816,11 +816,67 @@ $line.active = true;
     CHECK(seen("broken") >= 1);
     CHECK(seen("fixed") >= 1);
     CHECK(in.member(bus, "travelDistance").toFloat() > 1000);
+    // The realistic wear option, as player.script and linepanel.script call it.
+    const auto month = in.run("$bus = $line.getVehicles()[0]; $bus.opencimUpkeep = 80; $bus.condition = 0.9; $wear = $bus.opencimWear(0.5, 80, 1.0);", "wear.script");
+    CHECK(in.errors().empty());
+    const Transit::Vehicle& worn = grid->simulation()->transit().lines()[0].vehicles[0];
+    CHECK(worn.upkeep == 80);
+    CHECK(month->variables.at("wear").toFloat() == doctest::Approx(worn.condition));
+    CHECK(worn.condition < 0.9f);
+    CHECK(worn.worn > 0);
     // The scripts own the vehicles: they do not go to OpenCiM's depot.
     in.run("delete $bus; delete $line;", "end.script");
     CHECK(in.errors().empty());
     CHECK(grid->simulation()->transit().lines().empty());
     CHECK(grid->simulation()->transit().depot().empty());
+}
+
+TEST_CASE("text width is that of the whole line, as the news ticker needs") {
+    Vfs* vfs = game();
+    if (!vfs) return;
+    ui::UiEngine engine(*vfs, std::filesystem::temp_directory_path() / "opencim-test-ticker");
+    engine.start(1440, 900);
+    script::Interpreter& in = engine.interpreter();
+    // As petitionbar.script: a control 100 wide, then widened to its text.
+    const auto made = in.run(R"(
+with ($text = new_control(null)) {
+  .setRect(0, 0, 100, 20);
+  .textAlign = ALIGN_MIDDLE;
+  .setFont("metro/fonts/tahoma-8", 0xFFCCCCCC, 15, 15, -2, 3, "fr");
+  .text = "Un incendie fait rage ! Les pompiers sont en route.";
+}
+$narrowHeight = $text.getTextHeight();
+$width = $text.getTextWidth();
+$text.width = $width + 2;
+$wideHeight = $text.getTextHeight();
+)", "ticker.script");
+    for (const auto& e : in.errors()) MESSAGE(e);
+    REQUIRE(in.errors().empty());
+    const double width = made->variables.at("width").toFloat();
+    CHECK(width > 200);
+    // Laid out in the control's width, the height still counts wrapped lines
+    // (the petition panel sizes its text with it).
+    CHECK(made->variables.at("narrowHeight").toFloat() > made->variables.at("wideHeight").toFloat());
+}
+
+TEST_CASE("the realistic wear option changes the game's month end and line panels") {
+    Vfs* vfs = game();
+    if (!vfs) return;
+    const auto user = std::filesystem::temp_directory_path() / "opencim-test-wear";
+    std::filesystem::remove_all(user);
+    std::filesystem::create_directories(user);
+    {
+        ui::UiEngine original(*vfs, user);
+        CHECK(original.readFile("metro/scripts/player.script")->find("opencimWear") == std::string::npos);
+    }
+    std::ofstream(user / "settings.script", std::ios::binary) << "$realisticWear = true;\r\n";
+    ui::UiEngine engine(*vfs, user);
+    const std::string player = engine.readFile("metro/scripts/player.script").value_or("");
+    CHECK(player.find("$transportVehicle.opencimWear(") != std::string::npos);
+    CHECK(player.find("$targetCondition") == std::string::npos);
+    CHECK(player.find("onAccountsMonth") != std::string::npos); // the realistic time change stays
+    for (const char* panel : {"metro/ui/linepanel/linepanel.script", "addons/lineStatisticsPlus/scripts/linepanel.script"})
+        if (vfs->exists(panel)) CHECK(engine.readFile(panel).value_or("").find("$bus.opencimUpkeep") != std::string::npos);
 }
 
 TEST_CASE("metro pieces of the saved games are picked again from their connections") {

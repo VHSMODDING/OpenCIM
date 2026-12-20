@@ -155,6 +155,16 @@ public:
 
     /// Wear of a vehicle after a month, from its whole distance in metres.
     static float wear(float condition, double metres, float reliability, int care);
+    /// OpenCiM's realistic wear (Remastered option, not the original's rule).
+    /// The same curve as wear(), but upkeep repairs part of the wear every
+    /// month: the condition settles where upkeep and use balance, instead of
+    /// falling towards 0 whatever is spent. The repair slows down as the
+    /// vehicle ages (half as effective at 15 years). `worn`: the metres of
+    /// wear still in the vehicle, the original's whole distance less what was
+    /// repaired, updated; below 0 when not known (a saved game), then taken
+    /// from the condition. `monthMetres`: driven this month; `ageYears`: since
+    /// it was bought. Without upkeep it is the original's rule.
+    static float realisticWear(float condition, double& worn, double monthMetres, float reliability, int care, double ageYears);
     /// State of the economy some months ago, as economy.script's $economyHistory; 1: latest.
     float history(std::size_t back) const;
 

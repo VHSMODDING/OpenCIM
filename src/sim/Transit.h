@@ -44,6 +44,16 @@ public:
     static float breakdownChance(float condition) {
         return condition >= 0.99999f ? 0.0f : std::min(1.0f, 0.001f * (1 - condition) / std::max(condition, 1e-3f));
     }
+    /// OpenCiM's realistic wear (Remastered option): the same chance, but
+    /// counted as if the condition were never below kWornFloor, so that a
+    /// worn vehicle does not break down at almost every stop, and scaled by
+    /// upkeep, 1.5 times at 0 to half at 100 (1 at the default 50).
+    static float realisticBreakdownChance(float condition, float upkeep) {
+        if (condition >= 0.99999f) return 0.0f;
+        const float base = 0.001f * (1 - condition) / std::max(condition, kWornFloor);
+        return base * (1.5f - std::clamp(upkeep, 0.0f, 100.0f) / 100.0f);
+    }
+    static constexpr float kWornFloor = 0.35f;
     static constexpr float kRepair = 60;
     /// Places in the depot for each kind of transport (vehiclepanel.script).
     static constexpr std::size_t kDepotPlaces = 6;
@@ -136,6 +146,11 @@ public:
         bool failing = false;        ///< breaks down at the next stop
         float broken = 0;            ///< seconds until it is repaired
         int breakdowns = 0;
+        /// Maintenance level of its kind (0 to 100) for the realistic wear,
+        /// as the game's scripts gave it; below 0: not given, 50 is used.
+        float upkeep = -1;
+        double monthStart = 0;       ///< metres at the start of the month
+        double worn = -1;            ///< realistic wear left, in metres; below 0: not known (Company::realisticWear)
     };
     /// From one stop of a line to the next.
     struct Hop {
@@ -344,6 +359,13 @@ public:
     void credit(const Boarding& boarding, std::int64_t cents);
     /// Vehicles at the end of a month: wear, and their takings start again.
     void closeMonth(const std::array<int, 5>& care);
+    /// OpenCiM's realistic wear and breakdowns instead of the original's.
+    void setRealisticWear(bool on) { realisticWear_ = on; }
+    bool realisticWear() const { return realisticWear_; }
+    void setUpkeep(std::uint32_t line, std::size_t vehicle, float upkeep);
+    /// The realistic wear of a vehicle at the end of a month (the game's
+    /// scripts call it through the vehicle): its new condition, which it takes.
+    float wearMonth(std::uint32_t line, std::size_t vehicle, float reliability, int care, double ageYears);
 
 private:
     Line* find(std::uint32_t id);
@@ -377,6 +399,7 @@ private:
     std::vector<Vec3> entrances_;
     std::vector<std::uint32_t> raised_;
     std::vector<Breakdown> breakdowns_;
+    bool realisticWear_ = false;
     Random random_;
     std::array<float, 5> tickets_{380, 420, 520, 650, 1250};
     std::array<int, 5> stopCare_{50, 50, 50, 50, 50};

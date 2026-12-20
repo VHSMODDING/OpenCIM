@@ -301,6 +301,11 @@ void GridVehicle::set(Interpreter& in, const std::string& name, const Value& val
             if (name == "passengersTransported")
                 return s->transit().setCondition(line->id, index, condition, std::nullopt, static_cast<std::size_t>(std::max<std::int64_t>(0, value.toInt())));
             if (name == "stopTime") return s->transit().repair({line->id, index}, static_cast<float>(value.toFloat()));
+            // OpenCiM's realistic wear: the maintenance level of its kind, for the breakdowns.
+            if (name == "opencimUpkeep") {
+                s->transit().setUpkeep(line->id, index, static_cast<float>(value.toFloat()));
+                return;
+            }
         }
     }
     GridThing::set(in, name, value);
@@ -316,6 +321,16 @@ bool GridVehicle::call(Interpreter& in, const std::string& name, const Args& a, 
         // OpenCiM's vehicles come with their trailers; nobody in particular drives them.
     } else if (name == "getID") {
         result = Value(static_cast<std::int64_t>(id));
+    } else if (name == "opencimWear") {
+        // OpenCiM's realistic wear at the end of a month, called by player.script
+        // with the option: (reliability, maintenance level, age in years), the
+        // new condition back.
+        if (Simulation* s = sim()) {
+            const auto [line, index] = s->transit().locate(id);
+            if (line)
+                result = Value(static_cast<double>(s->transit().wearMonth(line->id, index, static_cast<float>(arg(a, 0).toFloat()),
+                                                                          static_cast<int>(std::lround(arg(a, 1).toFloat())), arg(a, 2).toFloat())));
+        }
     } else {
         return GridThing::call(in, name, a, result);
     }

@@ -325,6 +325,7 @@ void App::openMap(const std::string& path) {
         city_.emplace(std::move(loaded));
         Simulation::Options options;
         options.allDoors = remastered_.allDoors;
+        options.realisticWear = remastered_.realisticWear;
         options.servicesTraffic = remastered_.servicesTraffic;
         options.realisticCity = remastered_.realisticCity;
         options.populationScale = populationScale;

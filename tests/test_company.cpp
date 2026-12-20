@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // The amounts below are worked out by hand from the formulas of the game's scripts.
 #include "sim/Company.h"
+#include "sim/Transit.h"
+#include "ui/VehicleWear.h"
 
 #include <doctest/doctest.h>
 
@@ -103,6 +105,66 @@ TEST_CASE("vehicles wear with distance, slower with care") {
     CHECK(worn == doctest::Approx(0.993).epsilon(0.001));
     CHECK(Company::wear(1, 100000, 0.5f, 100) > Company::wear(1, 100000, 0.5f, 0));
     CHECK(Company::wear(1, 0, 0.5f, 50) == 1);
+}
+
+namespace {
+// Ten years at the pace measured on scenario 9's saved buses, 1.5 km a month.
+float afterYears(int years, float reliability, int care, bool realistic) {
+    float condition = 1;
+    double metres = 0, worn = 0;
+    for (int month = 1; month <= years * 12; ++month) {
+        metres += 1500;
+        condition = realistic ? Company::realisticWear(condition, worn, 1500, reliability, care, month / 12.0) : Company::wear(condition, metres, reliability, care);
+    }
+    return condition;
+}
+} // namespace
+
+TEST_CASE("realistic wear: upkeep repairs, the condition settles") {
+    // A new vehicle's first month is the original's.
+    double worn = 0;
+    CHECK(Company::realisticWear(1, worn, 1500, 0.5f, 50, 0) == doctest::Approx(Company::wear(1, 1500, 0.5f, 50)));
+    CHECK(worn == 1500);
+    // A saved vehicle: its wear is taken from its condition.
+    worn = -1;
+    Company::realisticWear(0.5f, worn, 0, 0.5f, 50, 0);
+    CHECK(worn == doctest::Approx(60500 * 0.94));
+    // The original falls towards 0 whatever is spent.
+    CHECK(afterYears(10, 0.5f, 100, false) < 0.4f);
+    // Realistic: settles at a level set by the upkeep, still lower with age.
+    const float low = afterYears(10, 0.5f, 25, true), normal = afterYears(10, 0.5f, 50, true), high = afterYears(10, 0.5f, 100, true);
+    CHECK(low < normal);
+    CHECK(normal < high);
+    CHECK(normal > 0.55f);
+    CHECK(high > 0.8f);
+    CHECK(afterYears(25, 0.5f, 50, true) < normal);
+    // Without upkeep it is the original's rule.
+    CHECK(afterYears(10, 0.5f, 0, true) == doctest::Approx(afterYears(10, 0.5f, 0, false)));
+    // A more reliable model keeps a better condition.
+    CHECK(afterYears(10, 0.9f, 50, true) > normal);
+}
+
+TEST_CASE("realistic breakdowns: bounded, fewer with upkeep") {
+    CHECK(Transit::realisticBreakdownChance(1, 50) == 0);
+    CHECK(Transit::realisticBreakdownChance(0.6f, 50) == doctest::Approx(Transit::breakdownChance(0.6f)));
+    CHECK(Transit::realisticBreakdownChance(0.6f, 100) == doctest::Approx(Transit::breakdownChance(0.6f) * 0.5f));
+    CHECK(Transit::realisticBreakdownChance(0.6f, 0) == doctest::Approx(Transit::breakdownChance(0.6f) * 1.5f));
+    // A worn vehicle: at most about 0.004 a second of driving, not 0.019 as at 5 %.
+    CHECK(Transit::realisticBreakdownChance(0.05f, 0) < 0.0041f);
+    CHECK(Transit::breakdownChance(0.05f) > 0.018f);
+}
+
+TEST_CASE("realistic wear in the game's scripts") {
+    const std::string month = "      $maintenanceLevel = MAIN.$gameData.$maintenanceLevel[$vehicle.$type];\r\n"
+                              "      $targetCondition = 1.0 / (1.0 + $transportVehicle.travelDistance / (200000.0 * (0.1 + $vehicle.$reliability * 0.9) * (0.1 + $maintenanceLevel * 0.009)));\r\n"
+                              "      $vehicleData[\"condition\"] = $transportVehicle.condition = $vehicleData[\"condition\"] * 0.8 + $targetCondition * 0.2;\r\n";
+    const std::string player = ui::extendWearScripts("metro/scripts/player.script", month);
+    CHECK(player.find("$targetCondition") == std::string::npos);
+    CHECK(player.find("$transportVehicle.opencimWear($vehicle.$reliability, $maintenanceLevel,") != std::string::npos);
+    const std::string bus = "  $bus.passengersTransported = $vehicleData[\"passengersTransported\"];\r\n";
+    CHECK(ui::extendWearScripts("metro/ui/linepanel/linepanel.script", bus).find("$bus.opencimUpkeep = MAIN.$gameData.$maintenanceLevel[$object.$type];") != std::string::npos);
+    CHECK(ui::extendWearScripts("addons/linestatisticsplus/scripts/linepanel.script", bus).find("opencimUpkeep") != std::string::npos);
+    CHECK(ui::extendWearScripts("metro/scripts/other.script", month) == month);
 }
 
 TEST_CASE("unlimited money pays the month, and earnings bring it back") {

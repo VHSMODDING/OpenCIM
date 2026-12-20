@@ -284,6 +284,17 @@ float Company::wear(float condition, double metres, float reliability, int care)
     return static_cast<float>(condition * 0.8 + target * 0.2);
 }
 
+float Company::realisticWear(float condition, double& worn, double monthMetres, float reliability, int care, double ageYears) {
+    const double scale = 200000.0 * (0.1 + reliability * 0.9) * (0.1 + std::clamp(care, 0, 100) * 0.009);
+    // Not known: the distance that the original's curve gives this condition for.
+    if (worn < 0) worn = scale * (1.0 / std::clamp(static_cast<double>(condition), 0.02, 1.0) - 1.0);
+    // 6 % of the wear repaired a month at the default upkeep of 50, 12 % at 100.
+    const double repaired = 0.0012 * std::clamp(care, 0, 100) / (1.0 + std::max(0.0, ageYears) / 15.0);
+    worn = worn * (1.0 - repaired) + std::max(0.0, monthMetres);
+    const double target = 1.0 / (1.0 + worn / scale);
+    return static_cast<float>(condition * 0.8 + target * 0.2);
+}
+
 Company::Ledger Company::runningCosts(const std::vector<InService>& vehicles, const std::vector<Owned>& stops) const {
     Ledger l;
     int staffed = 0;

@@ -11,6 +11,7 @@
 #include "ui/Clock.h"
 #include "ui/Constants.h"
 #include "ui/CameraFollow.h"
+#include "ui/VehicleWear.h"
 #include "ui/FreeCamera.h"
 #include "ui/MainMenu.h"
 #include "ui/UpdateCheck.h"
@@ -198,8 +199,15 @@ std::optional<std::string> UiEngine::readFile(const std::string& pathIn) const {
     if (toLower(path).ends_with("metro/scripts/main.script")) return extendMainMenuActions(extendMainScript(vfs_.readText(path)));
     if (toLower(path).ends_with("metro/scripts/ui.script")) return addCameraFollow(extendGameUi(vfs_.readText(path)));
     if (toLower(path).ends_with("metro/ui/secondaryview/secondaryview.script")) return extendSecondaryView(vfs_.readText(path));
-    if (const std::string lower = toLower(path); lower.ends_with("metro/scripts/player.script") || lower.ends_with("metro/ui/annualreport/annualreport.script") ||
-                                                 lower.ends_with("metro/ui/minimap/minimap.script"))
+    if (const std::string lower = toLower(path);
+        lower.ends_with("metro/scripts/player.script") || lower.ends_with("/linepanel.script")) {
+        std::string script = vfs_.readText(path);
+        if (lower.ends_with("player.script")) script = extendTimeScripts(lower, std::move(script));
+        RemasteredSettings settings;
+        settings.read(readFile("userdata/settings.script").value_or(""));
+        return settings.realisticWear ? extendWearScripts(lower, std::move(script)) : script;
+    }
+    if (const std::string lower = toLower(path); lower.ends_with("metro/ui/annualreport/annualreport.script") || lower.ends_with("metro/ui/minimap/minimap.script"))
         return extendTimeScripts(lower, vfs_.readText(path));
     if (toLower(path) == "metro/ui/petitionbar/petitionbar.script") {
         std::string script = vfs_.readText(path);

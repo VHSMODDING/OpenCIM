@@ -23,6 +23,9 @@ struct RemasteredSettings {
     bool allDoors = false;          ///< people get on and off through every door at once
     bool servicesTraffic = false;   ///< emergency vehicles respond to occasional calls
     bool realisticCity = false;     ///< real numbers of inhabitants, jobs, cars and walkers (RealisticCity.h)
+    /// Upkeep repairs part of the vehicles' wear and breakdowns stay bounded
+    /// (Company::realisticWear, Transit::realisticBreakdownChance).
+    bool realisticWear = false;
     /// Sandbox games: the calendar turns with the day and night cycle, a day
     /// lasting 24 real minutes, and the citizens follow hours, weekdays and
     /// holidays (Calendar.h). Scenarios keep the original's time.

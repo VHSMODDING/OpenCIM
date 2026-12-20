@@ -80,11 +80,9 @@ loan, so the formulas are checked by hand only.
 `onBroken` in `linepanel.script`: the repair costs `getPrice(int(price * condition * 0.1))`, taken from the money even if
 it is not there, and counted with the purchases. The vehicle stays still `120 - technicianMood * 100` seconds.
 
-When a vehicle breaks down is decided by the engine and is still *unknown*. In the Windows `GSystem.dll` the vehicle's
-`broken` flag is set through one virtual method (`FUN_100a7ca0`, which fires `onBroken`), but the code that decides to
-call it was not found: it is reached only through virtual calls. The saved games keep no count of breakdowns. OpenCiM's rule, to be replaced if the real one is found: a moving vehicle breaks down with a
-chance of `(1 - condition) * (1.2 - reliability) * 0.05` a day. The 26 buses of scenario 9, at 86 % on average, break
-down about 6 times in 69 days.
+When a vehicle breaks down is decided by the engine (`FUN_101152a0` in `GSystem.dll`, see `grid.md`): each second of
+driving, below a condition of 0.99999, with the chance `0.001 * (1 - condition) / condition`; the breakdown happens at the
+next stop. Neither the reliability nor the maintenance level enters it, only the condition.
 
 ## Depot
 
@@ -107,7 +105,26 @@ Purchases are paid at once; running costs on the last day. Then the economy move
 `clamp(0.5 + (wage - fairWage) * (i + 2) * 0.00025, 0, 1)` with fair wages 11.00, 12.00, 11.00, 16.00.
 
 Vehicles wear: `condition = condition * 0.8 + 0.2 / (1 + distance / (200000 * (0.1 + reliability * 0.9) * (0.1 + care * 0.009)))`,
-with the whole distance driven in metres (*assumed* unit, see the calendar).
+with the whole distance driven in metres. The unit is confirmed by the saved games: with metres, the formula gives the
+condition of the 26 vehicles of scenario 9 within about 0.01, for 1.3 to 2 km driven a month.
+
+The condition therefore only goes down, and the maintenance level only stretches the distance (1.8 times at 100 against
+the default 50, for 60 % of the vehicle's price a year). For a bus of reliability 0.5 at 1.5 km a month and about 160 s
+of driving, this gives 2.7 breakdowns a year at 5 years, 5.5 at 10 and 11 at 20 at the default level, and 1.5, 3.0 and
+6.2 at 100.
+
+### Realistic wear (OpenCiM option)
+
+Not the original's rule: the "Realistic wear" option of the General menu, off by default. The scripts' month end asks the
+vehicle for its condition (`opencimWear`, see `Company::realisticWear`), and the line panels give it the maintenance level
+of its kind (`opencimUpkeep`).
+
+- Wear: the same curve, from the wear left in the vehicle rather than the whole distance. Each month the maintenance
+  repairs `0.0012 * level / (1 + age / 15)` of it (6 % at 50 and 12 % at 100 when new, half at 15 years), then the month's
+  distance is added. Without maintenance this is the original's rule. A saved vehicle's wear is taken from its condition.
+- Breakdowns: `0.001 * (1 - condition) / max(condition, 0.35) * (1.5 - level / 100)` a second of driving.
+- Same bus: 0.9 breakdowns a year at 5 years, 1.2 at 10 and 1.7 at 20 at the default level; about 0.2 at 100; 3 to 5 at
+  25; as the original at 0.
 
 ### Check against the saved companies
 

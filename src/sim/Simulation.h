@@ -55,6 +55,7 @@ public:
         bool allDoors = false; ///< Remastered: people use every door of a vehicle at once
         bool servicesTraffic = false; ///< occasional emergency responses
         bool realisticCity = false;   ///< Remastered: real numbers of people, cars and walkers (RealisticCity.h)
+        bool realisticWear = false;   ///< Remastered: upkeep repairs wear, breakdowns bounded (Company::realisticWear)
         /// Homes of the realistic city over the original's: the number of
         /// citizens a map saved grows as much.
         float populationScale = 1;

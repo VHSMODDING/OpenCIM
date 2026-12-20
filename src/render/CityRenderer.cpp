@@ -32,12 +32,16 @@ bool cathedralModel(const std::string& identity) {
            identity.find("notre") != std::string::npos || identity.find("st_isaacs") != std::string::npos;
 }
 
+bool boatModel(const std::string& identity) {
+    return identity.find("ship") != std::string::npos || identity.find("boat") != std::string::npos ||
+           identity.find("/tug-") != std::string::npos;
+}
+
 bool worldCabinModel(const std::string& path) {
     const std::string identity = toLower(path);
     return identity.find("/vehicles/") != std::string::npos &&
            (identity.find("passenger-carriage") != std::string::npos || identity.find("el-train") != std::string::npos ||
-            identity.find("aircraft") != std::string::npos || identity.find("ship") != std::string::npos ||
-            identity.find("boat") != std::string::npos);
+            identity.find("aircraft") != std::string::npos || boatModel(identity));
 }
 
 constexpr const char* kCommon = R"(
@@ -727,8 +731,27 @@ void main() {
         }
     }
     float glass = 0.0;
+    // The pane under this point, unfiltered: grainy glass in green, the
+    // middle of the pane in the texture in blue and alpha (buildingWindows).
+    vec4 pane = vec4(0.0);
+    vec3 paneMiddle = vLocal;
     if (uWindows) {
         glass = texture(uWindowMask, uv).r * (1.0 - smoothstep(0.35, 0.65, abs(flatNormal.y)));
+        ivec2 maskSize = textureSize(uWindowMask, 0);
+        pane = texelFetch(uWindowMask, clamp(ivec2(fract(uv) * vec2(maskSize)), ivec2(0), maskSize - 1), 0);
+        // Grainy glass is taken as whole rectangles: leave out the frames and
+        // mullions, painted lighter than the dark glass in the diffuse texture.
+        if (pane.g > 0.5) glass *= 1.0 - smoothstep(0.14, 0.3, dot(texel.rgb, vec3(0.299, 0.587, 0.114)));
+        // The middle of the pane on the facade, so that a window is lit or
+        // dark as a whole: the texture's middle brought there through the way
+        // texture coordinates change across the screen (derivatives taken
+        // here, outside the branches that depend on the pixel).
+        mat2 uvChange = mat2(dFdx(uv), dFdy(uv));
+        vec3 localX = dFdx(vLocal), localY = dFdy(vLocal);
+        if (pane.r > 0.5 && abs(determinant(uvChange)) > 1e-20) {
+            vec2 screen = inverse(uvChange) * ((pane.ba * 255.0 + 0.5) / 256.0 - fract(uv));
+            paneMiddle += localX * screen.x + localY * screen.y;
+        }
         // Some night assets include bright interior details in the diffuse
         // image itself. During daylight, subdue those lit panes as glass.
         float interior = smoothstep(0.015, 0.16, max(emission.r, max(emission.g, emission.b)));
@@ -804,7 +827,7 @@ void main() {
         lit += beacon * beaconFlash * 2.8;
         if (uWindows && ((uMaps & 4) == 0 || uCathedral) && uDarkness > 0.0 && glass > 0.0) {
             // Group nearby panes into rooms using the facade's coordinates.
-            vec3 wall = abs(vLocalNormal.x) > abs(vLocalNormal.z) ? vLocal.zyx : vLocal.xyz;
+            vec3 wall = abs(vLocalNormal.x) > abs(vLocalNormal.z) ? paneMiddle.zyx : paneMiddle.xyz;
             vec2 room = floor(vec2(wall.x / 2.8, wall.y / 3.2));
             float choice = hash12(floor(vOrigin.xz * 0.37) + room * vec2(17.13, 31.7) + vec2(wall.z > 0.0 ? 11.0 : 0.0));
             float lit_ = (uStation || uCathedral) ? 1.0 : step(choice, uWindowShare);
@@ -860,7 +883,10 @@ void main() {
             float sides = uCabinKind == 1 ? 1.0 : smoothstep(0.25, 0.65, uCabinKind == 2 ? max(abs(vLocalNormal.x), abs(vLocalNormal.z)) : abs(vLocalNormal.x));
             float passengerArea = uCabinKind == 2 ? 1.0 : smoothstep(0.08, 0.20, p.z) * (1.0 - smoothstep(0.88, 0.98, p.z));
             float specularGlass = smoothstep(uCabinKind == 1 ? 0.68 : 0.35, uCabinKind == 1 ? 0.88 : 0.55, min(spec.r, min(spec.g, spec.b)));
-            float cabinHeight = uCabinKind == 1 ? smoothstep(0.08, 0.20, p.y) : smoothstep(0.25, 0.40, p.y);
+            // A ship's mast can be much taller than its cabin. Measure boat
+            // windows above the waterline, independently of the mesh bounds.
+            float cabinHeight = uCabinKind == 2 ? smoothstep(0.10, 0.60, vLocal.y) :
+                                uCabinKind == 1 ? smoothstep(0.08, 0.20, p.y) : smoothstep(0.25, 0.40, p.y);
             float glass = specularGlass * cabinHeight * sides * passengerArea *
                           (uCabinKind == 1 ? 1.0 : (1.0 - smoothstep(0.25, 0.65, abs(vLocalNormal.y))));
             // Warm passenger compartments, with land-vehicle windscreens
@@ -3130,7 +3156,7 @@ void CityRenderer::setAgentKinds(const std::vector<AgentKind>& kinds) {
             b.emergencyVehicle = b.roadVehicle && (kind.def->name.ends_with("-ambulance") ||
                 kind.def->name.ends_with("-fire-engine") || kind.def->name.ends_with("-police-car"));
             b.cabinKind = path.find("aircraft") != std::string::npos || type == 4 ? 1 :
-                          path.find("ship") != std::string::npos || path.find("boat") != std::string::npos || type == 3 ? 2 : 0;
+                          boatModel(path) || type == 3 ? 2 : 0;
             b.publicVehicle = b.kind == Batch::Kind::Vehicle && (worldCabinModel(path) ||
                 (!kind.def->name.starts_with("era") && (land || type == 3 || type == 4)));
             b.reach = std::hypot(static_cast<float>(kind.def->width), static_cast<float>(kind.def->length)) * cellSize_ / 2;
@@ -3219,7 +3245,7 @@ float CityRenderer::setSingleObject(const std::string& meshPath, bool emergencyP
         b.kind = Batch::Kind::Vehicle;
         b.roadVehicle = land || (meshPath.find("/era") != std::string::npos && !worldCabinModel(meshPath));
         b.cabinKind = meshPath.find("aircraft") != std::string::npos ? 1 :
-                      meshPath.find("ship") != std::string::npos || meshPath.find("boat") != std::string::npos ? 2 : 0;
+                      boatModel(meshPath) ? 2 : 0;
         b.publicVehicle = land || meshPath.find("/waterbus") != std::string::npos || worldCabinModel(meshPath);
         b.emergencyVehicle = meshPath.find("/ambulance/") != std::string::npos || meshPath.find("/fire-engine/") != std::string::npos || meshPath.find("/police") != std::string::npos;
         if (b.emergencyVehicle) configureEmergencyVehicle(b, meshPath);

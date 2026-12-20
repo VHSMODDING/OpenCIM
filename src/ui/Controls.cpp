@@ -441,8 +441,14 @@ bool Control::call(script::Interpreter& in, const std::string& name, const Args&
         if (args.size() <= i) args.resize(i + 1);
         args[i] = arg(a, 1);
     } else if (name == "getTextWidth") {
-        result = Value(static_cast<double>(layout(in).width));
+        // The engine asks the control's font for the width of the text alone
+        // (0x100a8050, no box width): the lines are not wrapped. The news
+        // ticker relies on it: it sets a control 100 wide, then widens it to
+        // the whole line this gives.
+        result = Value(static_cast<double>(layoutText(style, shownText(in), 0, 0, textAlign).width));
     } else if (name == "getTextHeight") {
+        // Wrapped in the control's width: the petition panel sizes its text
+        // with it (*assumed*, 0x100a80a0 asks the font too).
         result = Value(static_cast<double>(layout(in).height));
     } else if (name == "getFormatIdAt") {
         // The format ({n:...}) of the character under a point of the control.

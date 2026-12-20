@@ -13,11 +13,11 @@ OpenCiM reimplements the game engine and loads the cities, vehicles, textures an
 </p>
 
 <p align="center">
-  <strong>OpenCiM 0.8.4 for macOS and Windows</strong><br>
+  <strong>OpenCiM 0.8.5 for macOS and Windows</strong><br>
   <a href="https://github.com/VHSMODDING/OpenCIM/releases/latest"><strong>Download</strong></a> · <a href="#download-and-install">Install</a> · <a href="COMPATIBILITY.md">Compatibility notes</a>
 </p>
 
-> **Status: work in progress (0.8.4).** The game runs in its own interface, driven by its scripts: menus, sandbox games, every kind of line (bus, tram, metro, boat, helicopter), the building tools, saving, scenarios and the campaign, and the map editor. Objectives reached by playing and the original saved games are still to come. This is not a complete replacement for the original game yet. See [What works](#what-works) for the current limits.
+> **Status: work in progress (0.8.5).** The game runs in its own interface, driven by its scripts: menus, sandbox games, every kind of line (bus, tram, metro, boat, helicopter), the building tools, saving, scenarios and the campaign, and the map editor. Objectives reached by playing and the original saved games are still to come. This is not a complete replacement for the original game yet. See [What works](#what-works) for the current limits.
 
 ## About this project
 
@@ -49,11 +49,11 @@ The [development journal](port-project.md) records the work as it progresses.
 
 | Platform | Download | Status |
 |---|---|---|
-| macOS 15 Sequoia or later, Apple Silicon (M1 and later) | `OpenCiM-0.8.4-macOS-AppleSilicon.zip` | Tested on macOS Sequoia and an M1 Pro, with compatibility gaps |
-| Windows 10 and 11, 64-bit | `OpenCiM-0.8.4-Windows-x64.zip` | Built automatically, not yet tested on a Windows computer |
+| macOS 15 Sequoia or later, Apple Silicon (M1 and later) | `OpenCiM-0.8.5-macOS-AppleSilicon.zip` | Tested on macOS Sequoia and an M1 Pro, with compatibility gaps |
+| Windows 10 and 11, 64-bit | `OpenCiM-0.8.5-Windows-x64.zip` | Built automatically, not yet tested on a Windows computer |
 | macOS Intel, Linux, SteamOS, Steam Deck | None yet | Not tested |
 
-Version **0.8.4** is under active development. See [COMPATIBILITY.md](COMPATIBILITY.md) for tested features and known differences from the original.
+Version **0.8.5** is under active development. See [COMPATIBILITY.md](COMPATIBILITY.md) for tested features and known differences from the original.
 
 ## Requirements
 

@@ -1651,3 +1651,44 @@ Checks: screenshots of London from 250 m in rain, storm and snow, 15 June 14:00.
 
 - User request. With the services traffic option (OpenCiM's own), the fire engines no longer appear at the fire as in the original: they set out from the nearest staffed fire station that has a way there, one after the other (the station's exit has room for one at a time), warning lights on, to the places the original's rule picks (nearest road ways, up to three, 3 cells apart). The fire burns at least its 120 s and goes out once the first engine has worked there 45 s (OpenCiM's); if none can come it burns out after 120 s, at most 600 s. The engines then drive back to their station without lights and leave the streets there (or after 15 min, or 2 min stuck). Without the option, or without a fire station, the original's behaviour stays.
 - Verified: new test in Berlin (2 engines, the first there after 46 s, the fire out after 121 s, all back and gone); fire, services traffic, emergency lane change, query tool and vehicle sound tests pass.
+
+### 2026-12-20 - Night windows on working boats
+
+- Recognise the native tug models as boats with cabin lighting, rather than road vehicles. Ships now use window height above the waterline rather than a fraction of the full mesh height: tall masts no longer suppress the lower cabin windows and portholes. The native specular glass masks retain the hull and deck shading.
+- Existing active-vehicle light flags and night darkness control the warm window illumination; inactive scenery boats remain unlit. Verified OpenGL captures of the tug and both cargo ships, an inactive tug identical to the unlit baseline, and identical active/inactive daytime captures. No GL errors. Build and unit suite pass.
+
+### 2026-12-20 - Vehicle wear and breakdowns: check, and a realistic wear option
+
+User request: too many breakdowns despite high maintenance. Check of the original's rules:
+
+- Wear (`player.script`, `onMonth`) and breakdown chance (`GSystem.dll`, `FUN_101152a0`: constants 0.001 and 0.99999 read in the DLL, a draw each second of driving) read again: OpenCiM does exactly the same. Not a porting bug.
+- `travelDistance` is in metres: with metres, the formula gives the condition of the 26 vehicles of scenario 9 within about 0.01, at 1.3 to 2 km a month.
+- The problem is the original's design: the condition depends only on the whole distance since purchase and never goes back up; maintenance only stretches that distance, 1.8 times at 100 against 50, for 60% of the vehicle's price a year; the chance `(1 - c) / c` climbs very fast. Bus of reliability 0.5: at maintenance 50, 2.7 breakdowns a year at 5 years, 5.5 at 10, 11 at 20 (a quarter of the time stopped); at 100, 1.5, 3.0 and 6.2.
+- `docs/formats/economy.md` still gave the old assumed breakdown rule: replaced by the engine's.
+
+Implemented, as an OpenCiM option ("Realistic wear" in the General menu, off by default, from the next city loaded):
+
+- Wear: the same curve, but each month maintenance repairs `0.0012 x level` of the wear left (6% at 50, 12% at 100), half as much at 15 years. Without maintenance it is the original's rule. The wear left is kept by the vehicle; for a saved game it is taken from its condition.
+- Breakdowns: the original chance, counted as if the condition were never under 0.35, times `1.5 - level / 100`.
+- The game's scripts keep the accounts: when the option is on, `player.script` asks the vehicle for its new condition and the line panel (the game's or Line Statistics Plus's copy) gives each vehicle the maintenance level of its kind. A change of level counts from the next month end.
+- Same bus: at maintenance 50, 0.9 breakdowns a year at 5 years, 1.2 at 10, 1.7 at 20; about 0.2 at 100; 3 to 5 at 25; as the original at 0. Old vehicles still get worse, so replacing them stays worthwhile.
+- Menu: the weather list shows 7 rows and scrolls, to make room for the new box.
+
+Checks:
+
+- Unit tests: 127 pass, with three new ones (wear over 10 and 25 years, breakdown chance, script changes).
+- Installation: two new tests pass. The scripts call the vehicle in Amsterdam without errors. With the option, `player.script` and both line panels are changed, and the realistic time change stays.
+- General menu opened without a window: no script errors, the box saves `$realisticWear = true`.
+
+Still open:
+
+- The vehicle's age is counted in calendar years. In realistic time the calendar runs slower than the accounts, so vehicles age more slowly there.
+- Not tried by playing a whole game.
+
+### 2026-12-20 - News ticker on one line
+
+- User report: the news at the bottom of the screen showed as a small block of wrapped lines instead of a band scrolling across.
+- Cause: `petitionbar.script` sets the text control 100 wide, then widens it to `getTextWidth()`. OpenCiM measured the text wrapped in those 100 pixels, so the control stayed narrow. The engine asks the control's font for the width of the text alone, without the box (`GSystem.dll`, 0x100a8050): `getTextWidth` now gives the whole line. The other uses in the game's scripts (editor labels, achievements, links, menu icons, tooltips) also measure a label.
+- `getTextHeight` still counts the lines wrapped in the control's width: the petition panel sizes its text with it (*assumed*: 0x100a80a0 also asks the font, and how it knows the width was not found).
+- Checks: new installation test (a 100-wide control as the ticker, widened to more than 200 pixels, then one line). Full suite: everything passes except the London city trains check (`rails <= 2`, 4 found): the city's trains use neither the text measure nor the wear.
+- Still open: the yellow square shown when a citizen gives a task was not reproduced yet.

@@ -74,6 +74,7 @@ DdsImage DdsImage::parse(ByteView data) {
     DdsImage img;
     img.cubeMap = caps2 & 0x200;
     if (code == fourCC('D', 'X', 'T', '1')) img.format = Format::Dxt1;
+    else if (code == fourCC('D', 'X', 'T', '3')) img.format = Format::Dxt3;
     else if (code == fourCC('D', 'X', 'T', '5')) img.format = Format::Dxt5;
     else if (code == 0 && bitCount == 32 && redMask == 0x00FF0000) img.format = Format::Bgra8;
     else if (code == 0 && bitCount == 24 && redMask == 0x00FF0000) img.format = Format::Bgr8;
@@ -90,6 +91,7 @@ DdsImage DdsImage::parse(ByteView data) {
         std::size_t size = 0;
         switch (img.format) {
         case Format::Dxt1: size = std::size_t((level.width + 3) / 4) * ((level.height + 3) / 4) * 8; break;
+        case Format::Dxt3:
         case Format::Dxt5: size = std::size_t((level.width + 3) / 4) * ((level.height + 3) / 4) * 16; break;
         case Format::Bgra8: size = std::size_t(level.width) * level.height * 4; break;
         case Format::Bgr8: size = std::size_t(level.width) * level.height * 3; break;
@@ -125,11 +127,18 @@ Bytes DdsImage::toRgba(std::size_t index) const {
             std::array<Pixel, 16> px;
             std::array<std::uint8_t, 16> alpha;
             if (format == Format::Dxt5) decodeAlpha(r, alpha);
+            if (format == Format::Dxt3) {
+                for (std::size_t i = 0; i < 16; i += 2) {
+                    const auto bits = r.u8();
+                    alpha[i] = static_cast<std::uint8_t>((bits & 15) * 17);
+                    alpha[i + 1] = static_cast<std::uint8_t>((bits >> 4) * 17);
+                }
+            }
             decodeColor(r, format == Format::Dxt1, px);
             for (std::size_t i = 0; i < 16; ++i) {
                 const std::size_t x = bx + i % 4, y = by + i / 4;
                 if (x >= w || y >= h) continue;
-                if (format == Format::Dxt5) px[i][3] = alpha[i];
+                if (format == Format::Dxt5 || format == Format::Dxt3) px[i][3] = alpha[i];
                 std::copy(px[i].begin(), px[i].end(), out.begin() + static_cast<std::ptrdiff_t>((y * w + x) * 4));
             }
         }

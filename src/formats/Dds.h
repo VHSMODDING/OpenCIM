@@ -9,7 +9,7 @@ namespace ocim {
 
 /// DDS image restricted to the pixel formats the game ships.
 struct DdsImage {
-    enum class Format { Dxt1, Dxt5, Bgra8, Bgr8 };
+    enum class Format { Dxt1, Dxt3, Dxt5, Bgra8, Bgr8 };
     struct Level {
         std::uint32_t width = 0, height = 0;
         Bytes data;

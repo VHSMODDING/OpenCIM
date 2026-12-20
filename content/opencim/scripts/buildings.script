@@ -13,6 +13,7 @@ $strings = MAIN.$strings;
 $sections = map [];   // tab title: map [category: [names]]
 $lastSection = "";
 $seenList = null;
+$searchText = "";
 
 function sectionTitle($location) {
   $title = $strings.getVariable("location_"+$location+"_name");
@@ -93,7 +94,13 @@ function showSection($list, $section) {
   foreach (keys $sections[$section]) {
     $category = current;
     foreach ($sections[$section][$category]) {
-      $list.addItem($category, current, macro(current) :: MAIN.$toolbar.selectObject($0));
+      $name = current;
+      $object = $grid.getGridObject($name);
+      $display = "";
+      if ($object) $display = $object.displayName : "";
+      if ($searchText == "" || findstr(lowercase($name), lowercase($searchText)) >= 0 || findstr(lowercase($display), lowercase($searchText)) >= 0) {
+        $list.addItem($category, $name, macro($name) :: MAIN.$toolbar.selectObject($0));
+      }
     }
   }
 }
@@ -140,7 +147,28 @@ function addTabs($list) {
     $i++;
   }
   $rows = int(($count + $perRow - 1) / $perRow);
-  $list.$listbox.top = 70 + $rows * 30 + 10;
+  $searchTop = 70 + $rows * 30 + 6;
+  $label = "Search:";
+  if (MAIN.$language == "fr") $label = "Rechercher :";
+  if (MAIN.$language == "de") $label = "Suche:";
+  if (MAIN.$language == "es") $label = "Buscar:";
+  with ($caption = new_control($content)) {
+    .setRect(20, $searchTop, 100, 25);
+    MAIN.$ui.setTextFont(current);
+    .text = $label;
+    .visible = true;
+    .canActivate = false;
+  }
+  with ($list.$search = new_editControl($content)) {
+    .setRect(120, $searchTop, $content.width - 140, 25);
+    MAIN.$ui.setTextFont(current);
+    .background = 0xC0202020;
+    .setBorder(0xFF777777, 1);
+    .text = "";
+    .visible = true;
+  }
+  $searchText = "";
+  $list.$listbox.top = $searchTop + 31;
   $list.$listbox.height = $content.height - $list.$listbox.top - 20;
   $section = $lastSection;
   if (!(defined $sections[$section])) $section = $titles[0];
@@ -166,6 +194,11 @@ thread :: {
       if ($list && $list != $seenList) {
         $seenList = $list;
         if (isBuildingList($list)) addTabs($list);
+      }
+      if ($list && $list == $seenList && (defined $list.$search) && $list.$search.text != $searchText) {
+        $searchText = $list.$search.text;
+        $list.$currentCategory = "";
+        showSection($list, $lastSection);
       }
     }
   }

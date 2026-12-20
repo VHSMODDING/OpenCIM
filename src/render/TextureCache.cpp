@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#include "formats/WindowMask.h"
 #include "render/TextureCache.h"
 
 #include "core/Log.h"
@@ -118,7 +119,7 @@ GLuint TextureCache::vehiclePaint(const std::string& diffuse, const std::string&
     try {
         const DdsImage image = DdsImage::parse(vfs_.read(diffuse));
         Bytes pixels = image.toRgba();
-        if (image.format == DdsImage::Format::Dxt5 || image.format == DdsImage::Format::Bgra8) {
+        if (image.format == DdsImage::Format::Dxt3 || image.format == DdsImage::Format::Dxt5 || image.format == DdsImage::Format::Bgra8) {
             // On many cars the material is opaque even though its diffuse
             // texture contains an explicit paint mask (white = paint).
             bool masked = false, painted = false;
@@ -295,46 +296,9 @@ GLuint TextureCache::buildingWindows(const std::string& specular, int threshold)
         const auto w = image.levels[level].width, h = image.levels[level].height;
         const auto rgba = image.toRgba(level);
         const std::size_t count = static_cast<std::size_t>(w) * h;
-        Bytes candidates(count), mask(count * 4, 0);
-        bool grains = false;
-        for (std::size_t i = 0; i < count; ++i) {
-            const auto* p = &rgba[i * 4];
-            const auto lo = std::min({p[0], p[1], p[2]}), hi = std::max({p[0], p[1], p[2]});
-            candidates[i] = lo >= threshold && hi - lo <= 45;
-        }
-        // Some specular maps paint the glass as grey grain (Amsterdam's canal
-        // houses, some corner houses): only scattered grains pass the
-        // threshold, and windows lit in specks. There, take every greyish
-        // texel down to a low threshold and close the holes between grains
-        // (one texel grown, then shrunk). Crisp maps keep their own mask, with
-        // the mullions: the grainy mask is used only when the crisp one covers
-        // less than 35 % of it.
-        {
-            Bytes soft(count), grown(count, 0);
-            for (std::size_t i = 0; i < count; ++i) {
-                const auto* p = &rgba[i * 4];
-                const auto lo = std::min({p[0], p[1], p[2]}), hi = std::max({p[0], p[1], p[2]});
-                soft[i] = lo >= 70 && hi - lo <= 60;
-            }
-            const auto around = [&](const Bytes& in, std::size_t i, bool all) {
-                const std::size_t x = i % w, y = i / w;
-                for (std::size_t yy = y ? y - 1 : 0; yy <= std::min<std::size_t>(y + 1, h - 1); ++yy)
-                    for (std::size_t xx = x ? x - 1 : 0; xx <= std::min<std::size_t>(x + 1, w - 1); ++xx)
-                        if (static_cast<bool>(in[yy * w + xx]) != all) return !all;
-                return all;
-            };
-            for (std::size_t i = 0; i < count; ++i) grown[i] = around(soft, i, false);
-            std::size_t crisp = 0, grainy = 0;
-            for (std::size_t i = 0; i < count; ++i) {
-                soft[i] = around(grown, i, true);
-                crisp += candidates[i] != 0;
-                grainy += soft[i] != 0;
-            }
-            if (grainy > 0 && crisp * 100 < grainy * 35) {
-                candidates = std::move(soft);
-                grains = true;
-            }
-        }
+        auto inferred = buildingWindowCandidates(rgba, w, h, threshold);
+        Bytes candidates = std::move(inferred.coverage), mask(count * 4, 0);
+        const bool grains = inferred.grains;
         // Buckingham's authored atlas: only glazing, excluding the bright
         // balustrade, cornices, gate metal and stone window surrounds.
         if (toLower(specular).find("buckinghampalace") != std::string::npos) {
@@ -377,6 +341,22 @@ GLuint TextureCache::buildingWindows(const std::string& specular, int threshold)
                     if (dx * dx + dy * dy < 1.0f && std::max({glazing[pixel], glazing[pixel + 1], glazing[pixel + 2]}) < 85)
                         candidates[i] = 1;
                 }
+            }
+        }
+        // The large church atlas paints the whole rose disc white in the
+        // specular map, including its leadwork; two smaller discs are stone.
+        // Preserve the blue glazing from the original diffuse rose instead.
+        if (Vfs::normalise(specular) == "metro/objects/buildings/cathedral/cathedral_s.dds") {
+            const DdsImage diffuse = DdsImage::parse(vfs_.read("metro/objects/buildings/cathedral/cathedral.dds"));
+            const Bytes colour = diffuse.toRgba();
+            const auto dw = diffuse.levels[0].width, dh = diffuse.levels[0].height;
+            for (std::uint32_t y = 0; y < h; ++y) for (std::uint32_t x = 0; x < w; ++x) {
+                const float u = (x + 0.5f) / w, v = (y + 0.5f) / h;
+                if (u < 0.56f || u > 0.83f || v < 0.33f || v > 0.58f) continue;
+                const std::size_t i = static_cast<std::size_t>(y) * w + x;
+                const std::size_t pixel = (static_cast<std::size_t>(y * dh / h) * dw + x * dw / w) * 4;
+                const float dx = (u - 0.646f) / 0.081f, dy = (v - 0.410f) / 0.081f;
+                candidates[i] = dx * dx + dy * dy < 1.0f && colour[pixel + 2] > colour[pixel] + 4;
             }
         }
         struct Pane {
@@ -463,7 +443,9 @@ GLuint TextureCache::buildingWindows(const std::string& specular, int threshold)
             const auto middleY = static_cast<std::uint8_t>(std::min<std::size_t>(255, ((box[1] + box[3] + 1) * 256) / (2 * h)));
             for (const std::size_t p : panes[i].texels) {
                 mask[p * 4] = 255;
-                mask[p * 4 + 1] = grains ? 255 : 0;
+                // Only inferred gaps need diffuse attenuation. Authored glass must
+                // remain lit even when it is light grey in the diffuse atlas.
+                mask[p * 4 + 1] = inferred.attenuatesDiffuse(p) ? 255 : 0;
                 mask[p * 4 + 2] = middleX;
                 mask[p * 4 + 3] = middleY;
             }

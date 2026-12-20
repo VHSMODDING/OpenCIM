@@ -80,6 +80,56 @@ Transit::Journey trip(std::uint32_t line, std::uint32_t from, std::uint32_t to) 
 
 TEST_SUITE("transit") {
 
+TEST_CASE("line service hours include opening and exclude closing, across midnight") {
+    CHECK(Transit::serviceAt(0, 0, 12));
+    CHECK(Transit::serviceAt(420, 1020, 7));
+    CHECK_FALSE(Transit::serviceAt(420, 1020, 17));
+    CHECK_FALSE(Transit::serviceAt(420, 1020, 6.99f));
+    CHECK(Transit::serviceAt(300, 180, 5));
+    CHECK(Transit::serviceAt(300, 180, 0));
+    CHECK_FALSE(Transit::serviceAt(300, 180, 3));
+    CHECK_FALSE(Transit::serviceAt(300, 180, 4));
+    CHECK(Transit::serviceAt(0, 360, 0));
+    CHECK_FALSE(Transit::serviceAt(0, 360, 6));
+}
+
+TEST_CASE("service closure finishes at the next stop and reopening retains the fleet") {
+    World w(10);
+    REQUIRE(w.transit.addVehicle(w.line, 0));
+    w.transit.setServiceHours(w.line, 420, 1020);
+    w.transit.setHour(8);
+    w.transit.wait(1, 0, trip(w.line, 0, 3));
+    for (int i = 0; i < 1000 && (w.transit.line(w.line)->vehicles[0].car == Transit::kNone || w.transit.line(w.line)->vehicles[0].standing); ++i) w.run(0.05f);
+    const auto& vehicle = w.transit.line(w.line)->vehicles[0];
+    REQUIRE_FALSE(vehicle.standing);
+    REQUIRE(vehicle.car != Transit::kNone);
+    REQUIRE(vehicle.aboard.size() == 1);
+    const auto car = vehicle.car, stop = vehicle.stop, id = vehicle.id;
+    w.transit.setHour(17);
+    CHECK(w.transit.line(w.line)->active);
+    CHECK_FALSE(w.transit.line(w.line)->serviceOpen);
+    CHECK(vehicle.car == car); // no disappearance between stations
+    w.transit.wait(2, 0, trip(w.line, 0, 3));
+    CHECK(w.transit.stops()[0].queue.empty());
+    w.run(100);
+    CHECK(vehicle.car == Transit::kNone);
+    CHECK(vehicle.stop == stop);
+    CHECK(vehicle.aboard.empty());
+    const auto arrivals = w.transit.takeArrivals();
+    REQUIRE(arrivals.size() == 1);
+    CHECK(arrivals[0].citizen == 1);
+    CHECK(arrivals[0].stop == stop);
+    w.transit.setHour(7);
+    w.run(0.05f);
+    CHECK(vehicle.car != Transit::kNone);
+    CHECK(vehicle.id == id);
+    CHECK(w.transit.line(w.line)->vehicles.size() == 1);
+    w.transit.setActive(w.line, false, w.traffic);
+    w.transit.setHour(8);
+    w.run(1);
+    CHECK(vehicle.car == Transit::kNone); // manual pause still wins
+}
+
 TEST_CASE("places for stops come from the flag of the road") {
     const RoadNetwork n = loopRoad();
     REQUIRE(n.stopSites().size() == 4);

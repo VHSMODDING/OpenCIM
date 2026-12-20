@@ -76,7 +76,13 @@ GridMap::SavedLine parseLine(ByteReader r, const std::vector<std::string>& names
     while (!r.atEnd()) {
         const std::uint32_t type = r.u32();
         ByteReader c(r.view(r.u32()));
-        if (type == 0x07060220) {
+        if (type == 0x4f435301) { // OpenCiM line service hours, version 1
+            if (c.u32() != 1) continue;
+            const auto start = c.u32(), end = c.u32();
+            if (start >= 1440 || end >= 1440) throw FormatError("grid: invalid service hours");
+            line.serviceStart = static_cast<int>(start);
+            line.serviceEnd = static_cast<int>(end);
+        } else if (type == 0x07060220) {
             const std::uint32_t item = c.u32(); // counted from 1
             if (!item || item > itemCount) throw FormatError("grid: a line stops at an unknown item");
             line.stops.push_back(item - 1);
@@ -224,6 +230,13 @@ Bytes GridMap::write() const {
             w.f32(l.ticket);
             w.u32(0);
             w.u32(l.active ? 1 : 0);
+            if (l.serviceStart != l.serviceEnd) {
+                const std::size_t hours = w.open(0x4f435301);
+                w.u32(1);
+                w.u32(static_cast<std::uint32_t>(l.serviceStart));
+                w.u32(static_cast<std::uint32_t>(l.serviceEnd));
+                w.close(hours);
+            }
             for (const std::uint32_t s : l.stops) {
                 const std::size_t stop = w.open(0x07060220);
                 w.u32(s + 1);

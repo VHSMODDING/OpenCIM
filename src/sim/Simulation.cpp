@@ -372,6 +372,7 @@ void Simulation::loadLines() {
                 transit_->addVehicle(id, static_cast<std::uint16_t>(type - types.begin()), v.lastStop, condition, v.distance);
             }
         }
+        transit_->setServiceHours(id, saved.serviceStart, saved.serviceEnd);
         transit_->setActive(id, saved.active, *traffic_);
     }
 }
@@ -2322,6 +2323,8 @@ GridMap Simulation::saveMap() const {
         GridMap::SavedLine saved;
         saved.type = static_cast<std::uint32_t>(l.transport);
         saved.active = l.active;
+        saved.serviceStart = l.serviceStart;
+        saved.serviceEnd = l.serviceEnd;
         saved.ticket = l.ticket.value_or(0);
         for (const std::uint32_t stop : l.stops) {
             const auto it = siteItem.find(stop);

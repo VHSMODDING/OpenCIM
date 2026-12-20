@@ -520,6 +520,8 @@ uniform int uSurfaceClass; // of a way: 4 roadway, 3 sidewalk, 1 grass verge; 0 
 uniform bool uBuildingSurface;
 uniform bool uWindows;  // actual glass islands, derived from the specular map
 uniform bool uRoadVehicle;
+uniform bool uTransitVehicle;
+uniform vec4 uHeadlampUv;
 uniform bool uVehicleSurface;
 uniform bool uEmergencyVehicle;
 uniform int uBeaconCount;
@@ -734,24 +736,16 @@ void main() {
     // The pane under this point, unfiltered: grainy glass in green, the
     // middle of the pane in the texture in blue and alpha (buildingWindows).
     vec4 pane = vec4(0.0);
-    vec3 paneMiddle = vLocal;
     if (uWindows) {
         glass = texture(uWindowMask, uv).r * (1.0 - smoothstep(0.35, 0.65, abs(flatNormal.y)));
         ivec2 maskSize = textureSize(uWindowMask, 0);
         pane = texelFetch(uWindowMask, clamp(ivec2(fract(uv) * vec2(maskSize)), ivec2(0), maskSize - 1), 0);
-        // Grainy glass is taken as whole rectangles: leave out the frames and
-        // mullions, painted lighter than the dark glass in the diffuse texture.
-        if (pane.g > 0.5) glass *= 1.0 - smoothstep(0.14, 0.3, dot(texel.rgb, vec3(0.299, 0.587, 0.114)));
-        // The middle of the pane on the facade, so that a window is lit or
-        // dark as a whole: the texture's middle brought there through the way
-        // texture coordinates change across the screen (derivatives taken
-        // here, outside the branches that depend on the pixel).
-        mat2 uvChange = mat2(dFdx(uv), dFdy(uv));
-        vec3 localX = dFdx(vLocal), localY = dFdy(vLocal);
-        if (pane.r > 0.5 && abs(determinant(uvChange)) > 1e-20) {
-            vec2 screen = inverse(uvChange) * ((pane.ba * 255.0 + 0.5) / 256.0 - fract(uv));
-            paneMiddle += localX * screen.x + localY * screen.y;
-        }
+        // Filtered coverage outside an island has no pane ID. Do not let
+        // that background choose a different light state around a dark pane.
+        glass *= step(0.5, pane.r);
+        // Inferred glass can be lighter than the old fixed luminance cutoff.
+        // Attenuate frames smoothly instead of cutting holes out of the pane.
+        if (pane.g > 0.5) glass *= mix(1.0, 0.45, smoothstep(0.18, 0.55, dot(texel.rgb, vec3(0.299, 0.587, 0.114))));
         // Some night assets include bright interior details in the diffuse
         // image itself. During daylight, subdue those lit panes as glass.
         float interior = smoothstep(0.015, 0.16, max(emission.r, max(emission.g, emission.b)));
@@ -826,36 +820,43 @@ void main() {
         }
         lit += beacon * beaconFlash * 2.8;
         if (uWindows && ((uMaps & 4) == 0 || uCathedral) && uDarkness > 0.0 && glass > 0.0) {
-            // Group nearby panes into rooms using the facade's coordinates.
-            vec3 wall = abs(vLocalNormal.x) > abs(vLocalNormal.z) ? paneMiddle.zyx : paneMiddle.xyz;
-            vec2 room = floor(vec2(wall.x / 2.8, wall.y / 3.2));
-            float choice = hash12(floor(vOrigin.xz * 0.37) + room * vec2(17.13, 31.7) + vec2(wall.z > 0.0 ? 11.0 : 0.0));
+            // The connected pane ID is constant over the entire window.
+            // Reconstructing a world-space room from UV derivatives made
+            // individual pixels cross room boundaries and split lit panes.
+            vec2 room = floor(pane.ba * 255.0 + 0.5);
+            float choice = hash12(floor(vOrigin.xz * 0.37) + room * vec2(17.13, 31.7));
             float lit_ = (uStation || uCathedral) ? 1.0 : step(choice, uWindowShare);
             vec3 lamp = mix(vec3(1.0, 0.65, 0.29), vec3(0.94, 0.91, 0.77), hash12(room + 2.7));
             if (uCathedral) {
-                // Small jewel-coloured pieces inside the actual glass mask.
-                // Local facade coordinates keep the pattern fixed as the eye moves.
-                vec2 pane = vec2(wall.x + wall.y * 0.45, wall.y - wall.x * 0.45) * vec2(0.95, 0.85);
-                vec2 cell = floor(pane);
-                float jewel = fract(cell.x * 0.23 + cell.y * 0.37);
-                // The Paris atlas also contains three rose windows. Follow
-                // their concentric rings and petals instead of a square grid.
-                if (uNotreDame) {
-                    vec3 roses[3] = vec3[3](vec3(0.871, 0.071, 0.057), vec3(0.769, 0.130, 0.037), vec3(0.054, 0.734, 0.034));
-                    for (int i = 0; i < 3; ++i) {
-                        vec2 rose = (fract(uv) - roses[i].xy) / roses[i].z;
-                        if (length(rose) > 1.0) continue;
-                        pane = vec2((atan(rose.y, rose.x) + 3.141593) * 12.0 / 6.283185, length(rose) * 4.0);
-                        float petal = floor(pane.x);
-                        jewel = fract(abs(petal - 5.5) * 0.28 + floor(pane.y) * 0.37);
-                    }
+                // Small irregular pieces of coloured glass within each authored
+                // window. Atlas coordinates keep the design fixed on the glass.
+                vec2 design = uv * vec2(230.0, 260.0);
+                design += 0.28 * vec2(sin(design.y * 0.85), sin(design.x * 0.73));
+                vec2 tile = floor(design), point = fract(design);
+                float nearest = 100.0, second = 100.0;
+                vec2 piece = vec2(0.0);
+                for (int y = -1; y <= 1; ++y) for (int x = -1; x <= 1; ++x) {
+                    vec2 cell = tile + vec2(x, y);
+                    vec2 centre = vec2(x, y) + 0.2 + 0.6 * vec2(hash12(cell), hash12(cell + 47.3));
+                    float distance_ = length(centre - point);
+                    if (distance_ < nearest) {
+                        second = nearest;
+                        nearest = distance_;
+                        piece = cell;
+                    } else second = min(second, distance_);
                 }
-                lamp = jewel < 0.25 ? vec3(0.92, 0.055, 0.13) :
-                       jewel < 0.52 ? vec3(0.46, 0.10, 0.85) : vec3(0.09, 0.26, 0.95);
-                vec2 edge = min(fract(pane), 1.0 - fract(pane));
-                vec2 aa = max(fwidth(pane), vec2(0.002));
-                float lead = smoothstep(0.025, 0.025 + aa.x, edge.x) * smoothstep(0.025, 0.025 + aa.y, edge.y);
-                lamp *= 0.25 + 1.35 * lead;
+                float tint = hash12(piece + 12.7);
+                vec3 stained = tint < 0.28 ? vec3(0.12, 0.28, 1.0) :
+                               tint < 0.50 ? vec3(1.0, 0.075, 0.035) :
+                               tint < 0.66 ? vec3(0.08, 0.72, 0.32) :
+                               tint < 0.82 ? vec3(1.0, 0.61, 0.16) : vec3(0.90, 0.86, 0.72);
+                // Dark lead seams, filtered into the glass at a distance rather
+                // than shimmering as subpixel fragments when the camera moves.
+                float footprint = max(length(dFdx(design)), length(dFdy(design)));
+                float seam = smoothstep(0.025, 0.075, second - nearest);
+                seam = mix(seam, 0.78, smoothstep(0.25, 1.0, footprint));
+                float transmission = dot(texel.rgb, vec3(0.299, 0.587, 0.114));
+                lamp = stained * (0.20 + 0.80 * seam) * transmission * 3.5;
             }
             // Retain the texture's frame and shading instead of painting solid squares.
             float detail = 0.72 + 0.85 * dot(texel.rgb, vec3(0.299, 0.587, 0.114));
@@ -865,15 +866,21 @@ void main() {
             // For cars with no native illumination map, light only plausible
             // lens texels on the actual front/rear geometry. No floating halos.
             vec3 p = (vLocal - uVehicleMin) / max(uVehicleMax - uVehicleMin, vec3(0.01));
-            float side = smoothstep(0.22, 0.34, abs(p.x - 0.5));
+            float side = uTransitVehicle ? 1.0 : smoothstep(0.22, 0.34, abs(p.x - 0.5));
             float low = smoothstep(0.10, 0.22, p.y) * (1.0 - smoothstep(0.52, 0.71, p.y));
             float front = (1.0 - smoothstep(0.04, 0.20, p.z)) * smoothstep(0.12, 0.65, -vLocalNormal.z);
             float rear = smoothstep(0.80, 0.96, p.z) * smoothstep(0.12, 0.65, vLocalNormal.z);
             vec3 spec = texture(uSpecular, uv).rgb;
-            float whiteLens = smoothstep(0.32, 0.67, min(texel.r, min(texel.g, texel.b))) * smoothstep(0.28, 0.60, max(spec.r, max(spec.g, spec.b)));
+            float whiteLens = smoothstep(uTransitVehicle ? 0.20 : 0.32, uTransitVehicle ? 0.50 : 0.67, uTransitVehicle ? min(texel.r, texel.g) : min(texel.r, min(texel.g, texel.b))) * smoothstep(0.28, 0.60, max(spec.r, max(spec.g, spec.b)));
             float redLens = smoothstep(0.12, 0.32, texel.r - max(texel.g, texel.b)) * smoothstep(0.25, 0.55, texel.r);
             float frontOn = mod(vLights, 2.0), rearOn = mod(floor(vLights * 0.5), 2.0);
-            lit += uDarkness * low * side * (vec3(0.95, 0.85, 0.63) * whiteLens * front * frontOn + vec3(0.80, 0.035, 0.015) * redLens * rear * rearOn);
+            // Some tram atlases omit the real lamp lenses from specularity.
+            // Their authored lens region takes precedence over colour guesses.
+            if (uTransitVehicle && uHeadlampUv.z > 0.0) {
+                float lens = length((fract(uv) - uHeadlampUv.xy) / uHeadlampUv.zw);
+                whiteLens = 1.0 - smoothstep(0.85, 1.0, lens);
+            }
+            lit += uDarkness * low * side * (vec3(0.95, 0.85, 0.63) * whiteLens * front * frontOn * (uTransitVehicle ? 3.0 : 1.0) + vec3(0.80, 0.035, 0.015) * redLens * rear * rearOn);
         }
         if (uCabinFallback && mod(floor(vLights / 4.0), 2.0) > 0.5) {
             // The native specular maps distinguish window glass from the
@@ -892,6 +899,22 @@ void main() {
             // Warm passenger compartments, with land-vehicle windscreens
             // excluded by the side and passenger-area masks above.
             lit += vec3(1.0, 0.83, 0.57) * glass * uDarkness * (0.65 + 0.65 * dot(texel.rgb, vec3(0.299, 0.587, 0.114)));
+            if (uTransitVehicle) {
+                // A driver's cab stays dimmer than the passenger compartment.
+                // Its glazing and destination letters still need to be visible.
+                float frontCab = (1.0 - smoothstep(0.06, 0.20, p.z)) * smoothstep(0.3, 0.7, -vLocalNormal.z);
+                float frontOn = mod(vLights, 2.0);
+                lit += vec3(1.0, 0.83, 0.57) * specularGlass * cabinHeight * frontCab * frontOn * uDarkness * 0.65;
+                vec2 letterStep = 5.0 / vec2(textureSize(uDiffuse, 0));
+                vec3 neighbours = (texture(uDiffuse, uv + vec2(letterStep.x, 0.0)).rgb +
+                                   texture(uDiffuse, uv - vec2(letterStep.x, 0.0)).rgb +
+                                   texture(uDiffuse, uv + vec2(0.0, letterStep.y)).rgb +
+                                   texture(uDiffuse, uv - vec2(0.0, letterStep.y)).rgb) * 0.25;
+                float lettering = smoothstep(0.025, 0.14, dot(texel.rgb - neighbours, vec3(0.299, 0.587, 0.114))) *
+                                  (1.0 - smoothstep(0.10, 0.25, dot(neighbours, vec3(0.299, 0.587, 0.114))));
+                float signHeight = smoothstep(0.48, 0.65, p.y);
+                lit += texel.rgb * lettering * (1.0 - specularGlass) * signHeight * frontCab * frontOn * uDarkness * 3.0;
+            }
         }
         if (uStation && uDarkness > 0.0) {
             float material = dot(texel.rgb, vec3(0.299, 0.587, 0.114));
@@ -2385,6 +2408,8 @@ std::vector<CityRenderer::Part> CityRenderer::loadParts(const GpuMesh& mesh, con
         if (!m.diffuse.empty()) {
             const auto& diffuse = textures_.get(folder + "/" + m.diffuse);
             part.diffuse = diffuse.id;
+            if (toLower(m.diffuse) == "tram11.dds")
+                part.headlampUv = {287.5f / 512.0f, 244.0f / 256.0f, 7.0f / 512.0f, 7.0f / 256.0f};
             binaryAlpha = diffuse.binaryAlpha;
         }
         if (!m.occlusion.empty()) part.occlusion = textures_.get(folder + "/" + m.occlusion).id;
@@ -2407,7 +2432,8 @@ std::vector<CityRenderer::Part> CityRenderer::loadParts(const GpuMesh& mesh, con
             if (part.illumination || def->stop || stationModel(*def) || cathedralModel(toLower(meshPath)) || category == "residential" || category == "blockhouses" ||
                 category == "commercial" || category == "workplace" || category == "government" || landmarkModel(*def) == LandmarkModel::Buckingham || louvreModel(*def) == LouvreModel::Palace)
                 part.windowSpecular = folder + "/" + m.specular;
-            if (landmarkModel(*def) == LandmarkModel::Buckingham) part.windowThreshold = 210;
+            // Buckingham glazing includes grey panes, not only white highlights.
+            if (landmarkModel(*def) == LandmarkModel::Buckingham) part.windowThreshold = 155;
             if (stationModel(*def) || cathedralModel(toLower(meshPath))) part.windowThreshold = 120;
         }
         if (!m.diffuse.empty()) {
@@ -3907,6 +3933,7 @@ void CityRenderer::drawObjects(bool translucent, const RenderOptions& options, R
             objectShader_.set("uLampRadius", b.lampRadius);
         }
         objectShader_.set("uRoadVehicle", road ? 1 : 0);
+        objectShader_.set("uTransitVehicle", road && b.publicVehicle && b.cabinKind == 0 ? 1 : 0);
         objectShader_.set("uVehicleSurface", b.kind == Kind::Vehicle ? 1 : 0);
         objectShader_.set("uEmergencyVehicle", b.emergencyVehicle ? 1 : 0);
         objectShader_.set("uBeaconRotating", b.rotatingBeacon ? 1 : 0);
@@ -3957,11 +3984,12 @@ void CityRenderer::drawObjects(bool translucent, const RenderOptions& options, R
             if (sign) bind(6, part.signMask);
             objectShader_.set("uSignStyle", sign ? part.signStyle : 0);
             objectShader_.set("uSignFrameRate", a.windows ? part.signFrameRate : 0.0f);
-            const bool vehicleFallback = road && !nativeLamps && part.specular && options.light.darkness > 0;
+            const bool vehicleFallback = road && !part.illumination && part.specular && options.light.darkness > 0;
             const bool cabinFallback = a.headlights && b.publicVehicle && !part.illumination && part.specular && options.light.darkness > 0;
             if (vehicleFallback || cabinFallback) bind(3, part.specular);
             objectShader_.set("uWindows", glass ? 1 : 0);
             objectShader_.set("uVehicleFallback", vehicleFallback ? 1 : 0);
+            objectShader_.set("uHeadlampUv", part.headlampUv[0], part.headlampUv[1], part.headlampUv[2], part.headlampUv[3]);
             objectShader_.set("uCabinFallback", cabinFallback ? 1 : 0);
             objectShader_.set("uMaps", maps);
             objectShader_.set("uGlow", part.pass == Pass::Additive ? 1 : 0);

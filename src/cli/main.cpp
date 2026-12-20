@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#include "formats/WindowMask.h"
 // opencim-cli: command-line inspection of an installed copy of the game.
 #include "core/ByteReader.h"
 #include "core/Log.h"
@@ -93,6 +94,7 @@ Usage: opencim-cli [--game DIR] [--verbose] COMMAND
   scripts [TEXT]     parse every game script whose path contains TEXT, report failures
   walks MAP...       check the passengers of saved games against the walking distances of the engine
   jobs MAP...        compare who has a job in saved games and in OpenCiM
+  window-audit       inspect all building specular atlases for grain fallback
   check              read and parse every file of the installation
 
 The game files stay the property of their owners: do not redistribute them.
@@ -1006,6 +1008,39 @@ int run(std::vector<std::string> args) {
 
     Vfs vfs;
     vfs.mountGame(game->dataDir, contentDir());
+    if (command == "window-audit") {
+        std::size_t checked = 0, affected = 0, failures = 0;
+        std::set<std::string> atlases;
+        for (const auto& [key, file] : vfs.files()) {
+            if (key.ends_with("_s.dds")) atlases.insert(key);
+            if (!key.ends_with(".material")) continue;
+            const auto material = Material::parse(vfs.read(file.path));
+            if (material.specular.empty()) continue;
+            const auto slash = file.path.rfind('/');
+            const auto texture = Vfs::normalise(file.path.substr(0, slash + 1) + material.specular);
+            if (vfs.exists(texture)) atlases.insert(texture);
+        }
+        for (const auto& path : atlases) {
+            try {
+                const auto image = DdsImage::parse(vfs.read(path));
+                std::size_t level = 0;
+                while (level + 1 < image.levels.size() && std::max(image.levels[level].width, image.levels[level].height) > 512) ++level;
+                const auto mask = buildingWindowCandidates(image.toRgba(level), image.levels[level].width, image.levels[level].height);
+                ++checked;
+                if (mask.grains) {
+                    ++affected;
+                    std::printf("grain fallback: %s\n", path.c_str());
+                }
+                for (std::size_t i = 0; i < mask.crisp.size(); ++i)
+                    if (mask.crisp[i] && (!mask.coverage[i] || mask.attenuatesDiffuse(i))) throw std::runtime_error("authored glazing lost");
+            } catch (const std::exception& e) {
+                ++failures;
+                std::printf("FAIL %s: %s\n", path.c_str(), e.what());
+            }
+        }
+        std::printf("%zu atlases checked, %zu grain fallbacks, %zu failures\n", checked, affected, failures);
+        return failures ? 1 : 0;
+    }
     if (command == "check") return check(vfs);
     if (command == "archives") {
         for (const auto& a : vfs.archives())

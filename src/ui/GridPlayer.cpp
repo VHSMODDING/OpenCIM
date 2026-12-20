@@ -318,7 +318,9 @@ bool GridPlayer::apply() {
         }
         grid->preview.clear();
         grid->marked.clear();
-        dragging_ = false;
+        // hoverinfo.script keeps demolishing small objects while the button
+        // is held. Only releasing/cancelling ends that bulldozer stroke.
+        if (mode_ != kRemove) dragging_ = false;
         start_.reset();
         return built;
     }

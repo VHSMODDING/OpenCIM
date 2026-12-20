@@ -87,6 +87,8 @@ OpenCiM looks for the Steam installation of the game and asks for its folder whe
 
 In the original interface, *Settings > General* offers, in three sections, the language and the optional free camera (Interface), day and night cycle, seasons and weather (World), and realistic capacities, boarding by every door, services traffic, the realistic city and realistic time, where a sandbox day follows hours, weekdays and holidays (Simulation). These additions are disabled by default and work with the installed Collection cities and vehicle packs.
 
+Installed **Line Statistics Plus** can be enabled in *Settings > General*. It is disabled by default; the choice applies to the next city loaded. With it disabled, the original line panel and OpenCiM's line operating hours remain available.
+
 ## Game files
 
 OpenCiM needs the original game's data. If automatic detection does not find your installation, select the folder containing `metro.gs`. You can change it later with *City > Change game folder...*, or supply it when launching:

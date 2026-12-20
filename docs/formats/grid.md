@@ -132,6 +132,12 @@ Vehicle, 60 bytes and 4 per unit:
 | 56 | u32 | Passengers carried |
 | 60 | u32[] | Name of each unit. The high half of the last one marks a wagon that is turned round (*assumed*) |
 
+OpenCiM writes an optional child chunk `0x4f435301` in each line for its daily service hours:
+three `u32` values, version (1), opening minute and closing minute (0–1439). Equal endpoints,
+or no chunk, mean 24-hour service. A closing time before the opening time spans midnight.
+The original game's handling of this extension is unverified; it is intended for OpenCiM saves.
+
+
 ### Citizen
 
 64 bytes, checked on the 12 scenarios of the base game. Items are numbered from 1; 0 means none.
@@ -492,6 +498,25 @@ pieces left are San Francisco's express bridges, which mix `rexpress` and `rexpr
   their place, or they go too when none fits. The editor's bulldozer (toolMode 0, `editor.script`) takes the roads and
   railways of the city; the game's (toolMode 1, `game.script`) leaves them.
 - *Assumed*: the elevated ramp's heights follow a simpler pass than the engine's.
+
+### Bulldozer script rules
+
+Verified by reading the installed `metro/scripts/game.script`, `metro/scripts/editor.script`
+and `metro/ui/hoverinfo/hoverinfo.script`; native selection details are not established by those scripts.
+
+- The game selects removal mode 1; the editor selects mode 0.
+- Hovering with the button held applies removal again for small objects. Buildings and other large
+  structures require a fresh click rather than being removed by moving the held pointer over them.
+- During a scenario, large structures with a display name require confirmation.
+- A stop referenced by a line cannot be demolished. Its line must release it first.
+- The hover script calculates the price and reputation change from the replaced items. Ordinary city
+  objects cost one quarter of their price; player transport structures use the campaign's demolition
+  percentage. The scripts handle payment, refunds, sounds and particles.
+
+OpenCiM integration tests cover protected roads in mode 1, road removal in mode 0, removal of a second
+road while the button stays held, and stopping that stroke on release. Editor building removal and
+road junction reconstruction have separate integration checks. Pixel-level selection parity with the
+original executable remains unverified.
 
 ## Boats
 

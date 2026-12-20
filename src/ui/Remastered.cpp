@@ -27,6 +27,7 @@ $realisticWear = $settings.$realisticWear : false;
 $realisticTime = $settings.$realisticTime : false;
 $lockYear = $settings.$lockYear : false;
 $buildMod = $settings.$buildMod : true;
+$lineStatisticsPlus = $settings.$lineStatisticsPlus : false;
 $language = MAIN.$language;
 
 $requireRestart = false;
@@ -54,6 +55,7 @@ $realisticWearText = "Realistic wear (upkeep repairs, fewer breakdowns)";
 $realisticTimeText = "Realistic time (sandbox: hours, weekdays, holidays)";
 $lockYearText = "Lock the year (sandbox, applies immediately)";
 $buildModText = "Build Mod (from the next city loaded)";
+$lineStatisticsPlusText = "Line Statistics Plus (from the next city loaded)";
 if (MAIN.$language == "fr") {
   $languageText = "Langue";
   $languageNoteText = "La nouvelle langue sera entièrement appliquée au prochain lancement.";
@@ -78,6 +80,7 @@ if (MAIN.$language == "fr") {
   $realisticTimeText = "Temps réaliste (bac à sable : heures, semaine, jours fériés)";
   $lockYearText = "Bloquer l'année (bac à sable, effet immédiat)";
   $buildModText = "Build Mod (à partir de la prochaine ville chargée)";
+  $lineStatisticsPlusText = "Line Statistics Plus (prochaine ville chargée)";
 }
 if (MAIN.$language == "de") {
   $languageText = "Sprache";
@@ -103,6 +106,7 @@ if (MAIN.$language == "de") {
   $realisticTimeText = "Realistische Zeit (Sandkasten: Stunden, Woche, Feiertage)";
   $lockYearText = "Jahr sperren (Sandkasten, sofort wirksam)";
   $buildModText = "Build Mod (ab der nächsten geladenen Stadt)";
+  $lineStatisticsPlusText = "Line Statistics Plus (ab der nächsten Stadt)";
 }
 if (MAIN.$language == "es") {
   $languageText = "Idioma";
@@ -128,6 +132,7 @@ if (MAIN.$language == "es") {
   $realisticTimeText = "Tiempo realista (modo libre: horas, semana, festivos)";
   $lockYearText = "Bloquear el año (modo libre, efecto inmediato)";
   $buildModText = "Build Mod (desde la próxima ciudad cargada)";
+  $lineStatisticsPlusText = "Line Statistics Plus (desde la próxima ciudad)";
 }
 
 $box = MAIN.$ui.createHudElement(int(($desktop.width - 1000) * 0.5), int(($desktop.height - 600) * 0.5), 1000, 600, 1 | 2 | 4 | 8, $desktop);
@@ -235,6 +240,13 @@ function selectWeather($value) {
   $weather = $value;
 }
 
+$lineStatisticsPlusButton = MAIN.$ui.createChoiceButton($box.$content, "self", 40, 247, 16, 16, "", macro :: setLineStatisticsPlus(!$lineStatisticsPlus), "/metro/ui/menus/checkbox.dds", "/metro/ui/menus/checkbox_se.dds", "/metro/ui/menus/checkbox.dds");
+function setLineStatisticsPlus($value) {
+  $lineStatisticsPlus = $value;
+  MAIN.$ui.selectChoiceButton($lineStatisticsPlus ? $lineStatisticsPlusButton : null, $lineStatisticsPlusButton);
+}
+$lineStatisticsPlusItem = textItem(60, 246, $half - 80, $lineStatisticsPlusText);
+
 $interfaceItem = headerItem(40, 40, $half - 80, $interfaceText);
 $worldItem = headerItem($half, 40, $half - 40, $worldText);
 $simulationItem = headerItem(40, 265, $half - 80, $simulationText);
@@ -313,6 +325,7 @@ setRealisticWear($realisticWear);
 setRealisticTime($realisticTime);
 setLockYear($lockYear);
 setBuildMod($buildMod);
+setLineStatisticsPlus($lineStatisticsPlus);
 
 with ($okButton = $menu.createMenuButton($box.$content, $strings.$menu_ok_button, "ok")) {
   .setRect(40, $box.$content.height - .height - 20, .width, .height);
@@ -336,8 +349,9 @@ function save() {
   $settings.$realisticTime = $realisticTime;
   $settings.$lockYear = $lockYear;
   $settings.$buildMod = $buildMod;
+  $settings.$lineStatisticsPlus = $lineStatisticsPlus;
   $settings.$language = $language;
-  $settings.exportVariables("freeCamera", "dayNight", "dayMinutes", "seasons", "weather", "realisticCapacity", "allDoors", "servicesTraffic", "realisticCity", "realisticWear", "realisticTime", "lockYear", "buildMod", "language");
+  $settings.exportVariables("freeCamera", "dayNight", "dayMinutes", "seasons", "weather", "realisticCapacity", "allDoors", "servicesTraffic", "realisticCity", "realisticWear", "realisticTime", "lockYear", "buildMod", "lineStatisticsPlus", "language");
   if (MAIN.$mainClock : false) MAIN.$mainClock.lockYear = $lockYear && (MAIN.$campaign.$campaign.$current : "") == "sandbox";
   if (MAIN.$gameUI : false) MAIN.$gameUI.setFreeCamera($freeCamera);
 }

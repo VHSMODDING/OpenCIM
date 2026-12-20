@@ -60,6 +60,7 @@ struct GridMap {
         };
         std::uint32_t type = 0; ///< 0 bus, 1 tram, 2 metro, 3 boat, 4 helicopter
         bool active = false;
+        int serviceStart = 0, serviceEnd = 0; ///< OpenCiM extension; equal means 24 h
         float ticket = 0; ///< price in cents, 380 for a bus in gamedata.script
         std::vector<std::uint32_t> stops; ///< indices into items, in order
         std::vector<Vehicle> vehicles;

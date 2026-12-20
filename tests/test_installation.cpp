@@ -1675,6 +1675,9 @@ TEST_CASE("realistic time locks the day duration and preserves the custom cycle"
     run(2);
     open();
     checkLocked();
+    CHECK_FALSE(eval(menu + ".$lineStatisticsPlus").truthy());
+    REQUIRE(engine.act("click:@272,426")); // Line Statistics Plus checkbox
+    CHECK(eval(menu + ".$lineStatisticsPlus").truthy());
     eval(menu + ".setRealisticTime(false)");
     CHECK(eval(menu + ".$dayMinutesSlider.enabled").truthy());
     CHECK(eval(menu + ".$dayMinutesSlider.$handle.enabled").truthy());
@@ -1691,6 +1694,7 @@ TEST_CASE("realistic time locks the day duration and preserves the custom cycle"
     settings.read(std::string(std::istreambuf_iterator<char>(in), {}));
     CHECK(settings.realisticTime);
     CHECK(settings.lockYear);
+    CHECK(settings.lineStatisticsPlus);
     CHECK(settings.dayMinutes == 48);
     CHECK(settings.effectiveDayMinutes() == 24);
     settings.realisticTime = false;
@@ -1698,6 +1702,12 @@ TEST_CASE("realistic time locks the day duration and preserves the custom cycle"
     open();
     checkLocked();
     CHECK(eval(menu + ".$lockYear").truthy());
+    CHECK(eval(menu + ".$lineStatisticsPlus").truthy());
+    eval(menu + ".setLineStatisticsPlus(false)");
+    REQUIRE(engine.act("click:Cancel"));
+    run(2);
+    open();
+    CHECK(eval(menu + ".$lineStatisticsPlus").truthy()); // cancelling did not save
     for (const std::string& error : engine.interpreter().errors()) FAIL_CHECK(error);
     std::filesystem::remove_all(user);
 }
@@ -2473,6 +2483,27 @@ TEST_CASE("the map editor lays roads, alleys, railways, bridges and tunnels, and
     CHECK(nameAt(bx, bz - 4) == "road_small_deadend");
     CHECK(nameAt(bx, bz + 4) == "road_small_deadend");
 
+    // The vanilla game's mode protects roads, including roads laid in the
+    // editor; mode 0 can demolish them continuously with the button held.
+    REQUIRE_FALSE(nameAt(bx - 4, bz).empty());
+    REQUIRE_FALSE(nameAt(bx + 4, bz).empty());
+    eval("MAIN.$toolbar.selectTool(GRIDMODE_REMOVE_OBJECTS, 1)");
+    move(screen(bx - 4, bz));
+    CHECK(eval("#MAIN.$player.getReplacedObjects()").toInt() == 0);
+    eval("MAIN.$toolbar.selectTool(GRIDMODE_REMOVE_OBJECTS, 0)");
+    move(screen(bx - 4, bz));
+    REQUIRE(eval("#MAIN.$player.getReplacedObjects()").toInt() > 0);
+    engine.mouseButton(0, true);
+    run(0.2);
+    CHECK(nameAt(bx - 4, bz).empty());
+    move(screen(bx + 4, bz));
+    CHECK(nameAt(bx + 4, bz).empty());
+    engine.mouseButton(0, false);
+    const std::string keptRoad = nameAt(bx, bz + 4);
+    REQUIRE_FALSE(keptRoad.empty());
+    move(screen(bx, bz + 4));
+    CHECK(nameAt(bx, bz + 4) == keptRoad);
+
     // Saved and read back: every piece, the large road's look.
     eval("MAIN.$toolbar.selectTool(GRIDMODE_SELECT_OBJECT)");
     const std::size_t laid = sim.builtThings().size();
@@ -2894,6 +2925,9 @@ TEST_CASE("tram rails are laid off the roads, on open ground") {
 TEST_CASE("tram stops can be clicked to make a tram line") {
     Vfs* vfs = game();
     if (!vfs) return;
+    Vfs withContent;
+    withContent.mountGame(locateGame()->dataDir, contentDir());
+    vfs = &withContent;
     const auto user = std::filesystem::temp_directory_path() / "opencim-test-tram-stops";
     std::filesystem::remove_all(user);
     std::filesystem::create_directories(user);
@@ -2958,6 +2992,37 @@ TEST_CASE("tram stops can be clicked to make a tram line") {
         REQUIRE(line);
         REQUIRE(line->line());
         CHECK(line->line()->transport == RoadNetwork::Tram);
+        // The side panel follows the selected line and defaults to 24 h.
+        eval("MAIN.$linepanel.show()");
+        run(0.2);
+        for (const auto& error : engine.interpreter().errors()) FAIL_CHECK(error);
+        REQUIRE(eval("MAIN.$linepanel.$serviceSettings.$servicePanel.visible").truthy());
+        CHECK(line->line()->serviceStart == line->line()->serviceEnd);
+        CHECK(engine.act("click:24 h/24"));
+        run(0.1);
+        CHECK(line->line()->serviceStart == 420);
+        CHECK(line->line()->serviceEnd == 1020);
+        eval("MAIN.$linepanel.$selectedLine.setServiceHours(300, 180)");
+        run(0.1);
+        CHECK(eval("MAIN.$linepanel.$serviceSettings.$serviceStart.text").toString().find("05:00") != std::string::npos);
+        CHECK(eval("MAIN.$linepanel.$serviceSettings.$serviceEnd.text").toString().find("03:00") != std::string::npos);
+        engine.interpreter().globals["scheduledLine"] = script::Value(std::static_pointer_cast<script::Object>(line));
+        eval("MAIN.$linepanel.createNewLine()");
+        run(0.1);
+        CHECK(eval("MAIN.$linepanel.$selectedLine.serviceStart == MAIN.$linepanel.$selectedLine.serviceEnd").truthy());
+        CHECK(line->line()->serviceStart == 300);
+        CHECK(line->line()->serviceEnd == 180);
+        eval("MAIN.$linepanel.selectLine($scheduledLine)");
+        run(0.1);
+        CHECK(eval("MAIN.$linepanel.$serviceSettings.$serviceStart.text").toString().find("05:00") != std::string::npos);
+        eval("MAIN.$linepanel.$serviceSettings.toggleServiceHours()");
+        CHECK(line->line()->serviceStart == line->line()->serviceEnd);
+        eval("MAIN.$linepanel.hide()");
+        run(0.2);
+        CHECK_FALSE(eval("MAIN.$linepanel.$serviceSettings.$servicePanel.visible").truthy());
+        for (const auto& error : engine.interpreter().errors()) FAIL_CHECK(error);
+        eval("MAIN.$linepanel.toggleAddStop()");
+
         const auto click = [&](std::uint32_t site) {
             const Vec3 pos = grid->toScript(transit.sites()[site].position);
             eval("MAIN.$gameUI.setCameraPos(" + std::to_string(pos.x) + ", " + std::to_string(pos.z) + ", true)");
@@ -3590,6 +3655,28 @@ $grid.vehicles.enabled = true;
     CHECK(world.vehicles().empty());
     for (const auto& e : in.errors()) MESSAGE(e);
     CHECK(in.errors().empty());
+}
+
+TEST_CASE("removing tram rails preserves the underlying and neighbouring roads") {
+    const Vfs* vfs = game();
+    if (!vfs) return;
+    const City city = City::load(*vfs, "metro/maps/scenario12/map.grid");
+    const MetroLayout layout(city);
+    std::size_t checked = 0;
+    for (const Placement& p : city.placements) {
+        if (!isTramTrack(*p.def) || p.def->stop) continue;
+        const auto plan = layout.planRemoval(p.item);
+        REQUIRE(plan.refusal.empty());
+        for (const auto id : plan.removed) {
+            const ObjectDef* def = layout.defOf(id);
+            REQUIRE(def);
+            INFO(p.def->name << " removes " << def->name);
+            CHECK_FALSE(isCarRoad(*def));
+        }
+        for (const auto& piece : plan.pieces) CHECK_FALSE(isCarRoad(*piece.def));
+        ++checked;
+    }
+    CHECK(checked > 50);
 }
 
 TEST_CASE("tram rails of the saved games are the pieces the rails tool gives for their connections") {

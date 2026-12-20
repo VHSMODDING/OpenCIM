@@ -215,13 +215,14 @@ void MetroLayout::roadRemoval(std::uint32_t id, const std::unordered_set<std::ui
             if (!(node.connections & bit)) continue;
             // How far the node of that way is: alleys 1 cell, railways and
             // small roads 4, wide roads 8 along an axis and 4 diagonally.
-            const int d = node.type == 1 ? 1 : node.type >= 8 || byte == 0 || (k & 1) ? 4 : 8;
+            const int d = node.type == 1 ? 1 : (node.type >= 8 && node.type <= 10) || byte == 0 || (k & 1) ? 4 : 8;
             const std::uint32_t back = 1u << (8 * byte + ((k + 4) & 7));
             const auto there = roadNodes_.find(nodeKey(nx + kDx[k] * d, nz + kDz[k] * d));
             if (there == roadNodes_.end()) continue;
             const RoadNode* other = nullptr;
             for (const RoadNode& r : there->second)
-                if ((r.connections & back) && !gone.contains(r.id) && std::abs(r.height - node.height) <= 0x100 &&
+                if ((node.type >= 10 && node.type <= 12) != (r.type >= 10 && r.type <= 12)) continue;
+                else if ((r.connections & back) && !gone.contains(r.id) && std::abs(r.height - node.height) <= 0x100 &&
                     (!other || std::abs(r.height - node.height) < std::abs(other->height - node.height)))
                     other = &r;
             if (!other) continue;
@@ -285,7 +286,7 @@ MetroLayout::Plan MetroLayout::planRoad(Vec3 from, Vec3 to, const RoadTool& tool
         return static_cast<std::uint32_t>((c.first < node.first + 2 ? 1 : 0) | (node.second + 2 <= c.second ? 0 : 2));
     };
     const auto c0 = cell(from), c1 = cell(to);
-    const auto [sx, sz] = snap(c0);
+    auto [sx, sz] = snap(c0);
     auto [ex, ez] = snap(c1);
     const std::uint32_t startSide = side(c0, {sx, sz}), endSide = side(c1, {ex, ez});
 
@@ -346,6 +347,17 @@ MetroLayout::Plan MetroLayout::planRoad(Vec3 from, Vec3 to, const RoadTool& tool
                 }
             return nullptr;
         };
+        // A wide road occupies several plain grid nodes. Anchor both ends to
+        // its own node even when the pointer is over the other half of it.
+        const auto onRoad = [&](int& x, int& z) {
+            if (const RoadNode* r = roadUnder(x, z, nullptr); r && r->type >= 5 && !r->connections2) {
+                const auto node = wayNodeOf(*defOf(r->id), r->rotation, r->x, r->z);
+                x = node.first;
+                z = node.second;
+            }
+        };
+        onRoad(sx, sz);
+        onRoad(ex, ez);
         // FUN_100f1cd0: rails hanging on a road already on that node.
         const auto railsOnRoadAt = [&](int nx, int nz) {
             const auto it = roadNodes_.find(nodeKey(nx, nz));

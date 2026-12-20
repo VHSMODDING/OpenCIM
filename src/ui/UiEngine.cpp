@@ -193,6 +193,12 @@ std::optional<std::string> UiEngine::readFile(const std::string& pathIn) const {
         settings.read(readFile("userdata/settings.script").value_or(""));
         if (!settings.buildMod) return std::string("// Build Mod disabled in General settings.\n");
     }
+    if (toLower(path) == "addons/linestatisticsplus/scripts/game.script") {
+        RemasteredSettings settings;
+        settings.read(readFile("userdata/settings.script").value_or(""));
+        if (!settings.lineStatisticsPlus)
+            return std::string("// Line Statistics Plus disabled in General settings.\nfunction updateERA($year) {}\n");
+    }
     if (toLower(path).ends_with("metro/ui/menus/mainmenu.script")) return extendMainMenuScript(vfs_.readText(path));
     if (toLower(path).ends_with("ui/menus/graphics.script")) return extendGraphicsMenu(vfs_.readText(path));
     if (toLower(path).ends_with("metro/ui/menus/sandbox.script")) return extendSandboxMenu(vfs_.readText(path));
@@ -273,6 +279,7 @@ bool UiEngine::writeFile(const std::string& pathIn, const std::string& text, boo
     if (toLower(path) == "userdata/settings.script") {
         ++settingsWrites_;
         in_.forgetFile("addons/buildmod/scripts/game.script");
+        in_.forgetFile("addons/lineStatisticsPlus/scripts/game.script");
     }
     return static_cast<bool>(f);
 }

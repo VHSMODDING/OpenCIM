@@ -170,7 +170,8 @@ Lighting lightingAt(const Location& l, float hour, int dayOfYear) {
     // mist (Weather::apply) bring the grey back.
     const Vec3 daylight = mix(Vec3{0.50f, 0.58f, 0.74f}, Vec3{0.52f, 0.60f, 0.76f}, summer);
     const float twilight = (1.0f - ramp(0.0f, 0.28f, std::abs(sun.y))) * day;
-    out.ambient = mix(Vec3{0.055f, 0.065f, 0.105f}, daylight, day);
+    // Keep unlit facades readable under the cool night sky.
+    out.ambient = mix(Vec3{0.15f, 0.17f, 0.22f}, daylight, day);
     out.ambient = mix(out.ambient, Vec3{0.55f, 0.39f, 0.43f}, twilight * 0.24f);
     // The horizon of a clear day is pale blue, with a little of the
     // location's own haze; Weather::apply greys it under clouds.

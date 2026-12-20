@@ -152,6 +152,9 @@ Value GridLine::get(Interpreter& in, const std::string& name) {
     if (const Transit::Line* l = line()) {
         if (name == "type") return whole(l->transport);
         if (name == "active") return Value(l->active);
+        if (name == "serviceStart") return Value(l->serviceStart);
+        if (name == "serviceEnd") return Value(l->serviceEnd);
+        if (name == "serviceOpen") return Value(l->serviceOpen);
         if (name == "id") return Value(static_cast<std::int64_t>(l->id));
         if (name == "stopCount") return count(l->stops.size());
         if (name == "isClosed") return Value(l->closed && !l->stops.empty());
@@ -164,7 +167,11 @@ Value GridLine::get(Interpreter& in, const std::string& name) {
 
 void GridLine::set(Interpreter& in, const std::string& name, const Value& value) {
     Simulation* s = sim();
-    if (s && name == "active") {
+    if (s && (name == "serviceStart" || name == "serviceEnd")) {
+        if (const auto* l = line())
+            s->transit().setServiceHours(id, name == "serviceStart" ? static_cast<int>(value.toInt()) : l->serviceStart,
+                                       name == "serviceEnd" ? static_cast<int>(value.toInt()) : l->serviceEnd);
+    } else if (s && name == "active") {
         s->setLineActive(id, value.truthy());
     } else if (s && name == "type") {
         s->transit().setTransport(id, std::clamp(static_cast<int>(value.toInt()), 0, 4));
@@ -182,7 +189,9 @@ bool GridLine::call(Interpreter& in, const std::string& name, const Args& a, Val
     const auto index = [&](std::size_t i) { return static_cast<std::size_t>(std::max<std::int64_t>(0, arg(a, i).toInt())); };
     const bool inside = !a.empty() && a[0].isNumber() && a[0].toInt() >= 0 && index(0) < l->stops.size();
     result = Value();
-    if (name == "getStop") {
+    if (name == "setServiceHours") {
+        if (a.size() == 2) transit.setServiceHours(id, static_cast<int>(a[0].toInt()), static_cast<int>(a[1].toInt()));
+    } else if (name == "getStop") {
         if (inside) result = object(grid()->stop(l->stops[index(0)]));
     } else if (name == "getStopCount") {
         result = count(l->stops.size());

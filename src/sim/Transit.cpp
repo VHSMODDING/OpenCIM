@@ -258,7 +258,7 @@ int Transit::mood(std::uint32_t stop) const {
 std::size_t Transit::connectedStops(const Line& line, unsigned kinds) const {
     return static_cast<std::size_t>(std::count_if(line.stops.begin(), line.stops.end(), [&](std::uint32_t s) {
         return std::any_of(lines_.begin(), lines_.end(), [&](const Line& other) {
-            if (!other.active || !(kinds >> other.transport & 1u)) return false;
+            if (!other.active || !other.serviceOpen || !(kinds >> other.transport & 1u)) return false;
             return std::any_of(other.stops.begin(), other.stops.end(), [&](std::uint32_t o) {
                 return distance(sites()[s].position, sites()[o].position) <= std::max(catchment(sites()[s].way), catchment(sites()[o].way));
             });
@@ -356,6 +356,36 @@ void Transit::removeFromDepot(std::size_t index) {
     if (index < depot_.size()) depot_.erase(depot_.begin() + static_cast<std::ptrdiff_t>(index));
 }
 
+bool Transit::serviceAt(int start, int end, float hour) {
+    const float minute = (hour - 24 * std::floor(hour / 24)) * 60;
+    return start == end || (start < end ? minute >= start && minute < end : minute >= start || minute < end);
+}
+
+void Transit::refreshService(Line& line) {
+    const bool open = serviceAt(line.serviceStart, line.serviceEnd, serviceHour_);
+    if (line.serviceOpen == open) return;
+    line.serviceOpen = open;
+    if (!open) {
+        for (Vehicle& v : line.vehicles) v.finishingService = v.car != kNone;
+        disappoint(line);
+    }
+}
+
+void Transit::setServiceHours(std::uint32_t id, int start, int end) {
+    if (start < 0 || start >= 1440 || end < 0 || end >= 1440) return;
+    if (Line* l = find(id)) {
+        l->serviceStart = start;
+        l->serviceEnd = end;
+        refreshService(*l);
+    }
+}
+
+void Transit::setHour(float hour) {
+    if (!std::isfinite(hour)) return;
+    serviceHour_ = hour;
+    for (Line& line : lines_) refreshService(line);
+}
+
 void Transit::setActive(std::uint32_t id, bool active, Traffic& traffic) {
     Line* l = find(id);
     if (!l || l->active == active) return;
@@ -372,6 +402,7 @@ void Transit::withdraw(Vehicle& v, Traffic& traffic) {
     if (v.car != kNone) traffic.remove(v.car);
     v.car = kNone;
     v.standing = false;
+    v.finishingService = false;
 }
 
 void Transit::disappoint(const Line& line) {
@@ -412,7 +443,7 @@ void Transit::updateHops(Line& line) {
 }
 
 bool Transit::usable(const Line& line) const {
-    return line.active && line.closed && line.stops.size() > 1 && !line.vehicles.empty() &&
+    return line.active && line.serviceOpen && line.closed && line.stops.size() > 1 && !line.vehicles.empty() &&
            std::none_of(line.hops.begin(), line.hops.end(), [](const Hop& h) { return h.route.empty(); });
 }
 
@@ -588,11 +619,11 @@ void Transit::stand(Line& line, Vehicle& v, float seconds, Traffic& traffic) {
     const bool wasOpen = v.timer >= kLastBoarding;
     // One person leaves and one enters at a time, through different doors.
     v.exchange -= seconds;
-    auto leaves = std::find_if(v.aboard.begin(), v.aboard.end(), [&](const Passenger& p) { return p.to == v.stop || !serves(line, p.to); });
+    auto leaves = std::find_if(v.aboard.begin(), v.aboard.end(), [&](const Passenger& p) { return !line.serviceOpen || v.finishingService || p.to == v.stop || !serves(line, p.to); });
     // Those who have waited the longest of their patience go first.
     auto enters = stop.queue.end();
     for (auto w = stop.queue.begin(); w != stop.queue.end(); ++w)
-        if (w->line == line.id && (enters == stop.queue.end() || w->mood() > enters->mood())) enters = w;
+        if (line.serviceOpen && !v.finishingService && w->line == line.id && (enters == stop.queue.end() || w->mood() > enters->mood())) enters = w;
     bool room = static_cast<int>(v.aboard.size()) < types_[v.type].capacity;
     const bool someone = leaves != v.aboard.end() || (enters != stop.queue.end() && room);
     if (v.broken > 0) { // nobody gets on or off; the doors open once it is repaired
@@ -606,10 +637,10 @@ void Transit::stand(Line& line, Vehicle& v, float seconds, Traffic& traffic) {
         for (int door = 0; door < types_[v.type].doors; ++door) {
             if (door > 0) {
                 // The next door: who else leaves and enters.
-                leaves = std::find_if(v.aboard.begin(), v.aboard.end(), [&](const Passenger& p) { return p.to == v.stop || !serves(line, p.to); });
+                leaves = std::find_if(v.aboard.begin(), v.aboard.end(), [&](const Passenger& p) { return !line.serviceOpen || v.finishingService || p.to == v.stop || !serves(line, p.to); });
                 enters = stop.queue.end();
                 for (auto w = stop.queue.begin(); w != stop.queue.end(); ++w)
-                    if (w->line == line.id && (enters == stop.queue.end() || w->mood() > enters->mood())) enters = w;
+                    if (line.serviceOpen && !v.finishingService && w->line == line.id && (enters == stop.queue.end() || w->mood() > enters->mood())) enters = w;
                 room = static_cast<int>(v.aboard.size()) < types_[v.type].capacity;
                 if (leaves == v.aboard.end() && (enters == stop.queue.end() || !room)) break;
             }
@@ -652,6 +683,10 @@ void Transit::stand(Line& line, Vehicle& v, float seconds, Traffic& traffic) {
     v.timer -= seconds;
     if (wasOpen && v.timer < kLastBoarding && v.car != kNone) doorEvents_.push_back({v.car, v.stop, true});
     if (v.timer > 0 || line.stops.size() < 2) return;
+    if (!line.serviceOpen || v.finishingService) {
+        withdraw(v, traffic);
+        return;
+    }
     // Next stop that can be reached.
     const auto here = std::find(line.stops.begin(), line.stops.end(), v.stop);
     const std::size_t at = here == line.stops.end() ? line.stops.size() - 1 : static_cast<std::size_t>(here - line.stops.begin());
@@ -743,7 +778,7 @@ void Transit::step(float seconds, Traffic& traffic) {
                 if (!v.standing && !v.failing && random_.unit() < chance * seconds) v.failing = true;
             }
             if (v.car == kNone) {
-                if (l.stops.empty()) continue;
+                if (!l.serviceOpen || l.stops.empty()) continue;
                 if (!serves(l, v.stop)) v.stop = l.stops.front();
                 v.car = traffic.launch(types_[v.type].model, sites()[v.stop].segment, sites()[v.stop].halt, {1, 1, 1});
                 v.standing = v.car != kNone;

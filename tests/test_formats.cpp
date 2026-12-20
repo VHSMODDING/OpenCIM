@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#include "formats/WindowMask.h"
 #include "Synthetic.h"
 #include "formats/Bmp.h"
 #include "formats/Dds.h"
@@ -171,6 +172,20 @@ TEST_CASE("a map written by OpenCiM reads back") {
     CHECK(back.lines[0].vehicles[0].distance == 1200);
 }
 
+TEST_CASE("line operating hours survive saving, with old maps defaulting to 24 hours") {
+    GridMap map = GridMap::parse(synthetic::grid(1, 1, {}, {}));
+    GridMap::SavedLine line;
+    map.lines = {line};
+    auto back = GridMap::parse(map.write());
+    REQUIRE(back.lines.size() == 1);
+    CHECK(back.lines[0].serviceStart == back.lines[0].serviceEnd);
+    map.lines[0].serviceStart = 300;
+    map.lines[0].serviceEnd = 180;
+    back = GridMap::parse(map.write());
+    CHECK(back.lines[0].serviceStart == 300);
+    CHECK(back.lines[0].serviceEnd == 180);
+}
+
 TEST_CASE("the population is read from a saved map") {
     CHECK(GridMap::parse(synthetic::grid(1, 1, {}, {})).citizens == 0);
     Bytes data = synthetic::grid(1, 1, {}, {});
@@ -307,4 +322,35 @@ TEST_CASE("BMP rows are padded and stored bottom up") {
     abuse(synthetic::bmp24(2, 2, {1, 2, 3, 4}), BmpImage::parse);
 }
 
+}
+
+TEST_CASE("grain fallback preserves authored window interiors") {
+    constexpr unsigned w = 32, h = 32;
+    Bytes rgba(w * h * 4, 100); // grey facade causes the grain fallback
+    for (unsigned y = 10; y < 20; ++y) for (unsigned x = 10; x < 16; ++x) {
+        const auto p = (y * w + x) * 4;
+        rgba[p] = rgba[p + 1] = rgba[p + 2] = 220;
+    }
+    const auto mask = buildingWindowCandidates(rgba, w, h);
+    CHECK(mask.grains);
+    CHECK(mask.attenuatesDiffuse(0));
+    for (unsigned y = 10; y < 20; ++y) for (unsigned x = 10; x < 16; ++x) {
+        CHECK(mask.coverage[y * w + x] != 0);
+        CHECK(mask.crisp[y * w + x] != 0);
+        CHECK_FALSE(mask.attenuatesDiffuse(y * w + x));
+    }
+    const auto dark = buildingWindowCandidates(Bytes(w * h * 4, 0), w, h);
+    CHECK_FALSE(dark.grains);
+    CHECK(std::count(dark.coverage.begin(), dark.coverage.end(), 1) == 0);
+}
+
+TEST_CASE("DXT3 explicit alpha and opaque colour interpolation") {
+    const auto image = DdsImage::parse(synthetic::ddsHeader(4, 4, 1, "DXT3")
+        .u8(0xF0).zeros(7).u16(0).u16(0xFFFF).u32(0xFFFFFFFF).data);
+    const auto px = image.toRgba();
+    CHECK(px[3] == 0);
+    CHECK(px[7] == 255);
+    CHECK(px[0] == 170);
+    CHECK(px[1] == 170);
+    CHECK(px[2] == 170);
 }

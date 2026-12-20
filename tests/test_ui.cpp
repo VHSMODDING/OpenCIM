@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Controls of the game's interface, without the game's files.
 #include "game/GraphicsSettings.h"
+#include "game/Weather.h"
 #include "ui/GraphicsMenu.h"
 #include "ui/Clock.h"
 #include "ui/MainMenu.h"
@@ -59,6 +60,41 @@ TEST_CASE("Build Mod follows the saved setting when the next game loads") {
     REQUIRE(engine.writeFile("userdata/settings.script", "$buildMod = true;", false));
     auto enabled = in.load("/addons/buildmod/scripts/game.script");
     CHECK(enabled->variables.contains("loaded"));
+    std::filesystem::remove_all(dir);
+}
+
+TEST_CASE("Line Statistics Plus is opt-in and follows settings after a city reload") {
+    const auto dir = std::filesystem::temp_directory_path() / "opencim-test-line-statistics-setting";
+    std::filesystem::remove_all(dir);
+    std::filesystem::create_directories(dir / "addons/lineStatisticsPlus/scripts");
+    std::filesystem::create_directories(dir / "metro/ui/linepanel");
+    std::ofstream(dir / "addons/lineStatisticsPlus/scripts/game.script") << "$loaded = true;";
+    std::ofstream(dir / "metro/ui/linepanel/linepanel.script") << "$originalPanel = true;";
+    Vfs vfs;
+    vfs.mountDirectory(dir / "addons", "addons/");
+    vfs.mountDirectory(dir / "metro", "metro/");
+    UiEngine engine(vfs, dir / "user");
+    auto& in = engine.interpreter();
+    in.reader = [&](const std::string& path) { return engine.readFile(path); };
+    CHECK_FALSE(RemasteredSettings{}.lineStatisticsPlus);
+    const std::string path = "/addons/lineStatisticsPlus/scripts/game.script";
+    const auto first = in.load(path);
+    CHECK_FALSE(first->variables.contains("loaded"));
+    in.call(first->get(in, "updateERA"), {Value(1980)});
+    REQUIRE(engine.writeFile("userdata/settings.script", "$lineStatisticsPlus = true;", false));
+    const auto enabled = in.load(path);
+    CHECK(enabled->variables.contains("loaded"));
+    REQUIRE(engine.writeFile("userdata/settings.script", "$lineStatisticsPlus = false;", false));
+    const auto disabled = in.load(path);
+    CHECK_FALSE(disabled->variables.contains("loaded"));
+    CHECK(enabled->variables.contains("loaded")); // existing city remains untouched
+    CHECK(in.load("/metro/ui/linepanel/linepanel.script")->variables.contains("originalPanel"));
+    RemasteredSettings settings;
+    settings.read("$lineStatisticsPlus = true;");
+    CHECK(settings.lineStatisticsPlus);
+    settings.read("$lineStatisticsPlus = false;");
+    CHECK_FALSE(settings.lineStatisticsPlus);
+    CHECK(in.errors().empty());
     std::filesystem::remove_all(dir);
 }
 

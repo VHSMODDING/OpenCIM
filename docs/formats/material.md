@@ -60,7 +60,7 @@ of the diffuse lighting. New York and Tokyo have authored illumination atlases f
 the vehicle atlases include the actual headlamp and rear-lamp pixels. OpenCiM uses these textures
 directly in its fixed-light mode, and fades their emission with the Remastered day/night cycle.
 For buildings with no illumination atlas, the optional cycle identifies connected bright glass areas
-in the specular map of occupied buildings and assigns a stable light state to each pane. On night
+in the specular map of occupied buildings and assigns a stable light state to each pane using its atlas identifier. Filtered coverage outside a pane cannot select a second light state along its edges. The grain fallback retains a separate copy of the original bright-glass mask: diffuse brightness attenuation applies only to inferred gaps, so light grey authored panes remain illuminated. `opencim-cli window-audit` checks every installed specular atlas for this invariant, including textures referenced by materials with nonstandard names. On night
 assets, the same mask subdues illuminated interiors in daylight. Road cars, buses, trams and metro
 trains without an illumination atlas use a conservative lens approximation on front/rear model geometry;
 public transport cabin windows are inferred from their specular maps. These fallbacks are

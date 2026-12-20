@@ -1149,7 +1149,11 @@ Simulation::Thing Grid::pickThing(float x, float y, bool ways) const {
             in = std::max(in, std::min(t0, t1));
             out = std::min(out, std::max(t0, t1));
         }
-        if (in <= out && in < nearest) {
+        // Rails and their road can have identical selection bounds. In the
+        // editor the rails must win that tie so the bulldozer keeps the road.
+        const auto previous = sim_->standing(best);
+        const bool railsFirst = in == nearest && isTramTrack(def) && previous && isCarRoad(*previous->def);
+        if (in <= out && (in < nearest || railsFirst)) {
             nearest = in;
             best = thing;
         }

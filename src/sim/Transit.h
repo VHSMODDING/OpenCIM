@@ -136,6 +136,7 @@ public:
         std::uint32_t car = kNone;   ///< in Traffic, none while it waits for room on the road
         std::uint32_t stop = kNone;  ///< where it stands, or goes
         bool standing = false;
+        bool finishingService = false; ///< withdraw at the next stop after closing
         float timer = 0, exchange = 0;
         float stood = 0;             ///< seconds since it stopped there
         std::vector<Passenger> aboard;
@@ -162,6 +163,8 @@ public:
         std::uint32_t id = 0;
         int transport = 0; ///< 0 bus, 1 tram, 2 metro: what runs on it and where its stops stand
         bool active = true;
+        int serviceStart = 0, serviceEnd = 0; ///< minutes since midnight; equal means 24 h
+        bool serviceOpen = true;
         bool closed = true; ///< the last stop leads back to the first; nothing runs on an open line
         std::optional<float> ticket; ///< cents, set by the game's scripts
         std::vector<std::uint32_t> stops;
@@ -286,7 +289,11 @@ public:
     /// From the depot to the end of a line.
     bool dispatch(std::size_t index, std::uint32_t line);
     void removeFromDepot(std::size_t index);
-    /// A paused line has no vehicles on the road.
+    /// Daily hours in game-clock minutes; equal endpoints mean 24 h service.
+    void setServiceHours(std::uint32_t id, int start, int end);
+    void setHour(float hour);
+    static bool serviceAt(int start, int end, float hour);
+    /// A manually paused line withdraws its vehicles immediately.
     void setActive(std::uint32_t line, bool active, Traffic& traffic);
 
     /// Who travels, as the engine weighs a journey.
@@ -368,6 +375,8 @@ public:
     float wearMonth(std::uint32_t line, std::size_t vehicle, float reliability, int care, double ageYears);
 
 private:
+    float serviceHour_ = 8.5f;
+    void refreshService(Line& line);
     Line* find(std::uint32_t id);
     void updateHops(Line& line);
     bool usable(const Line& line) const;

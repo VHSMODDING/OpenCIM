@@ -409,9 +409,10 @@ TEST_CASE("dates, eras and light") {
     const Location l;
     CHECK(lightingAt(l, 12).darkness == 0);
     CHECK(lightingAt(l, 0).darkness == 1);
-    CHECK(lightingAt(l, 0).ambient.x < 0.1f);
+    CHECK(lightingAt(l, 0).ambient.x >= 0.14f); // readable unlit facades
+    CHECK(lightingAt(l, 0).ambient.x < 0.2f);
     CHECK(lightingAt(l, 0).fogColor.x < 0.02f);
-    CHECK(lightingAt(l, 12).ambient.x > lightingAt(l, 0).ambient.x * 5);
+    CHECK(lightingAt(l, 12).ambient.x > lightingAt(l, 0).ambient.x * 3);
     CHECK(sunDirection(12, 45).y > 0.7f);
     CHECK(sunDirection(8, 45).x > 0); // east in the morning
     for (float h = 0; h < 24; h += 0.25f) {

@@ -175,6 +175,7 @@ private:
         GLuint paintMask = 0;
         std::string windowSpecular; ///< source for Remastered window masks
         GLuint windows = 0;
+        std::array<float, 4> headlampUv{}; ///< authored lens missing from the specular atlas
         GLuint signMask = 0;
         int signStyle = 0; // 1 authored sign, 2 chasing marquee, 3 restaurant
         float signFrameRate = 0; ///< Tokyo's four-row animated advertisement atlas

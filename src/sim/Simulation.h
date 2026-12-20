@@ -353,7 +353,11 @@ public:
     std::size_t suggestedDrivers() const { return suggestedDrivers_; }
 
     float hour() const { return hour_; } ///< 0 to 24
-    void setHour(float hour) { hour_ = hour - 24 * std::floor(hour / 24); }
+    void setHour(float hour) {
+        if (!std::isfinite(hour)) return;
+        hour_ = hour - 24 * std::floor(hour / 24);
+        if (transit_) transit_->setHour(hour_);
+    }
 
     Surroundings surroundings(Vec3 point, float radius) const;
 

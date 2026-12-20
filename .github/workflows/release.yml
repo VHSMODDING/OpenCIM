@@ -126,12 +126,14 @@ jobs:
               -keypbe PBE-SHA1-3DES -certpbe PBE-SHA1-3DES -macalg sha1
             rm -f "$signing_dir/private.pem"
             security create-keychain -p "$keychain_password" "$keychain"
+            security set-keychain-settings -lut 21600 "$keychain"
             security unlock-keychain -p "$keychain_password" "$keychain"
+            security list-keychains -d user -s "$keychain"
             curl --fail --silent --show-error --location https://www.apple.com/certificateauthority/DeveloperIDG2CA.cer \
               --output "$signing_dir/DeveloperIDG2CA.cer"
             security import "$signing_dir/DeveloperIDG2CA.cer" -k "$keychain"
             security import "$signing_dir/keychain-compatible.p12" -k "$keychain" -P "$MACOS_CERTIFICATE_PASSWORD" -T /usr/bin/codesign
-            security set-key-partition-list -S apple-tool:,apple: -s -k "$keychain_password" "$keychain"
+            security set-key-partition-list -S apple-tool:,apple: -s -k "$keychain_password" "$keychain" >/dev/null
             identity="$(security find-identity -v -p codesigning "$keychain" | awk '/Developer ID Application/{print $2; exit}')"
             test -n "$identity"
             codesign --force --options runtime --timestamp --keychain "$keychain" --sign "$identity" "$app/Contents/MacOS/opencim-cli"

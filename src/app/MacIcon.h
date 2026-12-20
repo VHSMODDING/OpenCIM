@@ -3,8 +3,7 @@
 
 namespace ocim {
 
-/// Shows the game's own icon in the Dock (macOS, when Steam's shortcut of the
-/// game is on this computer; elsewhere nothing happens).
+/// Shows the game's own icon in the Dock (macOS; elsewhere nothing happens).
 void useMacIcon();
 
 } // namespace ocim

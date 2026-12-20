@@ -98,6 +98,7 @@ add_library(opencim_engine STATIC
     src/ui/Grid.cpp
     src/ui/GridPlayer.cpp
     src/ui/TransitObjects.cpp
+  src/ui/SandboxMenu.cpp
   src/ui/Scene.cpp
   src/ui/Sound.cpp
   src/ui/Text.cpp
@@ -154,14 +155,26 @@ if(OPENCIM_BUILD_APP)
     src/render/TextureCache.cpp)
   target_link_libraries(opencim PRIVATE opencim_engine opencim_audio opencim_warnings SDL3::SDL3 imgui OpenGL::GL)
   install(TARGETS opencim RUNTIME DESTINATION bin)
+  # The game's own icon (src/app/assets): the .icns of its Steam shortcut and
+  # the icon of Cities In Motion.exe, with a 256 px image added.
+  if(WIN32)
+    file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/generated/opencim.rc"
+      CONTENT "1 ICON \"${CMAKE_CURRENT_SOURCE_DIR}/src/app/assets/opencim.ico\"\n")
+    target_sources(opencim PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated/opencim.rc")
+  endif()
   if(APPLE)
-    # The game's macOS icon, from the Steam shortcut of the player's installation.
-    set(OPENCIM_MAC_ICON "$ENV{HOME}/Applications/Cities in Motion.app/Contents/Resources/shortcut.icns"
-        CACHE FILEPATH "The .icns given to the opencim executable when it exists")
-    target_compile_definitions(opencim PRIVATE OPENCIM_MAC_ICON="${OPENCIM_MAC_ICON}")
+    set(mac_icon "${CMAKE_CURRENT_SOURCE_DIR}/src/app/assets/opencim.icns")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${mac_icon}")
+    file(READ "${mac_icon}" mac_icon_hex HEX)
+    string(REGEX REPLACE "(..)" "0x\\1," mac_icon_bytes "${mac_icon_hex}")
+    file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/generated/MacIconData.h"
+      CONTENT "#pragma once\ninline constexpr unsigned char kMacIcon[] = {@mac_icon_bytes@};\n" @ONLY)
+    target_include_directories(opencim PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
+    target_compile_definitions(opencim PRIVATE OPENCIM_MAC_ICON)
     target_link_libraries(opencim PRIVATE "-framework AppKit")
+    # The executable's icon in the Finder.
     add_custom_command(TARGET opencim POST_BUILD
-      COMMAND "${CMAKE_CURRENT_SOURCE_DIR}/cmake/set-mac-icon.sh" "${OPENCIM_MAC_ICON}" "$<TARGET_FILE:opencim>"
+      COMMAND "${CMAKE_CURRENT_SOURCE_DIR}/cmake/set-mac-icon.sh" "${mac_icon}" "$<TARGET_FILE:opencim>"
       VERBATIM)
   endif()
 endif()

@@ -464,7 +464,7 @@ TEST_CASE("the main menu's update bar compares versions and speaks the player's 
     CHECK(update::state() == update::State::Idle);
     CHECK(update::text("fr") == "V" + update::current());
     const std::string menu = extendMainMenuScript("with ($menuArea = new_control($background)) {\n}\nfunction buttonClick($text, $actionName) {\n}\n");
-    CHECK(menu.find("opencim_update_label(current, MAIN.$language);") != std::string::npos);
+    CHECK(menu.find("opencim_update_label($updateText, MAIN.$language, $updateButton, $updateCredit);") != std::string::npos);
     CHECK(menu.find("Open Cities In Motion by VHSModding") != std::string::npos);
     CHECK(menu.find("$updateBar") < menu.find("$menuArea = new_control"));
 }

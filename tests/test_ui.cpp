@@ -5,12 +5,41 @@
 #include "ui/Clock.h"
 #include "ui/MainMenu.h"
 #include "ui/UiEngine.h"
+#include "ui/UpdateCheck.h"
 
 #include <doctest/doctest.h>
 #include <fstream>
 
 using namespace ocim;
 using namespace ocim::ui;
+
+TEST_CASE("the menu identifies the running build and opens updates only on request") {
+    const auto dir = std::filesystem::temp_directory_path() / "opencim-test-update-action";
+    std::filesystem::create_directories(dir / "metro/scripts");
+    std::ofstream(dir / "metro/scripts/init.script") << "// Minimal interface, without game files.\n";
+    Vfs vfs;
+    vfs.mountDirectory(dir / "metro", "metro/");
+    UiEngine engine(vfs, dir / "user");
+    engine.start(1024, 768);
+    auto& in = engine.interpreter();
+    CHECK(in.evaluate("return opencim_installed_version(\"fr\");", "test#installed", nullptr).toString() ==
+          "Version installée : " + std::string(OPENCIM_VERSION));
+    CHECK(update::buildVersion() == OPENCIM_VERSION);
+    auto button = std::make_shared<Control>(engine);
+    in.constant("UPDATE_BUTTON", Value(std::static_pointer_cast<script::Object>(button)));
+    in.evaluate("opencim_update_label(new_control(null), \"fr\", UPDATE_BUTTON, null);", "test#update-control", nullptr);
+    CHECK_FALSE(button->visible);
+    CHECK_FALSE(button->enabled);
+    engine.update(1);
+    CHECK_FALSE(engine.takeUrl());
+    in.evaluate("opencim_download_update();", "test#download", nullptr);
+    const auto url = engine.takeUrl();
+    REQUIRE(url);
+    CHECK(*url == "https://github.com/VHSMODDING/OpenCIM/releases/latest");
+    CHECK_FALSE(engine.takeUrl());
+    CHECK(in.errors().empty());
+    std::filesystem::remove_all(dir);
+}
 
 TEST_CASE("Build Mod follows the saved setting when the next game loads") {
     const auto dir = std::filesystem::temp_directory_path() / "opencim-test-buildmod-setting";

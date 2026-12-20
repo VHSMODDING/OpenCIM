@@ -55,7 +55,6 @@ std::string extendMainMenuScript(std::string script) {
     .textAlign = ALIGN_MIDDLE | ALIGN_CENTER;
     .visible = true;
     .canActivate = false;
-    opencim_update_label(current, MAIN.$language);
   }
   with ($updateCredit = new_control($updateBar)) {
     .setRect(0, 24, 400, 20);
@@ -65,6 +64,18 @@ std::string extendMainMenuScript(std::string script) {
     .visible = true;
     .canActivate = false;
   }
+  $updateButton = MAIN.$ui.createButton($updateBar, 10, 26, 380, 25, opencim_update_button_text(MAIN.$language), macro :: opencim_download_update(), "metro/ui/button.dds");
+  $updateButton.visible = false;
+  opencim_update_label($updateText, MAIN.$language, $updateButton, $updateCredit);
+}
+with ($installedVersion = new_control($background)) {
+  .setRect($desktop.width - 280 - $background.left, $desktop.height - 30 - $background.top, 268, 22);
+  MAIN.$ui.setTextFont(current);
+  .textAlign = ALIGN_MIDDLE | ALIGN_RIGHT;
+  .text = opencim_installed_version(MAIN.$language);
+  .visible = true;
+  .canActivate = false;
+  .clickThrough = true;
 }
 
 )gs");

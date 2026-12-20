@@ -1,7 +1,6 @@
 #!/bin/sh
-# Gives the opencim executable the game's own macOS icon, the one Steam puts in
-# its "Cities in Motion" shortcut, read from the player's computer: the icon is
-# never copied into this repository. Without the shortcut, nothing changes.
+# Gives the opencim executable the game's own icon in the Finder
+# (src/app/assets/opencim.icns).
 # Usage: set-mac-icon.sh ICNS EXECUTABLE
 [ -f "$1" ] || exit 0
 osascript -l JavaScript - "$1" "$2" >/dev/null 2>&1 <<'JS'

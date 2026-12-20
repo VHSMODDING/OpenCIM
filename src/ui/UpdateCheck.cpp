@@ -88,11 +88,37 @@ std::string latest() {
 }
 
 std::string current() {
+    return clean(buildVersion());
+}
+
+std::string buildVersion() {
 #ifdef OPENCIM_VERSION
-    return clean(OPENCIM_VERSION);
+    return OPENCIM_VERSION;
 #else
     return "0";
 #endif
+}
+
+std::string installedText(const std::string& language) {
+    const auto lang = language.substr(0, 2);
+    if (lang == "fr") return "Version installée : " + buildVersion();
+    if (lang == "de") return "Installierte Version: " + buildVersion();
+    if (lang == "es") return "Versión instalada: " + buildVersion();
+    if (lang == "ja") return "インストール済み: " + buildVersion();
+    return "Installed version: " + buildVersion();
+}
+
+std::string downloadText(const std::string& language) {
+    const auto lang = language.substr(0, 2);
+    if (lang == "fr") return "Télécharger la mise à jour";
+    if (lang == "de") return "Update herunterladen";
+    if (lang == "es") return "Descargar actualización";
+    if (lang == "ja") return "更新をダウンロード";
+    return "Download update";
+}
+
+std::string downloadUrl() {
+    return "https://github.com/VHSMODDING/OpenCIM/releases/latest";
 }
 
 std::string clean(std::string v) {

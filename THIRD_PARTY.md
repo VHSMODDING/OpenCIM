@@ -13,7 +13,8 @@ The repository contains none of this code. CMake downloads it, or uses the syste
 All of these licences are compatible with the GPL version 3. Binary packages must include the licence texts of SDL,
 Dear ImGui and zlib.
 
-The text of [LICENSE](LICENSE) comes from gnu.org. No file, code or artwork of the original game is included.
+The text of [LICENSE](LICENSE) comes from gnu.org. No file or code of the original game is included. The only artwork from it is its icon, in
+`src/app/assets` (`opencim.ico` from `Cities In Motion.exe`, `opencim.icns` from its Steam shortcut).
 
 The CiMx Birthday DLC community content in `content/metro-mainline`,
 `content/terminalcovers`, `content/buildmod`, `content/cimcity` and

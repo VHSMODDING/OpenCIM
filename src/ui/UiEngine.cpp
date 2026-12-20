@@ -16,6 +16,7 @@
 #include "ui/UpdateCheck.h"
 #include "ui/Remastered.h"
 #include "ui/GraphicsMenu.h"
+#include "ui/SandboxMenu.h"
 #include "ui/Grid.h"
 #include "ui/Scene.h"
 #include "ui/Sound.h"
@@ -193,6 +194,7 @@ std::optional<std::string> UiEngine::readFile(const std::string& pathIn) const {
     }
     if (toLower(path).ends_with("metro/ui/menus/mainmenu.script")) return extendMainMenuScript(vfs_.readText(path));
     if (toLower(path).ends_with("ui/menus/graphics.script")) return extendGraphicsMenu(vfs_.readText(path));
+    if (toLower(path).ends_with("metro/ui/menus/sandbox.script")) return extendSandboxMenu(vfs_.readText(path));
     if (toLower(path).ends_with("metro/scripts/main.script")) return extendMainMenuActions(extendMainScript(vfs_.readText(path)));
     if (toLower(path).ends_with("metro/scripts/ui.script")) return addCameraFollow(extendGameUi(vfs_.readText(path)));
     if (toLower(path).ends_with("metro/ui/secondaryview/secondaryview.script")) return extendSecondaryView(vfs_.readText(path));
@@ -635,15 +637,40 @@ void UiEngine::install() {
         return Value();
     });
     // The main menu's update bar: its text follows the check started at launch.
+    in.define("opencim_installed_version", [](Interpreter&, const Args& a) {
+        return Value(update::installedText(arg(a, 0).toString()));
+    });
+    in.define("opencim_update_button_text", [](Interpreter&, const Args& a) {
+        return Value(update::downloadText(arg(a, 0).toString()));
+    });
+    in.define("opencim_download_update", [this](Interpreter&, const Args&) {
+        url_ = update::downloadUrl();
+        return Value();
+    });
     in.define("opencim_update_label", [this](Interpreter&, const Args& a) {
         const auto control = std::dynamic_pointer_cast<Control>(arg(a, 0).object());
         if (!control) return Value();
         const std::string language = arg(a, 1).toString();
-        control->text = update::text(language);
         std::weak_ptr<Control> weak = control;
-        every(control, [weak, language](double) {
-            if (const auto c = weak.lock()) c->text = update::text(language);
-        });
+        std::weak_ptr<Control> button = std::dynamic_pointer_cast<Control>(arg(a, 2).object());
+        std::weak_ptr<Control> credit = std::dynamic_pointer_cast<Control>(arg(a, 3).object());
+        const auto refresh = [weak, button, credit, language](double) {
+            const auto c = weak.lock();
+            if (!c) return;
+            c->text = update::text(language);
+            if (const auto b = button.lock()) {
+                const bool available = update::state() == update::State::Available;
+                b->visible = available;
+                b->enabled = available;
+                if (const auto row = credit.lock()) row->top = available ? 54 : 24;
+                if (const auto bar = std::dynamic_pointer_cast<Control>(c->parent())) {
+                    const double height = available ? 78 : 48;
+                    bar->setRect(bar->left, bar->top + bar->height - height, bar->width, height);
+                }
+            }
+        };
+        refresh(0);
+        every(control, refresh);
         return Value();
     });
     in.define("new_kofi_icon", [](Interpreter&, const Args&) {

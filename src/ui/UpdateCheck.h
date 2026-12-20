@@ -15,6 +15,12 @@ State state();
 std::string latest();
 /// The version of this build ("0.8").
 std::string current();
+/// Full version of the running binary, including a zero patch component.
+std::string buildVersion();
+std::string installedText(const std::string& language);
+std::string downloadText(const std::string& language);
+/// Fixed project release page; opened only after the player's click.
+std::string downloadUrl();
 /// The bar's text in the player's language (MAIN.$language: fr, de, es, ja,
 /// otherwise English): "V0.8 up to date", "V1.0 available"...
 std::string text(const std::string& language);

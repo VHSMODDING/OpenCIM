@@ -43,6 +43,7 @@ jobs:
           mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
           cp build/opencim build/opencim-cli "$app/Contents/MacOS/"
           cp -R content "$app/Contents/Resources/content"
+          cp src/app/assets/opencim.icns "$app/Contents/Resources/OpenCiM.icns"
           cat > "$app/Contents/Info.plist" <<EOF
           <?xml version="1.0" encoding="UTF-8"?>
           <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -53,6 +54,7 @@ jobs:
             <key>CFBundleIdentifier</key><string>io.github.vhsmodding.opencim</string>
             <key>CFBundleExecutable</key><string>opencim</string>
             <key>CFBundlePackageType</key><string>APPL</string>
+            <key>CFBundleIconFile</key><string>OpenCiM</string>
             <key>CFBundleShortVersionString</key><string>${version}</string>
             <key>CFBundleVersion</key><string>${version}</string>
             <key>LSMinimumSystemVersion</key><string>15.0</string>

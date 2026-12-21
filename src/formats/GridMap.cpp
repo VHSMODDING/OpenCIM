@@ -184,9 +184,9 @@ void parseNativeCitizens(GridMap& map, ByteReader r) {
         citizen.start = item(c.u32()); citizen.target = item(c.u32());
         citizen.characterChoice = c.u32(); citizen.ownedChoice = c.u32();
         if (c.remaining() >= 8 && (citizen.flags & 0xf0) == 0x30) {
-            const auto type = c.u32();
+            const auto routeType = c.u32();
             ByteReader route(c.view(c.u32()));
-            if (type == 0x07061000) {
+            if (routeType == 0x07061000) {
                 route.skip(4); // original route cost
                 const auto count = route.u32();
                 citizen.routeCursor = route.u32();

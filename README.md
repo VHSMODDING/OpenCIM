@@ -13,11 +13,11 @@ OpenCiM reimplements the game engine and loads the cities, vehicles, textures an
 </p>
 
 <p align="center">
-  <strong>OpenCiM 0.9.1 for macOS, Windows and Linux</strong><br>
+  <strong>OpenCiM 0.9.5 for macOS, Windows and Linux</strong><br>
   <a href="https://github.com/VHSMODDING/OpenCIM/releases/latest"><strong>Download</strong></a> · <a href="#download-and-install">Install</a> · <a href="COMPATIBILITY.md">Compatibility notes</a>
 </p>
 
-> **Status: work in progress (0.9.1).** The game runs in its own interface, driven by its scripts: menus, sandbox games, every kind of line (bus, tram, metro, boat, helicopter), the building tools, saving, scenarios and the campaign, and the map editor. Campaign integration tests complete 45 route objectives, eight line-count objectives, ten cash-balance objectives and additional fleet, modernization and company objectives, including Berlin’s final passenger-and-balance objective. Native saved citizen and vehicle states are partially supported. This is not a complete replacement for the original game yet. See [What works](#what-works) for the current limits.
+> **Status: work in progress (0.9.5).** The game runs in its own interface, driven by its scripts: menus, sandbox games, every kind of line (bus, tram, metro, boat, helicopter), the building tools, saving, scenarios and the campaign, and the map editor. Campaign integration tests complete 45 route objectives, eight line-count objectives, ten cash-balance objectives and additional fleet, modernization and company objectives, including Berlin’s final passenger-and-balance objective. Native saved citizen and vehicle states are partially supported. This is not a complete replacement for the original game yet. See [What works](#what-works) for the current limits.
 
 ## About this project
 
@@ -49,12 +49,12 @@ The [development journal](port-project.md) records the work as it progresses.
 
 | Platform | Download | Status |
 |---|---|---|
-| macOS 15 Sequoia or later, Apple Silicon (M1 and later) | `OpenCiM-0.9.1-macOS-AppleSilicon.zip` | Tested on macOS Sequoia and an M1 Pro, with compatibility gaps |
-| Windows 10 and 11, 64-bit | `OpenCiM-0.9.1-Windows-x64.zip` | Built automatically, not yet tested on a Windows computer |
-| macOS 15 Sequoia or later, Intel | `OpenCiM-0.9.1-macOS-Intel.zip` | x86-64 build, tests and rendering verified under Rosetta |
-| Linux, SteamOS, Steam Deck | `OpenCiM-0.9.1-Linux-x64.tar.gz` | Linux build workflow configured; runtime verification pending |
+| macOS 15 Sequoia or later, Apple Silicon (M1 and later) | `OpenCiM-0.9.5-macOS-AppleSilicon.zip` | Tested on macOS Sequoia and an M1 Pro, with compatibility gaps |
+| Windows 10 and 11, 64-bit | `OpenCiM-0.9.5-Windows-x64.zip` | Built automatically, not yet tested on a Windows computer |
+| macOS 15 Sequoia or later, Intel | `OpenCiM-0.9.5-macOS-Intel.zip` | x86-64 build, tests and rendering verified under Rosetta |
+| Linux, SteamOS, Steam Deck | `OpenCiM-0.9.5-Linux-x64.tar.gz` | Linux build workflow configured; runtime verification pending |
 
-Version **0.9.1** is under active development. See [COMPATIBILITY.md](COMPATIBILITY.md) for tested features and known differences from the original.
+Version **0.9.5** is being prepared; the download link points to the latest published release. Package names above describe the planned release. See [COMPATIBILITY.md](COMPATIBILITY.md) for tested features and known differences from the original.
 
 ## Requirements
 
@@ -71,7 +71,7 @@ Download the file for your system from the [latest release](https://github.com/V
 ### macOS
 
 1. Unzip the download and move `OpenCiM.app` to the *Applications* folder.
-2. Open OpenCiM. The official macOS 0.9.1 archives are Developer ID signed and notarised by Apple. macOS may ask for confirmation on first launch.
+2. Open OpenCiM. Official macOS releases are signed and notarised by the release workflow when signing credentials are configured. Local development packages use an ad hoc signature and are not notarised. macOS may ask for confirmation on first launch.
 
 ### Windows
 
@@ -156,7 +156,7 @@ Trams can use the map's rails, and rails can be laid along roads. Metro tracks c
 | Original interface | All menus, loading screen, in-game panels, toolbars, small map and secondary view, run by the game's own scripts; building stops, rails, metro tracks and stations, docks and heliports, demolition, underground view, saving and loading |
 | Traffic and citizens | Road traffic, parked cars, pedestrians and journeys between homes, workplaces and other destinations; walkers and cars can be clicked to follow their citizen; the city's own trains, planes and boats; traffic density differs from the original |
 | Buses | Stops, lines, vehicles, passengers and transfers; some passenger waiting times still differ |
-| Trams and trolleys | Existing and new lines on map rails, plus laying rails along roads; trams and cars still ignore each other |
+| Trams and trolleys | Existing and new lines on map rails, plus laying rails along roads; road/tram crossings use shared reservations and vehicle body checks |
 | Metro | Saved map lines and new lines, track laying and station construction at the three levels, demolition, underground view |
 | Boats and helicopters | Docks, heliports, waterways, flights and lines |
 | Company finances | Calendar, ticket income, purchases, operating costs, loans, repairs and vehicle wear; partial implementation, with interface checks still needed |
@@ -165,7 +165,7 @@ Trams can use the map's rails, and rails can be laid along roads. Metro tracks c
 | Audio | Music, district and weather ambience, positional vehicle sounds, ticket payments and regional emergency sirens |
 | OpenCiM options | Off by default: free camera, day and night, seasons and weather, realistic capacities, boarding by every door, services traffic, realistic city and realistic time |
 | Original saved games | All 32 installed native saves load, with citizen identities, drivers, walkers, line vehicles and passengers. Direct tests restore all recorded private drivers, parked vehicles and autonomous trains, boats and aircraft. Full interoperability and native animal state remain incomplete |
-| Not yet implemented | Traffic lights, complete building sound support, and full mod support |
+| Not yet implemented | Complete building sound support, helicopter rotor animation, and full mod support |
 
 OpenCiM's own saves retain the company, lines, operating hours, citizen identities and schedules, ongoing trips, parked vehicles, autonomous traffic, and service state through versioned extensions.
 

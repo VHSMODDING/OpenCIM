@@ -227,9 +227,9 @@ bool TextureRef::call(script::Interpreter& in, const std::string& name, const st
         out.push_back(static_cast<char>(p & 0xFF));
         out.push_back(static_cast<char>(p >> 24 & 0xFF));
     }
-    std::string path = args[0].toString();
-    while (!path.empty() && path.front() == '/') path.erase(0, 1);
-    result = Value(writer(path, out));
+    std::string outputPath = args[0].toString();
+    while (!outputPath.empty() && outputPath.front() == '/') outputPath.erase(0, 1);
+    result = Value(writer(outputPath, out));
     return true;
 }
 

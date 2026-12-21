@@ -1425,7 +1425,7 @@ Traffic::Reservation Traffic::reserve(Car& car, std::size_t entry) {
     for (std::size_t i = entry; i < car.path.size(); ++i) {
         const std::uint32_t laneIndex = laneAt(i);
         const auto& lane = network_.lanes()[laneIndex];
-        if (lane.intersection) {
+        if (lane.intersection || (lane.way == RoadNetwork::Tram && lane.crossingCount)) {
             room = 0;
             crossing = true;
         } else {

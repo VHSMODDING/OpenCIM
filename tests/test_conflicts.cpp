@@ -357,6 +357,22 @@ TEST_CASE("trams and cars that cross each other's way take turns") {
                     }
                 }
         }
+        if (i == 600 || i == 1199) for (const auto id : lines) for (const auto& v : transit.line(id)->vehicles)
+            if (const auto* c = simulation.traffic().find(v.car); c && c->waiting > 20) {
+                const auto p = simulation.network().position(c->path[c->at], c->s);
+                std::fprintf(stderr, "BLOCK t=%d line=%u car=%u metres=%.1f at=%.1f,%.1f lane=%u s=%.1f wait=%.1f held=", i, id, c->id, v.metres, p.x,p.z,simulation.network().segments()[c->path[c->at]].lane,c->s,c->waiting);
+                for (auto h:c->held) std::fprintf(stderr,"%u,",h);
+                std::fprintf(stderr," clear="); for(auto h:c->clearing) std::fprintf(stderr,"%u,",h);
+                std::fprintf(stderr,"\n");
+                for(const auto& o:simulation.traffic().cars()) {
+                    const auto q=simulation.network().position(o.path[o.at],o.s);
+                    if(o.id==c->id || Transit::distance(p,q)>45) continue;
+                    std::fprintf(stderr,"  neighbour %u way=%d at=%.1f,%.1f speed=%.1f wait=%.1f held=",o.id,int(network_way(simulation,o)),q.x,q.z,o.speed,o.waiting);
+                    for(auto h:o.held) std::fprintf(stderr,"%u,",h);
+                    std::fprintf(stderr," clear="); for(auto h:o.clearing) std::fprintf(stderr,"%u,",h);
+                    std::fprintf(stderr,"\n");
+                }
+            }
         seconds += hit;
     }
     MESSAGE(near << " car and tram units near, going other ways, " << inside << " inside each other, in " << seconds << " s");

@@ -1,9 +1,16 @@
-## OpenCiM 0.9.1
+## OpenCiM 0.9.5
 
-- Improved restoration of original saves, including drivers, trains, boats and aircraft.
-- Improved tram and metro track construction, terminal turnarounds and vehicle distribution.
-- Positional vehicle and ticket sounds, with regional emergency sirens.
-- Closer camera zoom and corrected terrain rendering, including the white patches around Paris.
-- Additional campaign objectives and simulation fixes.
+Stabilisation of traffic, save continuity and compatibility with the original game.
 
-macOS packages are signed and notarized.
+- Shared water-path reservations for city ships and passenger boats, including busy docks, bends and continuation after saving and loading.
+- Road/tram crossing reservations, protected cab changes and level crossings with gates.
+- Accidents, emergency responses and debris continue after saving and loading.
+- Improved metro construction, sloping tram termini and native vehicle restoration.
+- Corrected depth-sampler bindings when shadows are disabled or underground.
+- Dependency licences included in binary packages.
+
+Original game files are required. Campaign completion, exact native-save interoperability and full mod support remain incomplete. Windows, Linux/Steam Deck and physical Intel Mac runtime validation remain pending.
+
+Saves made during an accident use motion extension version 2 and cannot be loaded by OpenCiM 0.9.2 or earlier. Keep a backup before upgrading.
+
+Official macOS packages are signed and notarised when the release workflow has signing credentials. Locally prepared packages use an ad hoc signature and are not notarised.

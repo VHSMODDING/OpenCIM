@@ -1018,15 +1018,15 @@ TEST_CASE("rails laid round a block carry a new tram line") {
     Simulation again(*files, saved, Simulation::Options{1, 0, false}); // as the game loads it: no time goes by
     REQUIRE(again.citizens().count()==simulation.citizens().count());
     for(std::uint32_t i=0;i<simulation.citizens().count();++i) {
-        const auto before=simulation.citizens().info(i), after=again.citizens().info(i);
-        CHECK(before.kind==after.kind);
-        if(before.home!=Citizens::kNowhere) {
+        const auto citizenBefore=simulation.citizens().info(i), after=again.citizens().info(i);
+        CHECK(citizenBefore.kind==after.kind);
+        if(citizenBefore.home!=Citizens::kNowhere) {
             REQUIRE(after.home!=Citizens::kNowhere);
-            CHECK(length(city.placements[before.home].position-saved.placements[after.home].position)<0.001f);
+            CHECK(length(city.placements[citizenBefore.home].position-saved.placements[after.home].position)<0.001f);
         }
-        if(before.work!=Citizens::kNowhere) {
+        if(citizenBefore.work!=Citizens::kNowhere) {
             REQUIRE(after.work!=Citizens::kNowhere);
-            CHECK(length(city.placements[before.work].position-saved.placements[after.work].position)<0.001f);
+            CHECK(length(city.placements[citizenBefore.work].position-saved.placements[after.work].position)<0.001f);
         }
     }
     REQUIRE(again.transit().lines().size() == 1);

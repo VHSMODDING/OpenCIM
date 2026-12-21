@@ -895,7 +895,7 @@ void GridPlayer::growTrees(int strength) {
             trees_[key(x, z)] = sim.builtThings().back();
             if (const auto recording = timeline()) {
                 Standing now;
-                if (auto r = refOf(sim, city, sim.builtThings().back())) now.emplace(sim.builtThings().back(), std::move(*r));
+                if (auto ref = refOf(sim, city, sim.builtThings().back())) now.emplace(sim.builtThings().back(), std::move(*ref));
                 recordAdded(*recording, sim, now, sim.builtThings().back());
             }
             changed = true;

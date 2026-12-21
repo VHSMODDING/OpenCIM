@@ -42,9 +42,9 @@ inline SavedWorld readWorld(ByteReader& r, bool dynamicFlights = false) {
         v.route.resize(route);
         for(auto& key:v.route) for(auto& value:key) value=number();
         if (dynamicFlights) {
-            const auto count = r.u32();
-            if ((count && count != route) || count > r.remaining() / 8) throw FormatError("grid: invalid private flight route");
-            for (std::uint32_t j = 0; j < count; ++j) {
+            const auto dynamicCount = r.u32();
+            if ((dynamicCount && dynamicCount != route) || dynamicCount > r.remaining() / 8) throw FormatError("grid: invalid private flight route");
+            for (std::uint32_t j = 0; j < dynamicCount; ++j) {
                 const float length = number(), speed = number();
                 if (length < 0 || speed < 0 || (length == 0) != (speed == 0) || (length > 0 && kind != 2))
                     throw FormatError("grid: invalid private flight segment");

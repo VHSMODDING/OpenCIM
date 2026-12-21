@@ -3449,17 +3449,17 @@ void Simulation::findEntrances() {
         up.y = 0;
         up = normalize(up);
         // The entrance whose foot is nearest the top of the flight.
-        Stairs* entrance = nullptr;
+        Stairs* nearestEntrance = nullptr;
         for (Stairs& st : stairs_)
             if (!st.points.empty() && st.points.back().y > chain.back().y - 3 &&
                 flatDistance(st.points.back(), chain.back()) < 35 &&
-                (!entrance || flatDistance(st.points.back(), chain.back()) < flatDistance(entrance->points.back(), chain.back())))
-                entrance = &st;
-        if (!entrance) continue;
+                (!nearestEntrance || flatDistance(st.points.back(), chain.back()) < flatDistance(nearestEntrance->points.back(), chain.back())))
+                nearestEntrance = &st;
+        if (!nearestEntrance) continue;
         const Vec3 top = chain.back() + up * 3.0f + Vec3{0, 1.5f, 0};
-        entrance->points.push_back({top.x, top.y, top.z});
-        for (std::size_t i = chain.size(); i-- > 0;) entrance->points.push_back(chain[i]);
-        entrance->points.push_back(chain.front() - up * 2.0f);
+        nearestEntrance->points.push_back({top.x, top.y, top.z});
+        for (std::size_t i = chain.size(); i-- > 0;) nearestEntrance->points.push_back(chain[i]);
+        nearestEntrance->points.push_back(chain.front() - up * 2.0f);
     }
     // A monorail station (Tokyo's mono-station.script): one flight of stairs
     // (stairs_mono) from the street up to its platforms. People climb it

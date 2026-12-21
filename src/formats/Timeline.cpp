@@ -140,14 +140,14 @@ public:
 
     /// Removes an item with what belongs to it (*assumed*: rails on a road go with it).
     /// `taken`: something new takes its place.
-    void remove(std::uint32_t i, bool taken = false) {
+    void remove(std::uint32_t i, bool replaced = false) {
         if (!alive_[i]) return;
         alive_[i] = false;
         const GridMap::Item& item = map_.items[i];
-        if (taken)
-            this->taken.push_back({map_.names[item.name], static_cast<std::int16_t>(item.x), item.height, static_cast<std::int16_t>(item.z), item.rotation, item.flags & kPart});
+        if (replaced)
+            taken.push_back({map_.names[item.name], static_cast<std::int16_t>(item.x), item.height, static_cast<std::int16_t>(item.z), item.rotation, item.flags & kPart});
         if (const auto it = children_.find(i); it != children_.end())
-            for (const std::uint32_t c : it->second) remove(c, taken);
+            for (const std::uint32_t c : it->second) remove(c, replaced);
     }
 
     /// Drops the removed items for good; parents and saved lines follow.
@@ -227,14 +227,14 @@ public:
     bool settle(std::uint32_t added) {
         if (!rules_.meet) return true;
         const std::uint32_t whole = root(added);
-        std::vector<std::uint32_t> taken;
+        std::vector<std::uint32_t> displaced;
         bool leftOut = false;
         forBlocks(added, [&](std::vector<std::uint32_t>& block) {
             for (const std::uint32_t i : block) {
                 if (leftOut || !alive_[i] || i == added || root(i) == whole) continue;
                 const Timeline::Meeting m = rules_.meet(map_, i, added);
-                if (m == Timeline::Meeting::TakesPlace) taken.push_back(root(i));
-                if (m == Timeline::Meeting::Hides) taken.push_back(i);
+                if (m == Timeline::Meeting::TakesPlace) displaced.push_back(root(i));
+                if (m == Timeline::Meeting::Hides) displaced.push_back(i);
                 leftOut = m == Timeline::Meeting::LeftOut;
             }
         });
@@ -242,7 +242,7 @@ public:
             remove(added);
             return false;
         }
-        for (const std::uint32_t i : taken) remove(i, true);
+        for (const std::uint32_t i : displaced) remove(i, true);
         return true;
     }
 

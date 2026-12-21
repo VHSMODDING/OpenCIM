@@ -252,8 +252,10 @@ void RoadNetwork::addStopSites(std::size_t firstSegment, Vec3 position, float ya
         site.yaw = along > 0 ? yaw : yaw + kPi;
         const float c = std::cos(site.yaw), s = std::sin(site.yaw);
         site.position = position + Vec3{side.x * c + side.z * s, 0, side.z * c - side.x * s};
-        // On a slope the tile's origin is not at the height of its middle.
-        site.position.y = std::max(position.y, before.to.y + 0.2f);
+        // On a slope the tile's origin is not at the height of its middle. The
+        // pavement is 0.2 m above the lanes of a road; those of rails are at
+        // its height already (the saved maps' tram stops stand there).
+        site.position.y = tram ? before.to.y : std::max(position.y, before.to.y + 0.2f);
         stopSites_.push_back(site);
     }
 }
@@ -512,6 +514,64 @@ void RoadNetwork::connect() {
                     }
         if (site.alternative != kNone) tramAlternatives_.insert(k);
     }
+    findCrossings();
+}
+
+void RoadNetwork::findCrossings() {
+    // Rails lie on a street as pieces of their own: neither script names the
+    // other's lanes. Those that come within a car's width of each other
+    // without going the same way cannot be used at once. Along the same way
+    // the vehicles follow each other instead (Traffic::besideGap).
+    constexpr float kWidth = 1.6f, kStep = 1.0f, kCell = 2.0f, kSameWay = 0.95f;
+    struct Point { Vec3 at, way; std::uint32_t lane; };
+    const auto cellOf = [](float v) { return static_cast<std::int32_t>(std::floor(v / kCell)); };
+    const auto key = [](std::int32_t x, std::int32_t z) { return static_cast<std::uint64_t>(static_cast<std::uint32_t>(x)) << 32 | static_cast<std::uint32_t>(z); };
+    for (Lane& l : lanes_) l.firstCrossing = l.crossingCount = 0;
+    crossings_.clear();
+    std::unordered_map<std::uint64_t, std::vector<Point>> rails;
+    const auto along = [&](std::uint32_t i, const auto& visit) {
+        const Segment& s = segments_[i];
+        const int n = std::max(1, static_cast<int>(std::ceil(s.length / kStep)));
+        for (int k = 0; k <= n; ++k) {
+            const float at = s.length * static_cast<float>(k) / static_cast<float>(n);
+            visit(position(i, at), direction(i, at));
+        }
+    };
+    for (std::uint32_t i = 0; i < segments_.size(); ++i)
+        if (segments_[i].way == Tram && !lanes_[segments_[i].lane].removed)
+            along(i, [&](Vec3 p, Vec3 way) { rails[key(cellOf(p.x), cellOf(p.z))].push_back({p, way, segments_[i].lane}); });
+    if (rails.empty()) return;
+    std::vector<std::pair<std::uint32_t, std::uint32_t>> pairs;
+    for (std::uint32_t i = 0; i < segments_.size(); ++i) {
+        const Segment& s = segments_[i];
+        if (s.way != Road || lanes_[s.lane].removed) continue;
+        // Most streets have no rails: look at the segment's own cells first.
+        const auto first = cellOf(std::min(s.from.x, s.to.x) - 2), last = cellOf(std::max(s.from.x, s.to.x) + 2);
+        const auto top = cellOf(std::min(s.from.z, s.to.z) - 2), bottom = cellOf(std::max(s.from.z, s.to.z) + 2);
+        bool any = false;
+        for (auto x = first; x <= last && !any; ++x)
+            for (auto z = top; z <= bottom && !any; ++z) any = rails.contains(key(x, z));
+        if (!any) continue;
+        along(i, [&](Vec3 p, Vec3 way) {
+            for (int dx = -1; dx <= 1; ++dx)
+                for (int dz = -1; dz <= 1; ++dz) {
+                    const auto it = rails.find(key(cellOf(p.x) + dx, cellOf(p.z) + dz));
+                    if (it == rails.end()) continue;
+                    for (const Point& r : it->second)
+                        if (flatDistance(p, r.at) < kWidth && std::abs(p.y - r.at.y) < 1.5f && way.x * r.way.x + way.z * r.way.z < kSameWay) {
+                            pairs.emplace_back(s.lane, r.lane);
+                            pairs.emplace_back(r.lane, s.lane);
+                        }
+                }
+        });
+    }
+    std::sort(pairs.begin(), pairs.end());
+    pairs.erase(std::unique(pairs.begin(), pairs.end()), pairs.end());
+    for (const auto& [lane, other] : pairs) {
+        Lane& l = lanes_[lane];
+        if (!l.crossingCount++) l.firstCrossing = static_cast<std::uint32_t>(crossings_.size());
+        crossings_.push_back(other);
+    }
 }
 
 RoadNetwork RoadNetwork::build(const Vfs& vfs, const City& city) {
@@ -519,10 +579,10 @@ RoadNetwork RoadNetwork::build(const Vfs& vfs, const City& city) {
     std::unordered_map<const ObjectDef*, std::vector<TileLane>> tiles, access;
     std::vector<std::uint32_t> roadSegments;
     std::vector<std::pair<std::uint32_t, bool>> garageConnections;
-    const bool savedTraffic = !city.map.nativeVehicles.empty() || !city.map.drivers.empty();
+    const bool roadAccess = city.map.usesRoadAccess();
     for (const Placement& p : city.placements) {
-        const bool garage = savedTraffic && (p.def->name == "pgarage" || p.def->name == "pgarageb");
-        const bool roadProp = savedTraffic && (p.def->name == "station-road" || p.def->name == "army-gate" || p.def->name.starts_with("lombard-street-"));
+        const bool garage = roadAccess && (p.def->name == "pgarage" || p.def->name == "pgarageb");
+        const bool roadProp = roadAccess && (p.def->name == "station-road" || p.def->name == "army-gate" || p.def->name.starts_with("lombard-street-"));
         if ((!garage && !roadProp && !isCarRoad(*p.def) && !isTramTrack(*p.def) && !isMetroTrack(*p.def) && !isMonorail(*p.def) && !isDockPlatform(*p.def) && !isHeliport(*p.def)) ||
             p.def->generatedDiagonal)
             continue;
@@ -540,7 +600,7 @@ RoadNetwork RoadNetwork::build(const Vfs& vfs, const City& city) {
                     it->second.insert(it->second.end(), exits.begin(), exits.end());
                 } else {
                     it->second = tileLanes(nodes, code);
-                    if (savedTraffic && (isCarRoad(*p.def) || roadProp)) {
+                    if (roadAccess && (isCarRoad(*p.def) || roadProp)) {
                         auto starts = tileLanes(nodes, code, "s-");
                         auto ends = tileLanes(nodes, code, "e-");
                         auto& extra = access[p.def];

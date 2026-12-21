@@ -214,6 +214,7 @@ EmitterDef ParticleEmitter::def() const {
         d.additive = blend == 2 || blend == 4; // BLEND_ADDITIVE, BLEND_ADDITIVE_ALPHA
     }
     if (const auto it = props.find("autoemit"); it != props.end()) d.autoemit = it->second.truthy();
+    if (const auto it = props.find("conditions"); it != props.end()) d.conditions = static_cast<std::uint32_t>(it->second.toInt());
     d.visible = visible;
     d.growth = growth_;
     d.growFrom = growFrom_;

@@ -54,9 +54,12 @@ The loader appends each day to a list. `applyChanges(from, to, ahead, conflicts)
 and applies each day's groups from the last one, each group from its last action. Days beyond the last one the city may
 reach are cut off.
 
-- **Adding** places the item. A road or a building takes away what it overlaps; the timelines remove the other objects
-  themselves, while the trees of the maps were drawn again since and are not always the ones the timelines name, so
-  OpenCiM only takes away the trees under it (within 256 height units).
+- **Adding** places the item, then looks at everything in conflict with it (`FUN_100ea530`, the rule of the construction
+  tools). Item types 1 to 18 (roads, rails, stations, docks) and 20 (buildings) take the place of it all: the whole each
+  conflicting part belongs to is demolished, and so is the same object at the same place. The timelines count on this:
+  they do not name what goes. Demolishing is the bulldozer's action (`FUN_100ec260`), so the roads that led there are closed.
+  Any other item (props, trees,
+  the runways) in conflict is taken back instead, except over optional ones (most trees): those are hidden.
 - **Removing** takes the item away with the items that hang on it (*assumed*: the rails on a road go with it).
 - **Water**: the cell gets the value when one of its corners is below -0x140.
 - **Ground brush**: weight `(sin((t + 0.5) pi) + 1) / 2`, `t` the squared distance over the squared radius, the cells on
@@ -105,7 +108,8 @@ the actions' own functions:
 `City::load(vfs, map, day)` applies the days up to the start before the city is built: that is how a scenario finds the
 markers it looks for (`findItem("$college")`). During the game, `Simulation::applyTimeline` applies each new day: what
 comes is laid as the player's own pieces are, without paying, and what goes is taken away as with the bulldozer; the stops
-of the player on it go too and fire `forcedDemolish`. Conflicts are looked for among the removals only (*assumed*).
+of the player on it go too and fire `forcedDemolish`. Conflicts are looked for among the removals and
+what the new roads and buildings take the place of; the player's own pieces and stops there go too.
 During the game, the ground brush, water and flags are left out, and new buildings get no residents nor jobs until the game
 is loaded again.
 

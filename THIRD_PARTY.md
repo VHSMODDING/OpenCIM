@@ -10,8 +10,8 @@ The repository contains none of this code. CMake downloads it, or uses the syste
 | [zlib](https://github.com/madler/zlib) | system, or 1.3.2 | zlib | Decompression |
 | [doctest](https://github.com/doctest/doctest) | 2.5.3 | MIT | Tests only |
 
-All of these licences are compatible with the GPL version 3. Binary packages must include the licence texts of SDL,
-Dear ImGui and zlib.
+All of these licences are compatible with the GPL version 3. Binary packages include the licence texts of SDL,
+Dear ImGui, miniaudio and zlib in `third-party-licenses/`.
 
 The text of [LICENSE](LICENSE) comes from gnu.org. No file or code of the original game is included. The only artwork from it is its icon, in
 `src/app/assets` (`opencim.ico` from `Cities In Motion.exe`, `opencim.icns` from its Steam shortcut).

@@ -528,3 +528,73 @@ lacunes restantes autour de certaines routes sont comblées au rendu seulement
 lorsque la profondeur est encore celle du ciel, en préservant les ouvertures
 souterraines. Les captures de la périphérie parisienne ont été comparées
 avant et après. La suite unitaire et sept tests d'installation passent.
+
+### Reprise du réseau routier et des passants de Londres
+
+Un réseau créé sans voies d'accès aux garages les ajoutait au rechargement
+dès qu'un conducteur était enregistré. La géométrie des trottoirs changeait
+et seuls 762 des 1 233 passants décoratifs étaient restaurés. Les sauvegardes
+conservent maintenant le mode de construction du réseau (`0x4f435709`).
+Les anciennes sauvegardes sans cette information restent lisibles avec la
+règle précédente.
+
+Le test londonien conserve le même nombre de segments du réseau et les
+1 233 passants, avec leur modèle, leur position, leur numéro et leur phase
+d'animation. Les deux tests ciblés passent (5 814 assertions), de même que
+les 153 tests unitaires. L'objectif final de Berlin a également été rejoué
+avec 135 arrivées effectives et 25 935,40 en trésorerie, puis repris jusqu'au
+scénario suivant (319 assertions).
+
+La reprise des états natifs de Berlin et Londres conserve également le nombre
+de segments du réseau (1 121 496 assertions). Un second passage du scénario
+final de Berlin réussit après correction, avec 130 arrivées de voyageurs.
+
+### Objectifs de politique tarifaire et salariale
+
+Trois objectifs supplémentaires sont réalisés par les fonctions du panneau
+de politique de la société : baisse des cinq tarifs de Vienne (`s09_task08`),
+baisse des quatre tarifs de Berlin (`s12_task19`) et augmentation des salaires
+des quatre catégories d'employés (`s12_task22`). Les tarifs et salaires sont
+contrôlés avant de vérifier l'acceptation des objectifs par les scripts.
+Le test des douze scénarios passe 601 assertions : 194 tâches démarrées,
+173 conditions contrôlées, 45 objectifs de desserte, huit de nombre de lignes,
+dix de trésorerie et trois achats de modèles précis, en plus des autres
+objectifs déjà validés. Cinq objectifs de nouvelles lignes à Helsinki et
+Amsterdam nécessitent encore la construction de leurs infrastructures.
+
+### Licences des paquets binaires
+
+Les textes de licence de SDL, Dear ImGui, miniaudio et zlib sont rassemblés
+à la configuration CMake et inclus dans les paquets macOS, Windows et Linux.
+Le texte zlib est celui de la bibliothèque téléchargée ou de l'en-tête
+du système. L'installation CMake locale et l'ajout des quatre textes à une
+archive ZIP macOS ont été vérifiés. Les paquets signés et les installations
+sur les autres plateformes restent à valider.
+
+### Circulation et reprise des 32 cartes natives
+
+La première relance de la suite intégrale passe 87 des 89 tests d'installation.
+Le test de reprise directe parcourait aussi une sauvegarde OpenCiM montée
+par le test de Berlin précédent. Il se limite désormais aux cartes installées.
+Exécutés dans cet ordre, les deux tests passent 285 194 assertions, avec
+25 631 conducteurs, 30 arrivées garées, 16 411 véhicules stationnés, 407 trains,
+301 bateaux et 51 avions repris sur les 32 cartes natives.
+
+À Vienne, sept conducteurs restaient immobilisés, notamment derrière une
+voiture effectuant un changement de voie et un camion de pompiers à l'arrêt.
+Les conducteurs ordinaires peuvent maintenant rechercher un détour lorsque
+la file reste bloquée entre deux carrefours. Deux voitures restent immobilisées
+sur 280 dans le test existant, contre sept sur 318 avant correction. Les tests
+de densité et de chevauchement passent avec leurs seuils précédents, dont
+zéro chevauchement ferroviaire ou aérien sur les trois villes contrôlées.
+
+La seconde validation par lots retrouve les 32 paquets natifs par le menu.
+Le changement de circulation a nécessité un second bus sur chaque
+desserte universitaire de Vienne : avec deux bus par ligne, les dix arrivées
+sont de nouveau atteintes dans le temps de simulation initial. Le test des
+douze scénarios passe 617 assertions. Les cinq tests ciblés de reprise et de
+circulation passent 1 128 497 assertions, et les 153 tests unitaires passent
+132 243 assertions. Des travaux parallèles sur les arrêts en pente ont modifié
+la suite pendant ces validations ; leurs deux nouveaux tests passent 304
+assertions. Une relance intégrale sur l'ensemble des travaux réunis reste à
+effectuer.

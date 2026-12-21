@@ -902,6 +902,15 @@ void Transit::step(float seconds, Traffic& traffic) {
         for (Vehicle& v : l.vehicles) {
             if (v.broken > 0) v.broken = std::max(0.0f, v.broken - seconds);
             if (const Traffic::Car* car = traffic.find(v.car)) {
+                if (car->crashed) {
+                    // A wreck stands 60 s, then the line takes it away and it
+                    // sets out again as a new one does.
+                    if (!car->kept && car->waiting >= Traffic::kLineWreckSeconds) {
+                        v.failing = false;
+                        withdraw(v, traffic);
+                    }
+                    continue;
+                }
                 v.metres += static_cast<double>(car->speed * seconds);
                 // Only a moving vehicle breaks down.
                 const float chance = realisticWear_ ? realisticBreakdownChance(v.condition, v.upkeep < 0 ? 50.0f : v.upkeep) : breakdownChance(v.condition);

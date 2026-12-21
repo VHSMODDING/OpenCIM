@@ -41,7 +41,7 @@ The active completion checklist is in [Stabilisation before 1.0](docs/STABILIZAT
   - [x] Single scenarios and the campaign start from the game's menus
   - [x] A finished scenario leads to the next one of the campaign (Berlin final objective reached through gameplay, saved, resumed and followed by scenario 2)
   - [x] The city grows with its timeline (`.timeline`) at the start and during the game
-  - [ ] Every objective of the scenarios checked by playing: each task starts and its condition is checked without a script error; Berlin transport, interconnected lines, modernization, fleet petitions and the final passenger-and-cash objective completed; scenario 4 wage and vehicle-sale objectives completed; 45 pure road-route objectives and eight line-count objective instances also fulfilled by building lines; ten cash-balance objectives fulfilled with company funds and bank loans; three additional model-specific fleet petitions fulfilled through the original shop and calendar; Vienna student-arrival objective fulfilled with ten actual arrivals; other objectives still need gameplay verification
+  - [ ] Every objective of the scenarios checked by playing: each task starts and its condition is checked without a script error; Berlin transport, interconnected lines, modernization, fleet petitions and the final passenger-and-cash objective completed; scenario 4 wage and vehicle-sale objectives completed; 45 pure road-route objectives and eight line-count objective instances also fulfilled by building lines; ten cash-balance objectives fulfilled with company funds and bank loans; three additional model-specific fleet petitions fulfilled through the original shop and calendar; Vienna student-arrival objective fulfilled with ten actual arrivals; Vienna scenario 9 and Berlin scenario 12 fare-reduction objectives and scenario 12 wage-rise objective completed through the original company policy panel; other objectives still need gameplay verification
   - [ ] Original saved games with their passengers, citizens and vehicles under way: all 32 installed native save packages load via the game menu; direct import restores 25,661/25,661 driving-state records (25,631 moving, 30 parked arrivals), 16,411/16,411 parked vehicles, 407/407 trains, 301/301 boats and 51/51 aircraft; native ownership, parking, car-access walks, water routes, dynamic flight geometry and both native helicopters supported; all recorded autonomous train and aircraft route references matched; complete interoperability remains open
   - [x] Map editor (`editor.script`)
     - [x] Stage 1: new map, buildings, props and markers (with their turns and "b" models), bulldozer, renaming, saving (`.grid`, `.dds`, `.scenario`), loading, save and play
@@ -60,7 +60,7 @@ The active completion checklist is in [Stabilisation before 1.0](docs/STABILIZAT
   - [x] A right click on the city lets go of what is selected
   - [x] Fires as in the original: buildings catch fire at the engine's rate, burn 120 s with the fire object's flames, sparks, smoke and crackling, fire engines of the era stand in the nearest streets, the news ticker and the year's count of fires
 - [ ] **1.0**: complete game, stable modding interface
-- [ ] **Later: free road building in the map editor** (as the editor of Pfahli's OpenCiM, written again for this engine)
+- [ ] **Later: free road building in the map editor**
   - [ ] Curved small roads: straight, curved and freehand modes, snapping to dead ends, saved in the map
   - [ ] Car lanes and pedestrians on curves
   - [ ] Junctions at any angle

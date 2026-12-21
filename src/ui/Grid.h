@@ -86,6 +86,8 @@ public:
     Vec3 toMap(Vec3 p) const;
     /// The particle emitters of the fire object's script (fire-medium.script).
     std::vector<EmitterDef> fireEffect() const;
+    /// The smoke of a wreck of that model: the emitters its script has for GRIDVEHICLE_CRASHED.
+    std::vector<EmitterDef> wreckEffect(const std::string& model) const;
     /// What getGridObject gives for a type, or null.
     Value type(const std::string& name) const;
     /// The name of a type given as its object or as text.

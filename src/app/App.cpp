@@ -343,6 +343,7 @@ void App::openMap(const std::string& path) {
         std::vector<CityRenderer::AgentKind> kinds;
         for (const Simulation::Kind& k : simulation_->kinds()) kinds.push_back({k.def, k.walk ? &*k.walk : nullptr, k.fixed, k.motion.get(), k.mesh.get()});
         renderer_->setAgentKinds(kinds);
+        sceneKinds_ = kinds.size();
         lines_.reset();
         showAgents();
         title_ = path;
@@ -408,6 +409,13 @@ void App::showAgents() {
     simulation_->settleGround(*city_);
     showChanges(*city_, *simulation_);
     const auto preview = lines_.preview(*simulation_);
+    // A stop bent to its slope or a tram crossover brings a model of its own.
+    if (sceneKinds_ != simulation_->kinds().size()) {
+        std::vector<CityRenderer::AgentKind> kinds;
+        for (const Simulation::Kind& k : simulation_->kinds()) kinds.push_back({k.def, k.walk ? &*k.walk : nullptr, k.fixed, k.motion.get(), k.mesh.get()});
+        renderer_->setAgentKinds(kinds);
+        sceneKinds_ = kinds.size();
+    }
     if (!preview) return renderer_->setAgents(simulation_->agents());
     std::vector<Agent> agents = simulation_->agents();
     agents.push_back(*preview);
@@ -655,6 +663,7 @@ void App::stepParticles(float seconds) {
     const auto grid = ui_ ? ui_->grid() : nullptr;
     if (!grid || !grid->city() || !grid->simulation()) {
         fireParticles_.clear();
+        wreckParticles_.clear();
         return;
     }
     const auto& fires = grid->simulation()->fires();
@@ -665,6 +674,13 @@ void App::stepParticles(float seconds) {
     std::vector<ParticleField::Site> sites;
     for (const Simulation::Fire& f : fires) sites.push_back({f.id, f.position, kPi}); // placed unturned: yaw pi, as placeItem
     fireParticles_.update(sites, grid->timeSpeed() > 0 ? seconds : 0.0f);
+    // The wrecks smoke: the scripts give every vehicle the same emitter for it.
+    const auto wrecks = grid->simulation()->wrecks();
+    if (wreckParticles_.empty() && !wrecks.empty())
+        if (const ObjectDef* def = grid->simulation()->kinds()[wrecks.front().kind].def) wreckParticles_.setEffect(grid->wreckEffect(def->name));
+    sites.clear();
+    for (const auto& w : wrecks) sites.push_back({w.id, w.position, w.yaw});
+    wreckParticles_.update(sites, grid->timeSpeed() > 0 ? seconds : 0.0f);
 }
 
 bool App::drawUiScene(int pixelsW, int pixelsH, float seconds) {
@@ -698,7 +714,15 @@ bool App::drawUiScene(int pixelsW, int pixelsH, float seconds) {
     } else {
         renderer_->setAgents(grid->simulation()->agents());
     }
-    renderer_->setParticles(fireParticles_.particles(), fireParticles_.emitters());
+    std::vector<Particle> particles = fireParticles_.particles();
+    std::vector<ParticleField::Flat> emitters = fireParticles_.emitters();
+    const auto after = static_cast<std::uint16_t>(emitters.size());
+    for (Particle p : wreckParticles_.particles()) {
+        p.emitter = static_cast<std::uint16_t>(p.emitter + after);
+        particles.push_back(p);
+    }
+    emitters.insert(emitters.end(), wreckParticles_.emitters().begin(), wreckParticles_.emitters().end());
+    renderer_->setParticles(particles, emitters);
     Camera camera;
     camera.target = view->target;
     camera.pitch = view->tilt;
@@ -1299,6 +1323,10 @@ int App::takeScreenshot() {
             else log::info("rails: " + std::to_string(simulation_->railPieces()) + " pieces");
         }
         for (const std::string& order : options_.metro) buildMetro(order);
+        for (std::size_t i = 0; i + 3 < options_.stops.size(); i += 4) {
+            const std::uint32_t site = simulation_->stopSiteAt({options_.stops[i], 0, options_.stops[i + 1]}, static_cast<int>(options_.stops[i + 2]));
+            if (site == Transit::kNone || !simulation_->placeStop(site, static_cast<std::uint8_t>(options_.stops[i + 3]), "Stop")) log::warning("no stop fits there");
+        }
         // What was just built may bring models the renderer has not had yet.
         std::vector<CityRenderer::AgentKind> kinds;
         for (const Simulation::Kind& k : simulation_->kinds()) kinds.push_back({k.def, k.walk ? &*k.walk : nullptr, k.fixed, k.motion.get(), k.mesh.get()});

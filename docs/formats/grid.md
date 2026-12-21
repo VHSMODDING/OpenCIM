@@ -831,6 +831,12 @@ random generator states. Version 3 also records the citizen clock mode, date
 and day duration so that a restored realistic-time schedule retains its timers.
 Versions 1 and 2 continue to be readable.
 
+Root chunk `0x4f435709`, version 1, stores a u32 flag indicating whether
+the road network includes garage and road access lanes. This preserves the
+same road and pavement layout after reloading, even when the number of active
+drivers changes. Files without this chunk retain the previous inference from
+original vehicle records or saved drivers.
+
 Line child chunk `0x4f435302`, version 1, stores the closed and service-open
 flags, whether the fare is explicitly set, u64 passenger and transfer counts,
 f64 cumulative waiting time, then per-stop counts and waiting time. Each stop

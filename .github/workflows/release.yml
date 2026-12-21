@@ -77,10 +77,12 @@ jobs:
           version="${TAG#v}"
           app=dist/OpenCiM.app
           if [[ ! -d "$app" ]]; then
+            for notice in SDL DearImGui miniaudio zlib; do test -s "build/third-party-licenses/$notice.txt"; done
             mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
             cp build/opencim build/opencim-cli "$app/Contents/MacOS/"
             cp -R content "$app/Contents/Resources/content"
             cp src/app/assets/opencim.icns "$app/Contents/Resources/OpenCiM.icns"
+            cp -R build/third-party-licenses dist/
           fi
           cat > "$app/Contents/Info.plist" <<EOF
           <?xml version="1.0" encoding="UTF-8"?>
@@ -159,6 +161,9 @@ jobs:
           ditto -c -k --sequesterRsrc --keepParent OpenCiM.app "../OpenCiM-${version}-macOS-${MAC_PACKAGE}.zip"
           cd ..
           zip -j "OpenCiM-${version}-macOS-${MAC_PACKAGE}.zip" dist/README.md dist/LICENSE dist/THIRD_PARTY.md
+          if [[ -d dist/third-party-licenses ]]; then
+            (cd dist && zip -r "../OpenCiM-${version}-macOS-${MAC_PACKAGE}.zip" third-party-licenses)
+          fi
       - uses: actions/upload-artifact@v4
         with:
           name: macos-${{ matrix.arch }}
@@ -182,10 +187,16 @@ jobs:
         run: |
           $version = $env:TAG.TrimStart('v')
           $dir = "dist/OpenCiM-$version"
+          foreach ($notice in "SDL", "DearImGui", "miniaudio", "zlib") {
+            if (!(Test-Path "build/third-party-licenses/$notice.txt") -or (Get-Item "build/third-party-licenses/$notice.txt").Length -eq 0) {
+              throw "Missing dependency licence: $notice"
+            }
+          }
           New-Item -ItemType Directory -Force $dir | Out-Null
           Copy-Item build/Release/opencim.exe, build/Release/opencim-cli.exe $dir
           Copy-Item -Recurse content "$dir/content"
           Copy-Item README.md, LICENSE, THIRD_PARTY.md $dir
+          Copy-Item -Recurse build/third-party-licenses $dir
           Compress-Archive -Path $dir -DestinationPath "OpenCiM-$version-Windows-x64.zip"
       - uses: actions/upload-artifact@v4
         with:
@@ -217,9 +228,11 @@ jobs:
         run: |
           version="${TAG#v}"
           dir="dist/OpenCiM-$version"
+          for notice in SDL DearImGui miniaudio zlib; do test -s "build/third-party-licenses/$notice.txt"; done
           mkdir -p "$dir"
           cp build/opencim build/opencim-cli README.md LICENSE THIRD_PARTY.md "$dir/"
           cp -R content "$dir/content"
+          cp -R build/third-party-licenses "$dir/"
           tar -czf "OpenCiM-$version-Linux-x64.tar.gz" -C dist "OpenCiM-$version"
           tar -tzf "OpenCiM-$version-Linux-x64.tar.gz" >/dev/null
       - uses: actions/upload-artifact@v4

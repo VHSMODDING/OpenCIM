@@ -29,6 +29,8 @@ Usage: opencim [options]
   --benchmark         time the drawing of --map at several heights, then exit
   --graphics LIST     settings for screenshots and benchmarks instead of the default ones, such as
                       "$shadows = 0; $antialiasing = 2; $lightModels = false; $renderScale = 75;"
+  --stops LIST        x,z,way,look,...: build stops at these points first, after the rails
+                      (way 0 bus, 1 tram; look 0 to 2) (screenshots)
   --rails LIST        x,z,x,z...: lay tram rails between these points first (screenshots)
   --original-ui       start in the game's own interface (menus run by its scripts)
   --ui-actions LIST   with --original-ui and --screenshot: ';' between actions,
@@ -68,10 +70,11 @@ int main(int argc, char** argv) {
             }
         }
         else if (a == "--simulate") options.simulate = std::atoi(value().c_str());
-        else if (a == "--rails") {
+        else if (a == "--rails" || a == "--stops") {
+            auto& numbers = a == "--rails" ? options.rails : options.stops;
             const std::string list = value();
             for (std::size_t at = 0; at < list.size();) {
-                options.rails.push_back(std::strtof(list.c_str() + at, nullptr));
+                numbers.push_back(std::strtof(list.c_str() + at, nullptr));
                 const std::size_t comma = list.find(',', at);
                 at = comma == std::string::npos ? list.size() : comma + 1;
             }

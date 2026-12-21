@@ -91,12 +91,13 @@ Timeline::Action readAction(std::uint32_t type, ByteReader r) {
 /// The map's items as the actions find them: by cell, those still there.
 class Items {
 public:
-    explicit Items(GridMap& map) : map_(map), alive_(map.items.size(), true) {
+    Items(GridMap& map, const Timeline::Rules& rules) : map_(map), rules_(rules), alive_(map.items.size(), true) {
         for (std::size_t i = 0; i < map.names.size(); ++i) names_.emplace(map.names[i], static_cast<std::uint16_t>(i));
         if (map.labels.size() != map.items.size()) map.labels.resize(map.items.size());
         for (std::size_t i = 0; i < map.items.size(); ++i) byCell_[key(map.items[i].x, map.items[i].z)].push_back(static_cast<std::uint32_t>(i));
         for (std::size_t i = 0; i < map.items.size(); ++i)
             if (map.items[i].parent) children_[map.items[i].parent - 1].push_back(static_cast<std::uint32_t>(i));
+        for (std::size_t i = 0; i < map.items.size(); ++i) index(static_cast<std::uint32_t>(i));
     }
 
     /// The item an action names: same object, cell and rotation; with `exact`, also
@@ -133,15 +134,20 @@ public:
         alive_.push_back(true);
         byCell_[key(item.x, item.z)].push_back(index);
         if (parent) children_[*parent].push_back(index);
+        this->index(index);
         return index;
     }
 
     /// Removes an item with what belongs to it (*assumed*: rails on a road go with it).
-    void remove(std::uint32_t i) {
+    /// `taken`: something new takes its place.
+    void remove(std::uint32_t i, bool taken = false) {
         if (!alive_[i]) return;
         alive_[i] = false;
+        const GridMap::Item& item = map_.items[i];
+        if (taken)
+            this->taken.push_back({map_.names[item.name], static_cast<std::int16_t>(item.x), item.height, static_cast<std::int16_t>(item.z), item.rotation, item.flags & kPart});
         if (const auto it = children_.find(i); it != children_.end())
-            for (const std::uint32_t c : it->second) remove(c);
+            for (const std::uint32_t c : it->second) remove(c, taken);
     }
 
     /// Drops the removed items for good; parents and saved lines follow.
@@ -215,40 +221,57 @@ public:
 
     bool knows(const std::string& name) const { return names_.count(name) != 0; }
 
-    /// FUN_10105a50: a new road or building takes the place of what it overlaps
-    /// (FUN_100ea530). Only trees are taken away here: the timelines remove the
-    /// rest themselves, while the trees of the maps were drawn again since.
-    void clearTrees(std::uint32_t added, const Timeline::Shapes& shapes) {
-        const GridMap::Item& item = map_.items[added];
-        const auto shape = shapes(map_.names[item.name]);
-        if (!shape || (shape->kind != Timeline::Shape::Way && shape->kind != Timeline::Shape::Building)) return;
-        const auto [w, l] = cells(*shape, item.rotation);
-        for (int z = item.z - 1; z < item.z + l; ++z)
-            for (int x = item.x - 1; x < item.x + w; ++x) {
-                const auto it = byCell_.find(key(static_cast<std::uint16_t>(x), static_cast<std::uint16_t>(z)));
-                if (it == byCell_.end()) continue;
-                for (const std::uint32_t i : it->second) {
-                    if (!alive_[i] || i == added) continue;
-                    const GridMap::Item& other = map_.items[i];
-                    const auto tree = shapes(map_.names[other.name]);
-                    if (!tree || tree->kind != Timeline::Shape::Tree || std::abs(other.height - item.height) > 256) continue;
-                    const auto [tw, tl] = cells(*tree, other.rotation);
-                    if (other.x < item.x + w && item.x < other.x + tw && other.z < item.z + l && item.z < other.z + tl) remove(i);
-                }
+    /// Looks for what stands where the item was added (FUN_10105a50): what it
+    /// takes the place of goes, with the whole it is a part of. False when the
+    /// item gives way instead, and is taken back.
+    bool settle(std::uint32_t added) {
+        if (!rules_.meet) return true;
+        const std::uint32_t whole = root(added);
+        std::vector<std::uint32_t> taken;
+        bool leftOut = false;
+        forBlocks(added, [&](std::vector<std::uint32_t>& block) {
+            for (const std::uint32_t i : block) {
+                if (leftOut || !alive_[i] || i == added || root(i) == whole) continue;
+                const Timeline::Meeting m = rules_.meet(map_, i, added);
+                if (m == Timeline::Meeting::TakesPlace) taken.push_back(root(i));
+                if (m == Timeline::Meeting::Hides) taken.push_back(i);
+                leftOut = m == Timeline::Meeting::LeftOut;
             }
+        });
+        if (leftOut) {
+            remove(added);
+            return false;
+        }
+        for (const std::uint32_t i : taken) remove(i, true);
+        return true;
     }
+
+    std::vector<Timeline::ItemRef> taken; ///< what settle() took away
 
 private:
     static std::uint32_t key(std::uint16_t x, std::uint16_t z) { return std::uint32_t(x) << 16 | z; }
-    static std::pair<int, int> cells(const Timeline::Shape& s, unsigned rotation) {
-        if (s.diagonal) return {s.width + s.length, s.width + s.length};
-        return rotation & 1 ? std::pair{s.length, s.width} : std::pair{s.width, s.length};
+    /// The item a part belongs to.
+    std::uint32_t root(std::uint32_t i) const {
+        while (map_.items[i].parent && (map_.items[i].flags & kPart)) i = map_.items[i].parent - 1;
+        return i;
+    }
+    /// The blocks of 16 cells an item touches, with the cells round it.
+    void forBlocks(std::uint32_t i, const auto& visit) {
+        const GridMap::Item& item = map_.items[i];
+        const auto [w, l] = rules_.extent(map_.names[item.name], item.rotation);
+        for (int z = std::max(0, item.z - 1) >> 4; z <= (item.z + l) >> 4; ++z)
+            for (int x = std::max(0, item.x - 1) >> 4; x <= (item.x + w) >> 4; ++x)
+                visit(blocks_[key(static_cast<std::uint16_t>(x), static_cast<std::uint16_t>(z))]);
+    }
+    void index(std::uint32_t i) {
+        if (rules_.extent) forBlocks(i, [i](std::vector<std::uint32_t>& block) { block.push_back(i); });
     }
 
     GridMap& map_;
+    const Timeline::Rules& rules_;
     std::vector<bool> alive_;
     std::unordered_map<std::string, std::uint16_t> names_;
-    std::unordered_map<std::uint32_t, std::vector<std::uint32_t>> byCell_;
+    std::unordered_map<std::uint32_t, std::vector<std::uint32_t>> byCell_, blocks_;
     std::unordered_map<std::uint32_t, std::vector<std::uint32_t>> children_;
 };
 
@@ -525,11 +548,11 @@ std::vector<std::pair<std::uint32_t, const Timeline::Action*>> Timeline::ordered
     return out;
 }
 
-Timeline::Report Timeline::apply(GridMap& map, std::uint32_t from, std::uint32_t to, const Shapes& shapes) const {
+Timeline::Report Timeline::apply(GridMap& map, std::uint32_t from, std::uint32_t to, const Rules& rules) const {
     Report report;
     const auto actions = ordered(from, to);
     if (actions.empty()) return report;
-    Items items(map);
+    Items items(map, rules);
     Brush brush(map);
     const auto miss = [&](const Action& a, const ItemRef& ref, std::uint32_t day) {
         ++report.missing;
@@ -551,9 +574,8 @@ Timeline::Report Timeline::apply(GridMap& map, std::uint32_t from, std::uint32_t
                 }
             }
             report.unknownNames += !items.knows(a->item.name);
-            const std::uint32_t added = items.add(a->item, parent);
-            if (shapes) items.clearTrees(added, shapes);
-            ++report.added;
+            if (items.settle(items.add(a->item, parent))) ++report.added;
+            else ++report.leftOut;
             break;
         }
         case Remove:
@@ -601,6 +623,7 @@ Timeline::Report Timeline::apply(GridMap& map, std::uint32_t from, std::uint32_t
         }
     }
     items.compact();
+    report.taken = std::move(items.taken);
     return report;
 }
 

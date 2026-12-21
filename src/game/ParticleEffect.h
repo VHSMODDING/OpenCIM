@@ -37,6 +37,7 @@ struct EmitterDef {
     /// `minOffTime` to `maxOffTime`; all 0: always on.
     float minOn = 0, maxOn = 0, minOff = 0, maxOff = 0;
     bool autoemit = false, visible = true;
+    std::uint32_t conditions = 0; ///< the vehicle's state it works in (GRIDVEHICLE_CRASHED), 0: always
     /// Emitters each particle carries (the children of an emittingParticleEmitter).
     std::vector<EmitterDef> carried;
 };

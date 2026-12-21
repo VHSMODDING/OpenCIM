@@ -50,6 +50,8 @@ std::uint32_t segmentAt(const RoadNetwork& n, float x, float z) {
     return 0;
 }
 
+Vec3 positionOf(const RoadNetwork& n, const Traffic::Car& c) { return n.position(c.path[c.at], c.s); }
+
 } // namespace
 
 TEST_SUITE("simulation") {
@@ -308,6 +310,220 @@ TEST_CASE("cars cross without touching and all arrive") {
     CHECK(arrived == 40);
     CHECK(traffic.cars().empty());
     CHECK(closest > 2.8f); // 4 m long cars, 2 m wide, crossing at a right angle
+}
+
+TEST_CASE("road and tram crossings remain protected during a long wait") {
+    RoadNetwork n;
+    for (const auto way : {RoadNetwork::Road, RoadNetwork::Tram}) {
+        const Vec3 direction = way == RoadNetwork::Road ? kEast : kSouth;
+        for (const auto& range : {std::pair{-90.0f, -50.0f}, std::pair{-50.0f, -6.0f}, std::pair{-6.0f, 6.0f}, std::pair{6.0f, 90.0f}}) {
+            RoadNetwork::TileLane lane;
+            const Vec3 a = direction * range.first, b = direction * range.second;
+            lane.points = {node("a", a.x, a.z, direction), node("b", b.x, b.z, direction)};
+            n.addTile({lane}, {}, 0, 8, way);
+        }
+    }
+    n.connect();
+    REQUIRE(n.lanes()[2].crossingCount > 0);
+    REQUIRE(n.lanes()[6].crossingCount > 0);
+    Traffic::Model car, tram;
+    car.units = {{0, 2, 2}};
+    tram.units = {{0, 8, 8}};
+    Traffic traffic(n, {car, tram}, 1);
+    REQUIRE(traffic.depart(1, 0, 0, 3, {1, 1, 1}));
+    for (int i = 0; i < 400 && positionOf(n, traffic.cars().front()).x < 2; ++i) traffic.step(0.05f);
+    const auto road = traffic.cars().front().id;
+    REQUIRE(positionOf(n, *traffic.find(road)).x >= 2);
+    // Loading a vehicle already inside the crossing must restore its hold.
+    const auto motion = traffic.saveMotion(road);
+    REQUIRE(motion);
+    Traffic restored(n, {car, tram}, 1);
+    const auto loaded = restored.restoreMotion(0, *motion, 1);
+    REQUIRE(loaded != Traffic::kNone);
+    restored.stall(loaded, 40);
+    REQUIRE(restored.depart(2, 1, 4, 7, {1, 1, 1}));
+    const auto restoredTram = restored.cars().back().id;
+    for (int i = 0; i < 700; ++i) restored.step(0.05f);
+    REQUIRE(restored.find(restoredTram));
+    CHECK(positionOf(n, *restored.find(restoredTram)).z < -6);
+
+    traffic.stall(road, 40);
+    REQUIRE(traffic.depart(2, 1, 4, 7, {1, 1, 1}));
+    const auto rail = traffic.cars().back().id;
+    for (int i = 0; i < 700; ++i) traffic.step(0.05f);
+    REQUIRE(traffic.find(rail));
+    CHECK(traffic.find(rail)->waiting > 20);
+    CHECK(positionOf(n, *traffic.find(rail)).z < -6);
+    for (int i = 0; i < 1200 && !traffic.cars().empty(); ++i) traffic.step(0.05f);
+    CHECK(traffic.takeArrivals().size() == 2);
+    CHECK(traffic.cars().empty());
+
+    traffic.setLimits(1000, 1000);
+    // Alternating arrivals form queues on both approaches. Every driver must
+    // reach the exit within the test, with no overlapping vehicle bodies.
+    std::uint32_t departed = 0;
+    std::size_t arrived = 0;
+    bool overlap = false;
+    for (int tick = 0; tick < 8000; ++tick) {
+        if (tick % 20 == 0 && departed < 40) {
+            const bool rails = departed % 2 != 0;
+            if (traffic.depart(departed, rails ? 1 : 0, rails ? 4 : 0, rails ? 7 : 3, {1, 1, 1})) ++departed;
+        }
+        traffic.step(0.05f);
+        arrived += traffic.takeArrivals().size();
+        for (const auto& roadCar : traffic.cars()) {
+            if (roadCar.model != 0) continue;
+            const Vec3 front = positionOf(n, roadCar);
+            if (front.x < -1 || front.x > 5) continue;
+            for (const auto& railCar : traffic.cars()) {
+                if (railCar.model != 1) continue;
+                const Vec3 tramFront = positionOf(n, railCar);
+                overlap |= tramFront.z > -1 && tramFront.z < 17;
+            }
+        }
+    }
+    CHECK_FALSE(overlap);
+    CHECK(departed == 40);
+    CHECK(arrived == 40);
+}
+
+
+TEST_CASE("a reckless driver runs into the others: both slide, stand as wrecks and go") {
+    const RoadNetwork n = crossing(120);
+    Traffic::Model car;
+    car.units = {{0, 2, 2}};
+    Traffic traffic(n, {car}, 1);
+    const std::uint32_t west = segmentAt(n, -126, 0), east = segmentAt(n, 66, 0);
+    REQUIRE(traffic.depart(1, 0, west, east, {1, 1, 1}));
+    for (int i = 0; i < 100; ++i) traffic.step(0.05f);
+    REQUIRE(traffic.depart(2, 0, west, east, {1, 1, 1}));
+    const std::uint32_t first = traffic.cars()[0].id, second = traffic.cars()[1].id;
+    traffic.stall(first, 60);
+    traffic.setReckless(second);
+    float speed = 0;
+    int steps = 0;
+    for (; steps < 1200 && !traffic.find(second)->crashed; ++steps) {
+        speed = traffic.find(second)->speed;
+        traffic.step(0.05f);
+    }
+    REQUIRE(traffic.find(second)->crashed);
+    CHECK(traffic.find(first)->crashed);
+    CHECK(speed > 5); // it did not brake
+    const auto crashes = traffic.takeCrashes();
+    REQUIRE(crashes.size() == 1);
+    CHECK(crashes[0].car == second);
+    CHECK(crashes[0].wrecks == std::vector<std::uint32_t>{second, first});
+    CHECK(crashes[0].speed > 5);
+    // Another one behind waits for them without touching.
+    REQUIRE(traffic.depart(3, 0, west, east, {1, 1, 1}));
+    const std::uint32_t third = traffic.cars()[2].id;
+    for (int i = 0; i < 400; ++i) traffic.step(0.05f);
+    REQUIRE(traffic.find(first));
+    REQUIRE(traffic.find(second));
+    CHECK(traffic.find(second)->speed == 0);
+    CHECK_FALSE(traffic.find(third)->crashed);
+    CHECK(traffic.find(third)->speed < 0.3f);
+    const auto wrecks = traffic.takeWrecks();
+    REQUIRE(wrecks.size() == 2);
+    // The debris close the lane while they lie there, after the wrecks are gone.
+    const std::uint32_t closed = traffic.block(wrecks[1].position);
+    for (int i = 0; i < 400; ++i) traffic.step(0.05f);
+    CHECK_FALSE(traffic.find(first)); // after 30 s
+    CHECK_FALSE(traffic.find(second));
+    CHECK(traffic.takeArrivals().size() == 2);
+    REQUIRE(traffic.find(third));
+    CHECK(traffic.find(third)->speed < 0.3f);
+    traffic.unblock(closed);
+    for (int i = 0; i < 1200; ++i) traffic.step(0.05f);
+    CHECK(traffic.takeArrivals() == std::vector<std::uint32_t>{3});
+    CHECK(traffic.cars().empty());
+}
+
+TEST_CASE("a driver who ignores a crossing hits those who cross; no accident unless allowed") {
+    const RoadNetwork n = crossing(120);
+    Traffic::Model car;
+    car.units = {{0, 2, 2}};
+    Traffic::Model tram;
+    tram.units = {{0, 8, 8}};
+    Traffic traffic(n, {car, tram}, 1);
+    const std::uint32_t west = segmentAt(n, -126, 0), east = segmentAt(n, 66, 0), north = segmentAt(n, 0, -126), south = segmentAt(n, 0, 66);
+    REQUIRE(traffic.depart(1, 1, north, south, {1, 1, 1}));
+    while (traffic.cars()[0].path[traffic.cars()[0].at] == north) traffic.step(0.05f);
+    // The long one stands across the junction.
+    for (int i = 0; i < 2000 && positionOf(n, traffic.cars()[0]).z < 7; ++i) traffic.step(0.05f);
+    const std::uint32_t across = traffic.cars()[0].id;
+    traffic.stall(across, 300);
+    REQUIRE(traffic.depart(2, 0, west, east, {1, 1, 1}));
+    const std::uint32_t other = traffic.cars()[1].id;
+    traffic.setReckless(other);
+    for (int i = 0; i < 600 && !traffic.find(other)->crashed; ++i) traffic.step(0.05f);
+    REQUIRE(traffic.find(other)->crashed);
+    CHECK(traffic.find(across)->crashed);
+    const Vec3 at = positionOf(n, *traffic.find(other));
+    CHECK(at.x > -2.5f); // against its flank, not from afar
+    CHECK(at.x < 0.5f);
+}
+
+TEST_CASE("a siren goes between two lines of cars, which squeeze aside, and back into its lane") {
+    RoadNetwork network;
+    const auto add = [&](float z, bool east) {
+        RoadNetwork::TileLane lane;
+        for (int i = 0; i <= 20; ++i) {
+            const float x = static_cast<float>(east ? i : 20 - i) * 20;
+            lane.points.push_back(node("p", x, z, east ? kEast : Vec3{-1, 0, 0}));
+        }
+        network.addTile({lane}, {}, 0, 14);
+    };
+    add(3, true);
+    add(0, false);
+    network.connect();
+    const std::uint32_t east = 0, west = network.lanes()[1].firstSegment;
+    Traffic::Model model;
+    model.units = {{0, 2, 2}};
+    Traffic traffic(network, {model}, 5);
+    // A queue of cars that cannot go on, and two coming the other way.
+    std::vector<std::uint32_t> queue;
+    REQUIRE(traffic.depart(9, 0, east + 9, east + 19, {1, 1, 1}));
+    traffic.stall(traffic.cars().back().id, 60);
+    for (std::uint32_t i = 0; i < 4; ++i) {
+        REQUIRE(traffic.depart(i, 0, east + 8 - i, east + 19, {1, 1, 1}));
+        queue.push_back(traffic.cars().back().id);
+    }
+    for (int i = 0; i < 160; ++i) traffic.step(0.05f);
+    REQUIRE(traffic.depart(20, 0, west, west + 19, {1, 1, 1}));
+    const auto siren = traffic.launch(0, east, 15, {1, 1, 1}, true);
+    REQUIRE(siren != Traffic::kNone);
+    REQUIRE(traffic.proceed(siren, east + 19, 10));
+    bool arrived = false;
+    float aside = 0, fastest = 0, closest = 100, squeezed = 0;
+    int steps = 0;
+    for (; steps < 1200 && !arrived; ++steps) {
+        traffic.step(0.05f);
+        const auto* car = traffic.find(siren);
+        arrived = car->halted;
+        aside = std::max(aside, std::abs(car->aside));
+        fastest = std::max(fastest, car->speed);
+        std::vector<Agent> me, other;
+        traffic.appendAgents(*car, me);
+        for (const auto& c : traffic.cars()) {
+            if (c.id == siren) continue;
+            squeezed = std::max(squeezed, std::abs(c.aside));
+            other.clear();
+            traffic.appendAgents(c, other);
+            if (std::abs(other[0].position.x - me[0].position.x) < 3.5f) closest = std::min(closest, std::abs(other[0].position.z - me[0].position.z));
+        }
+    }
+    MESSAGE("there after " << steps * 0.05f << " s, " << aside << " m aside, " << fastest << " m/s, " << closest << " m between middle lines at least");
+    CHECK(arrived);
+    CHECK(steps * 0.05f < 50); // the queue stands for longer
+    CHECK(aside > 1.4f);
+    CHECK(squeezed > 0.8f);
+    CHECK(closest > 1.85f);
+    CHECK(fastest > 14 * 1.3f);
+    CHECK(std::abs(traffic.find(siren)->aside) < 0.1f); // back in its lane
+    // The others too, once it has gone.
+    for (int i = 0; i < 100; ++i) traffic.step(0.05f);
+    for (const auto& c : traffic.cars()) CHECK(std::abs(c.aside) < 0.1f);
 }
 
 TEST_CASE("a trailer follows its tractor") {

@@ -17,7 +17,7 @@ OpenCiM reimplements the game engine and loads the cities, vehicles, textures an
   <a href="https://github.com/VHSMODDING/OpenCIM/releases/latest"><strong>Download</strong></a> · <a href="#download-and-install">Install</a> · <a href="COMPATIBILITY.md">Compatibility notes</a>
 </p>
 
-> **Status: work in progress (0.9.1).** The game runs in its own interface, driven by its scripts: menus, sandbox games, every kind of line (bus, tram, metro, boat, helicopter), the building tools, saving, scenarios and the campaign, and the map editor. Campaign integration tests complete 45 route objectives, seven line-count objectives, ten cash-balance objectives and additional fleet, modernization and company objectives, including Berlin’s final passenger-and-balance objective. Native saved citizen and vehicle states are partially supported. This is not a complete replacement for the original game yet. See [What works](#what-works) for the current limits.
+> **Status: work in progress (0.9.1).** The game runs in its own interface, driven by its scripts: menus, sandbox games, every kind of line (bus, tram, metro, boat, helicopter), the building tools, saving, scenarios and the campaign, and the map editor. Campaign integration tests complete 45 route objectives, eight line-count objectives, ten cash-balance objectives and additional fleet, modernization and company objectives, including Berlin’s final passenger-and-balance objective. Native saved citizen and vehicle states are partially supported. This is not a complete replacement for the original game yet. See [What works](#what-works) for the current limits.
 
 ## About this project
 
@@ -160,11 +160,11 @@ Trams can use the map's rails, and rails can be laid along roads. Metro tracks c
 | Metro | Saved map lines and new lines, track laying and station construction at the three levels, demolition, underground view |
 | Boats and helicopters | Docks, heliports, waterways, flights and lines |
 | Company finances | Calendar, ticket income, purchases, operating costs, loans, repairs and vehicle wear; partial implementation, with interface checks still needed |
-| Scenarios and campaign | Started from the game's menus with their briefing; cities grow with their timeline; every task starts and its condition is checked without a script error; 45 route objectives, seven line-count objectives, ten cash-balance objectives and additional fleet, modernization, wage, vehicle sale and Berlin final passenger-and-balance objectives have been completed in integration tests |
+| Scenarios and campaign | Started from the game's menus with their briefing; cities grow with their timeline; every task starts and its condition is checked without a script error; 45 route objectives, eight line-count objectives, ten cash-balance objectives and additional fleet, modernization, wage, fare reduction, vehicle sale and Berlin final passenger-and-balance objectives have been completed in integration tests |
 | Map editor | New maps, buildings, props and markers, bulldozer, names, terrain, water, trees, roads, alleys, the railway, bridges, tunnels, the timeline and undo, saving, loading and playing a map |
 | Audio | Music, district and weather ambience, positional vehicle sounds, ticket payments and regional emergency sirens |
 | OpenCiM options | Off by default: free camera, day and night, seasons and weather, realistic capacities, boarding by every door, services traffic, realistic city and realistic time |
-| Original saved games | Partial import of native citizen identities, drivers, walkers, line vehicles and passengers; native autonomous trains, boats and aircraft are partially restored; unresolved motion remains |
+| Original saved games | All 32 installed native saves load, with citizen identities, drivers, walkers, line vehicles and passengers. Direct tests restore all recorded private drivers, parked vehicles and autonomous trains, boats and aircraft. Full interoperability and native animal state remain incomplete |
 | Not yet implemented | Traffic lights, complete building sound support, and full mod support |
 
 OpenCiM's own saves retain the company, lines, operating hours, citizen identities and schedules, ongoing trips, parked vehicles, autonomous traffic, and service state through versioned extensions.

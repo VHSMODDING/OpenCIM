@@ -42,9 +42,9 @@ public:
         std::optional<WalkCycle> walk; ///< set for people
         bool fixed = false;            ///< a piece that stands (rails, tracks, stops, what the player built), not a vehicle
         /// Doors or a loop of a vehicle's skeleton; Agent::frame picks a pose of it.
-        std::shared_ptr<const VehicleAnimation> motion;
+        std::shared_ptr<const VehicleAnimation> motion = nullptr;
         /// A model made here, not read from the game files: the crossover of a tram terminus.
-        std::shared_ptr<const ObjectMesh> mesh;
+        std::shared_ptr<const ObjectMesh> mesh = nullptr;
     };
 
     /// The city must outlive the simulation.
@@ -164,6 +164,9 @@ public:
     void startFire() { fireForced_ = true; }
     /// No fire while the scripts disable events (the city behind the menus).
     void setFires(bool on) { firesOn_ = on; }
+    /// Accidents, which $grid.disableEvents holds back too. The game's grid
+    /// turns them on; off otherwise.
+    void setAccidents(bool on) { traffic_->setAccidents(on); }
     /// Seconds a fire and its engines stay: the timers' 120 (0x78), counted
     /// down once a second, each cell of the grid being looked at once a second.
     static constexpr float kFireSeconds = 120;
@@ -175,6 +178,45 @@ public:
     static constexpr float kFightSeconds = 45, kLongestFire = 600;
     /// Engines on their way back to the station, by car.
     const std::vector<std::uint32_t>& returningEngines() const { return returningEngines_; }
+    /// The debris of an accident (GSystem.dll FUN_10109d70): the crash object
+    /// where a wreck came to rest, for 60 s, closing the lanes under it, and
+    /// one time in four a police car standing in a street close by as long.
+    struct Debris {
+        Vec3 position;
+        float left = 0;           ///< seconds
+        std::uint32_t closed = 0; ///< of Traffic::block
+        std::uint32_t police = Traffic::kNone;
+        std::uint32_t accident = 0; ///< the one whose services clear it away, 0: its time does
+    };
+    /// Services traffic (OpenCiM's): an accident the emergency services come
+    /// to. The harder the crash, the more of them: the police alone, an
+    /// ambulance for the injured, the fire brigade to free them. The wrecks
+    /// stay until their work is done.
+    struct Accident {
+        struct Unit {
+            Visit duty = Visit::Police;
+            std::uint32_t car = Traffic::kNone; ///< none: still at its station
+            std::uint32_t base = 0;             ///< in the services' buildings
+            float after = 0;                    ///< seconds to the alarm
+            float work = 0;                     ///< seconds to work there
+            enum Phase { Waiting, Coming, Working, Leaving, Done } phase = Waiting;
+        };
+        std::uint32_t id = 0;
+        Vec3 position;
+        std::uint32_t segment = 0; ///< where they are to stop,
+        float halt = 0;            ///< and how far along
+        std::vector<std::uint32_t> wrecks;
+        std::vector<Unit> units;
+        float age = 0;
+        bool cleared = false; ///< the wrecks are gone
+    };
+    const std::vector<Accident>& accidents() const { return accidents_; }
+    static constexpr float kLongestAccident = 300;
+    const std::vector<Debris>& debris() const { return debris_; }
+    /// The wrecks' units, which smoke, with a number each keeps.
+    struct WreckUnit { std::uint32_t id; std::uint16_t kind; Vec3 position; float yaw; };
+    std::vector<WreckUnit> wrecks() const;
+    static constexpr float kDebrisSeconds = 60;
     /// Off while the game fills the streets: tickets and repairs cost nothing.
     void setPaying(bool on) { paying_ = on; }
     void resetTrips() { citizens_->resetTrips(); }
@@ -189,6 +231,7 @@ public:
         std::vector<std::uint32_t> broken; ///< vehicles, by Transit::Vehicle::id
         std::vector<Citizens::Ride> rides;
         std::vector<Fire> firesStarted, firesEnded;
+        std::vector<std::uint32_t> crashes; ///< cars that ran into someone
     };
     /// Since the last call, when scripted.
     Happened takeHappened();
@@ -339,13 +382,13 @@ public:
     /// added is laid as the player's pieces are, without paying; what is removed
     /// goes as with the bulldozer. Ground strokes and flags are left out (*assumed*).
     struct TimelineReport {
-        std::size_t added = 0, removed = 0, labelled = 0, missing = 0, skipped = 0;
+        std::size_t added = 0, removed = 0, labelled = 0, missing = 0, skipped = 0, leftOut = 0;
         std::vector<std::uint32_t> droppedStops; ///< stops of the player that stood on what went
     };
     TimelineReport applyTimeline(const Timeline& timeline, std::uint32_t to);
-    /// A stop of the player that a removal of [from, to] will take away, each
+    /// A stop of the player that a change of [from, to] will take away, each
     /// reported once: the engine's zoning conflict (FUN_10105560 in mode 1, which
-    /// marks the planned items). Only removals are looked at (*assumed*).
+    /// marks the planned items).
     std::optional<std::uint32_t> timelineConflict(const Timeline& timeline, std::uint32_t from, std::uint32_t to);
     /// The last day of the timeline in the city: the map's own at the start.
     std::uint32_t timelineDay() const { return timelineDay_; }
@@ -416,14 +459,22 @@ private:
         Vec3 origin;
     };
     std::vector<Crossover> crossovers_;
-    std::deque<ObjectDef> crossoverDefs_;
+    mutable std::deque<ObjectDef> madeDefs_; ///< of the models made here
+    /// The way along a stop, `reach` metres each way: metres from its middle
+    /// and height over it, at the ends of the lanes' segments.
+    std::vector<std::pair<float, float>> stopProfile(const RoadNetwork::StopSite& site, float reach) const;
+    /// The stop's model with its base along that way, its posts upright: the kind of each made so far.
+    std::uint16_t bentStop(int kind, bool diagonal, const std::vector<std::pair<float, float>>& profile) const;
+    mutable std::map<std::pair<int, std::vector<int>>, std::uint16_t> bentStops_;
+    /// Stops of a loaded map that its flat models do not show well: drawn as those built in play.
+    void settleStops();
     void crossoverAgents();
     void collectAgents();
     float density(float x, float z) const; ///< share of built ground around, 0 to 1
 
     const City& city_;
     Palettes palettes_;
-    std::vector<Kind> kinds_;
+    mutable std::vector<Kind> kinds_; ///< stopAgent adds the stops bent to a slope
     std::unique_ptr<RoadNetwork> network_;
     std::unique_ptr<WorldVehicles> world_;
     std::unordered_map<const ObjectDef*, std::uint16_t> worldKinds_;
@@ -446,6 +497,16 @@ private:
     Random serviceRandom_{1};
     unsigned serviceEraMask_ = 0;
     float nextServiceCall_ = 0;
+    void stepAccidents(float seconds);
+    /// Sends the services to it; false if none can come.
+    bool raiseAlarm(const Traffic::Crash& crash);
+    void stepAccident(Accident& accident, float seconds);
+    std::vector<Accident> accidents_;
+    std::uint32_t nextAccident_ = 1;
+    std::vector<Debris> debris_;
+    int debrisKind_ = -1; ///< the crash object's
+    std::vector<std::pair<std::uint16_t, unsigned>> policeCars_; ///< by era, as fireEngines_
+    Random accidentRandom_{1};
     std::vector<Fire> fires_;
     std::vector<std::uint32_t> returningEngines_;
     /// Buildings that may burn: more than 3 cells each way, with homes or jobs (FUN_100c48c0).

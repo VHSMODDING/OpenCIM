@@ -166,16 +166,20 @@ std::uint32_t MetroLayout::stopWayAt(int x, int z, bool tram) const {
             if (tram ? r.type < 10 || r.type > 12 : r.type < 2 || r.type > 6) continue;
             // The item, or for rails the road they hang on.
             std::uint32_t flags = r.flags;
+            const auto isStraight = [](const RoadNode& way) {
+                for (const std::uint32_t c : {0x44u, 0x11u, 0x22u, 0x88u})
+                    if (way.connections == c || way.connections == c << 8 || way.connections == c << 16) return true;
+                return false;
+            };
+            bool straight = isStraight(r);
             if (tram)
                 for (const RoadNode& u : n->second)
-                    if (u.type >= 2 && u.type <= 6) flags |= u.flags;
-            // createRoadItem looks for the model with the piece's flags and
-            // GRID_ITEM_STOP: none is sloped, bridged or tunnelled, so the
-            // engine shows an error there (GRIDMODE_CREATE_STOP).
-            if (flags & (0xe000 | 0xf0)) continue;
-            bool straight = false;
-            for (const std::uint32_t c : {0x44u, 0x11u, 0x22u, 0x88u})
-                straight = straight || r.connections == c || r.connections == c << 8 || r.connections == c << 16;
+                    if (u.type >= 2 && u.type <= 6) {
+                        flags |= u.flags;
+                        // Straight rails over a junction: the platform would stand where cars cross.
+                        straight = straight && isStraight(u);
+                    }
+            if (flags & 0xe000) continue;
             found = straight ? r.id : kNone; // a junction or a turn is refused
         }
     }
@@ -210,8 +214,11 @@ void MetroLayout::roadRemoval(std::uint32_t id, const std::unordered_set<std::ui
     if (here == roadNodes_.end()) return;
     const auto self = std::find_if(here->second.begin(), here->second.end(), [&](const RoadNode& r) { return r.id == id; });
     if (self == here->second.end()) return;
-    const RoadNode node = *self;
-    const int nx = static_cast<std::int16_t>(at->second & 0xFFFF), nz = static_cast<std::int16_t>(at->second >> 16);
+    cutWays(*self, static_cast<std::int16_t>(at->second & 0xFFFF), static_cast<std::int16_t>(at->second >> 16), gone, left, open);
+}
+
+void MetroLayout::cutWays(const RoadNode node, int nx, int nz, const std::unordered_set<std::uint32_t>& gone, std::map<std::uint32_t, std::uint32_t>& left,
+                          std::vector<std::uint32_t>& open) const {
     for (int byte = 0; byte < 4; ++byte)
         for (int k = 0; k < 8; ++k) {
             const std::uint32_t bit = 1u << (8 * byte + k);
@@ -253,6 +260,40 @@ void MetroLayout::roadLeftovers(Plan& plan, const std::map<std::uint32_t, std::u
         p.texture = r->texture;
         plan.pieces.push_back(p);
     }
+}
+
+MetroLayout::Plan MetroLayout::planMend(const std::vector<Timeline::ItemRef>& taken) const {
+    Plan plan;
+    std::unordered_set<std::uint32_t> gone;
+    std::map<std::uint32_t, std::uint32_t> left;
+    std::vector<std::uint32_t> open;
+    for (const Timeline::ItemRef& ref : taken) {
+        const ObjectDef* def = city_.catalog.find(ref.name);
+        const int type = def ? wayType(def->type) : 0;
+        if (!type || def->stop || isMonorail(*def)) continue;
+        RoadNode node;
+        node.type = type;
+        node.connections = turn32(def->connections, ref.rotation & 3);
+        node.height = ref.height;
+        const auto [nx, nz] = wayNodeOf(*def, ref.rotation & 3, ref.x, ref.z);
+        // The ways that another piece took up since are whole.
+        const bool rails = type >= 10 && type <= 12;
+        if (const auto here = roadNodes_.find(nodeKey(nx, nz)); here != roadNodes_.end())
+            for (const RoadNode& r : here->second)
+                if (rails == (r.type >= 10 && r.type <= 12) && std::abs(r.height - node.height) <= 0x100) node.connections &= ~r.connections;
+        cutWays(node, nx, nz, gone, left, open);
+    }
+    while (!open.empty()) {
+        const std::uint32_t item = open.back();
+        open.pop_back();
+        if (!defOf(item) || !gone.insert(item).second) continue;
+        plan.removed.push_back(item);
+        if (const auto c = children_.find(item); c != children_.end()) open.insert(open.end(), c->second.begin(), c->second.end());
+        roadRemoval(item, gone, left, open);
+    }
+    std::erase_if(left, [&](const auto& l) { return gone.contains(l.first); });
+    roadLeftovers(plan, left);
+    return plan;
 }
 
 MetroLayout::Plan MetroLayout::planRoad(Vec3 from, Vec3 to, const RoadTool& tool) const {

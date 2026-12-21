@@ -61,6 +61,9 @@ struct GridMap {
 
     std::optional<SavedServices> services;
     std::optional<SavedWorld> world;
+    /// Preserve garage and road access lanes across a save/load, even with no active drivers.
+    std::optional<bool> roadAccess;
+    bool usesRoadAccess() const { return roadAccess.value_or(!nativeVehicles.empty() || !drivers.empty()); }
     std::optional<std::vector<SavedWalker>> strollers;
     std::uint64_t pedestrianRandomState = 1;
     std::vector<SavedDriver> drivers;

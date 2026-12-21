@@ -503,6 +503,29 @@ TEST_CASE("citizen schedules preserve parked vehicles and idle plans") {
     CHECK_THROWS_AS(GridMap::parse(map.write()),FormatError);
 }
 
+TEST_CASE("the road access mode is independent of saved drivers") {
+    GridMap map;
+    map.width = map.depth = 1;
+    map.cells.resize(1);
+    const auto legacy = GridMap::parse(map.write());
+    CHECK_FALSE(legacy.roadAccess.has_value());
+    CHECK_FALSE(legacy.usesRoadAccess());
+    for (const bool enabled : {false, true}) {
+        map.roadAccess = enabled;
+        const auto loaded = GridMap::parse(map.write());
+        REQUIRE(loaded.roadAccess.has_value());
+        CHECK(loaded.usesRoadAccess() == enabled);
+    }
+    map.drivers.emplace_back();
+    map.roadAccess = false;
+    CHECK_FALSE(map.usesRoadAccess());
+    map.roadAccess.reset();
+    CHECK(map.usesRoadAccess());
+    map.drivers.clear();
+    map.nativeVehicles.emplace_back();
+    CHECK(map.usesRoadAccess());
+}
+
 TEST_CASE("line and simulation runtime extensions retain history and read earlier saves") {
     GridMap map; map.width=map.depth=1; map.cells.resize(1);
     map.names={"stop"}; map.items.resize(1);

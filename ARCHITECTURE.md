@@ -83,8 +83,9 @@ Steps last at most 0.05 s. The same seed always gives the same traffic. On loadi
   only reads it. The terminal tool runs the same simulation with `simulate`.
 - **OpenGL 4.1** is the newest version that macOS offers, and it runs on all target systems.
 
-## Planned, not present
+## Saves and modding
 
-Reading the original saved games and a stable modding interface do not exist yet. OpenCiM's own saves are
-written by `Simulation::saveMap` (`GridMap::write`) and `writeGsArchive`, and read back through the `Vfs` like any map. See
-[ROADMAP.md](ROADMAP.md).
+Original saved game packages are read through the VFS and their citizen and vehicle states are imported by `Simulation`. OpenCiM's own saves are
+written by `Simulation::saveMap` (`GridMap::write`) and `writeGsArchive`, and read back through the `Vfs` like any map.
+Versioned grid extensions preserve ongoing journeys and simulation state. Full original-save interoperability and a stable modding interface
+remain on the [roadmap](ROADMAP.md).

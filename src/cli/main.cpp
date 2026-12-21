@@ -861,7 +861,7 @@ int timeline(const Vfs& vfs, const std::string& only, int year) {
             GridMap map = GridMap::parse(vfs.read(grid));
             const ObjectCatalog catalog = ObjectCatalog::forMap(vfs, grid);
             const std::size_t before = map.items.size();
-            const Timeline::Report r = t.apply(map, t.savedDay + 1, until, timelineShapes(catalog));
+            const Timeline::Report r = t.apply(map, t.savedDay + 1, until, timelineRules(catalog, vfs));
             std::printf("%-44s saved day %5u, %3zu days: %6zu added, %6zu removed, %5zu labels, %5zu values, %5zu strokes, %4zu not found, %3zu new names; %zu -> %zu items\n",
                         file.path.c_str(), t.savedDay, t.days.size(), r.added, r.removed, r.labelled, r.valued, r.strokes, r.missing, r.unknownNames, before,
                         map.items.size());

@@ -69,6 +69,7 @@ public:
     struct Lane {
         std::uint32_t firstSegment = 0, segmentCount = 0;
         std::uint32_t firstConflict = 0, conflictCount = 0;
+        std::uint32_t firstCrossing = 0, crossingCount = 0; ///< in crossings_, found again by each connect()
         bool laneChange = false;
         bool intersection = false;
         Way way = Way::Road;
@@ -128,7 +129,12 @@ public:
     const std::vector<Lane>& lanes() const { return lanes_; }
     std::uint32_t next(const Segment& s, std::uint32_t i) const { return next_[s.firstNext + i]; }
     std::uint32_t previous(const Segment& s, std::uint32_t i) const { return previous_[s.firstPrevious + i]; }
-    std::uint32_t conflict(const Lane& l, std::uint32_t i) const { return conflicts_[l.firstConflict + i]; }
+    /// The lanes in the way of one: those of its own tile that its script
+    /// names, then those of rails and streets that cross each other.
+    static std::uint32_t conflictCount(const Lane& l) { return l.conflictCount + l.crossingCount; }
+    std::uint32_t conflict(const Lane& l, std::uint32_t i) const {
+        return i < l.conflictCount ? conflicts_[l.firstConflict + i] : crossings_[l.firstCrossing + i - l.conflictCount];
+    }
 
     const std::vector<StopSite>& stopSites() const { return stopSites_; }
     /// The crossover lanes of the tram termini (index into lanes()), as high as the rails they cross.
@@ -178,7 +184,8 @@ public:
 private:
     std::vector<Segment> segments_;
     std::vector<Lane> lanes_;
-    std::vector<std::uint32_t> next_, previous_, conflicts_;
+    std::vector<std::uint32_t> next_, previous_, conflicts_, crossings_;
+    void findCrossings();
     /// What a route search keeps between calls (no allocation for the segments reached).
     struct Search {
         struct Open {

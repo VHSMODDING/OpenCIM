@@ -225,6 +225,8 @@ public:
     /// Closest place for a stop on that kind of way, or kNone.
     std::uint32_t nearestSite(Vec3 point, float reach, int way = RoadNetwork::Road) const;
     void buildStop(std::uint32_t stop, std::uint8_t look, bool original = false, float attractiveness = 0.7f);
+    /// The map's own model of the stop is no longer shown.
+    void drawAnew(std::uint32_t stop) { stops_[stop].original = false; }
     /// The stop gets another model, which shows instead of the map's.
     void changeLook(std::uint32_t stop, std::uint8_t look, float attractiveness);
     /// Ticket prices in cents and upkeep levels of the stops (0 to 100), by

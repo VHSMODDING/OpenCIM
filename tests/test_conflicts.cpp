@@ -2,6 +2,7 @@
 // The engine's conflict test (gsGridItem::checkConflict) on the original maps,
 // and the joins of the track tool (createTrackBlock).
 #include "core/Paths.h"
+#include "formats/ObjectMesh.h"
 #include "game/City.h"
 #include "game/IntegrityCheck.h"
 #include "game/MapList.h"
@@ -43,6 +44,8 @@ const Vfs* gameWithContent() {
     }();
     return vfs.get();
 }
+
+RoadNetwork::Way network_way(const Simulation& simulation, const Traffic::Car& car) { return simulation.network().segments()[car.path[car.at]].way; }
 
 } // namespace
 
@@ -263,23 +266,187 @@ TEST_CASE("trams and cars on the same street keep out of each other's body") {
     CHECK(inside == 0);
 }
 
-TEST_CASE("no stop goes on a slope, as the engine has no sloped stop model") {
-    // Berlin, the large road coming down from the bridge at z = 1278: slope
-    // pieces centred at x = 2118 and 2142, a basic piece at 2166.
+TEST_CASE("trams and cars that cross each other's way take turns") {
+    // Berlin, rails of 240 m along the small road at z = 1470: its junctions,
+    // and the crossovers of the two termini over the oncoming cars' lane.
+    const Vfs* vfs = gameWithContent();
+    if (!vfs) return;
+    const City city = City::load(*vfs, "metro/maps/berlin.grid");
+    Simulation simulation(*vfs, city);
+    simulation.company().setMoney(100000000);
+    const Vec3 west{1520, 0, 1470}, east{1640, 0, 1470};
+    REQUIRE(simulation.layRails(west, east));
+    const Transit& transit = simulation.transit();
+    const std::uint32_t a = transit.nearestSite(west + Vec3{15, 0, 0}, 30, true), b = transit.nearestSite(east - Vec3{15, 0, 0}, 30, true);
+    REQUIRE(a != Transit::kNone);
+    REQUIRE(b != Transit::kNone);
+    const std::uint32_t line = simulation.createLine(1);
+    REQUIRE(simulation.addStop(line, a, 0));
+    REQUIRE(simulation.addStop(line, b, 0));
+    std::uint16_t type = 0;
+    while (type < transit.types().size() && (transit.types()[type].transport != 1 || !simulation.onSale(type))) ++type;
+    REQUIRE(type < transit.types().size());
+    REQUIRE(simulation.addVehicle(line, type));
+    REQUIRE(simulation.addVehicle(line, type));
+    std::vector<std::uint32_t> lines{line};
+    std::vector<Vec3> centres{(west + east) * 0.5f};
+    for (const auto& p : city.placements) {
+        if (lines.size() >= 12) break;
+        if (p.def->name != "road_small_junction4" && p.def->name != "road_large_junction4") continue;
+        if (Transit::distance(p.position, city.center()) > 1200 ||
+            std::any_of(centres.begin(), centres.end(), [&](Vec3 q) { return Transit::distance(p.position, q) < 160; })) continue;
+        for (const Vec3 d : {Vec3{60, 0, 0}, Vec3{0, 0, 60}}) {
+            if (!simulation.layRails(p.position - d, p.position + d)) continue;
+            const auto first = transit.nearestSite(p.position - d * 0.7f, 20, RoadNetwork::Tram);
+            const auto last = transit.nearestSite(p.position + d * 0.7f, 20, RoadNetwork::Tram);
+            if (first == Transit::kNone || last == Transit::kNone || first == last) continue;
+            const auto other = simulation.createLine(1);
+            if (!simulation.addStop(other, first, 0) || !simulation.addStop(other, last, 0)) continue;
+            REQUIRE(simulation.addVehicle(other, type));
+            REQUIRE(simulation.addVehicle(other, type));
+            lines.push_back(other);
+            centres.push_back(p.position);
+            break;
+        }
+    }
+    REQUIRE(lines.size() == 12);
+    std::vector<Agent> trams, cars;
+    int near = 0, inside = 0, seconds = 0;
+    float roadSpeed = 0;
+    std::size_t roadStuck = 0, roadSamples = 0;
+    for (int i = 0; i < 1200; ++i) {
+        simulation.update(1);
+        trams.clear();
+        for (const auto id : lines) for (const auto& v : transit.line(id)->vehicles)
+            if (const auto* car = simulation.traffic().find(v.car)) simulation.traffic().appendAgents(*car, trams);
+        bool hit = false;
+        for (const auto& c : simulation.traffic().cars()) {
+            if (network_way(simulation, c) != RoadNetwork::Road) continue;
+            roadSpeed += c.speed;
+            roadStuck += c.waiting > 30;
+            ++roadSamples;
+            cars.clear();
+            simulation.traffic().appendAgents(c, cars);
+            for (const Agent& t : trams)
+                for (const Agent& u : cars) {
+                    const float dx = u.position.x - t.position.x, dz = u.position.z - t.position.z;
+                    if (std::abs(u.position.y - t.position.y) > 2 || std::hypot(dx, dz) > 25 || std::cos(u.yaw - t.yaw) > 0.8f) continue;
+                    ++near;
+                    // The car's front, middle and rear against the body of the tram's unit.
+                    bool in = false;
+                    for (const float back : {-0.8f, 0.0f, 0.8f}) {
+                        const float px = dx + std::sin(u.yaw) * back * u.rear, pz = dz + std::cos(u.yaw) * back * u.rear;
+                        const float along = -px * std::sin(t.yaw) - pz * std::cos(t.yaw), across = px * std::cos(t.yaw) - pz * std::sin(t.yaw);
+                        in |= along < t.front - 0.3f && along > -t.rear + 0.3f && std::abs(across) < 1.0f;
+                    }
+                    if (in) {
+                        if (inside < 20) MESSAGE("hit at " << i << "s road " << c.id << " pos " << u.position.x << "," << u.position.z << " tram " << t.position.x << "," << t.position.z << " speed " << c.speed << "/" << t.speed << " road lane " << simulation.network().segments()[c.path[c.at]].lane << " held " << c.held.size());
+                        ++inside;
+                        hit = true;
+                    }
+                }
+        }
+        seconds += hit;
+    }
+    MESSAGE(near << " car and tram units near, going other ways, " << inside << " inside each other, in " << seconds << " s");
+    MESSAGE(transit.line(line)->vehicles[0].metres << " m, " << transit.line(line)->vehicles[1].metres << " m");
+    CHECK(near > 0);
+    CHECK(seconds == 0);
+    REQUIRE(roadSamples > 0);
+    MESSAGE("Road mean speed: " << roadSpeed / static_cast<float>(roadSamples) << " m/s, stuck: " << 100.0 * roadStuck / roadSamples << "%");
+    CHECK(roadStuck * 20 < roadSamples);
+    CHECK(roadSpeed / static_cast<float>(roadSamples) > 3);
+    for (const auto id : lines) {
+        CAPTURE(id);
+        for (const auto& vehicle : transit.line(id)->vehicles) {
+            if (vehicle.metres < 2500) if (const auto* c = simulation.traffic().find(vehicle.car)) {
+                const auto& segment = simulation.network().segments()[c->path[c->at]];
+                MESSAGE("stuck tram " << id << " at " << segment.from.x << "," << segment.from.z << " lane " << segment.lane << " waiting " << c->waiting << " held " << c->held.size());
+                const Vec3 front = simulation.network().position(c->path[c->at], c->s);
+                for (const auto& other : simulation.traffic().cars()) {
+                    const auto& seg = simulation.network().segments()[other.path[other.at]];
+                    const Vec3 at = simulation.network().position(other.path[other.at], other.s);
+                    if (Transit::distance(front, at) > 40) continue;
+                    std::string held;
+                    for (auto lane : other.held) held += std::to_string(lane) + ",";
+                    MESSAGE("  vehicle " << other.id << " way " << seg.way << " at " << at.x << "," << at.z << " lane " << seg.lane << " speed " << other.speed << " wait " << other.waiting << " held " << held << " yielding " << other.yielding);
+                }
+            }
+            CHECK(vehicle.metres > 2500);
+        }
+    }
+}
+
+TEST_CASE("a stop on a slope lies along it, its posts upright") {
+    // Berlin, the large road coming down from the bridge at z = 1278: from
+    // y = 12 at x = 2106 to y = 6 at x = 2154, two slope pieces.
     const Vfs* vfs = gameFiles();
     if (!vfs) return;
     const City city = City::load(*vfs, "metro/maps/berlin.grid");
     Simulation sim(*vfs, city);
     sim.company().setMoney(100000000);
     REQUIRE(sim.layRails({2100, 0, 1278}, {2190, 0, 1278}));
-    for (const int way : {static_cast<int>(RoadNetwork::Road), static_cast<int>(RoadNetwork::Tram)}) {
-        CAPTURE(way);
-        for (const float side : {-4.0f, 4.0f}) {
-            CHECK(sim.stopSiteAt({2118, 0, 1278 + side}, way) == Transit::kNone);
-            CHECK(sim.stopSiteAt({2142, 0, 1278 + side}, way) == Transit::kNone);
-            CHECK(sim.stopSiteAt({2166, 0, 1278 + side}, way) != Transit::kNone);
+    const auto ground = [](float x) { return 12 - std::clamp((x - 2106) / 8, 0.0f, 6.0f); };
+    for (const int way : {static_cast<int>(RoadNetwork::Road), static_cast<int>(RoadNetwork::Tram)})
+        for (const float side : {-4.0f, 4.0f})
+            for (const float x : {2118.0f, 2142.0f, 2166.0f})
+                for (std::uint8_t look = 0; look < 3; ++look) {
+                    CAPTURE(way);
+                    CAPTURE(side);
+                    CAPTURE(x);
+                    const std::uint32_t site = sim.stopSiteAt({x, 0, 1278 + side}, way);
+                    REQUIRE(site != Transit::kNone);
+                    const auto a = sim.stopAgent(site, look);
+                    REQUIRE(a);
+                    CHECK(a->position.y == doctest::Approx(ground(a->position.x)));
+                    const auto& kind = sim.kinds()[a->kind];
+                    CHECK(static_cast<bool>(kind.mesh) == (x < 2160));
+                    if (!kind.mesh) continue;
+                    // The first vertices are those of the flat model, in order.
+                    const ObjectMesh flat = ObjectMesh::parse(vfs->read(city.catalog.find(kind.def->name)->meshPath));
+                    float worst = 0;
+                    for (std::size_t i = 0; i < flat.mesh.vertices.size(); ++i) {
+                        const Vec3 f = flat.mesh.vertices[i].position, b = kind.mesh->mesh.vertices[i].position;
+                        const float world = a->position.x + b.x * std::cos(a->yaw) + b.z * std::sin(a->yaw);
+                        worst = std::max(worst, std::abs(a->position.y + b.y - f.y - ground(world)));
+                    }
+                    CHECK(worst < 0.03f);
+                    CHECK(kind.mesh->mesh.indices.size() >= flat.mesh.indices.size());
+                }
+    // The same bend is made once.
+    const std::size_t kinds = sim.kinds().size();
+    sim.stopAgent(sim.stopSiteAt({2118, 0, 1274}, RoadNetwork::Tram), 1);
+    CHECK(sim.kinds().size() == kinds);
+}
+
+TEST_CASE("no tram stop stands on a junction that its rails go straight over") {
+    const Vfs* vfs = gameFiles();
+    if (!vfs) return;
+    const City city = City::load(*vfs, "metro/maps/berlin.grid");
+    Simulation sim(*vfs, city);
+    sim.company().setMoney(100000000);
+    int crossed = 0, tried = 0, stops = 0;
+    for (const auto& p : city.placements) {
+        if (crossed >= 12 || tried >= 400) break;
+        const std::string& n = p.def->name;
+        if (n != "road_small_junction3" && n != "road_small_junction4" && n != "road_large_junction4" && n != "road_large_small_j4" && n != "road_large_small_j3") continue;
+        ++tried;
+        for (const Vec3 d : {Vec3{24, 0, 0}, Vec3{0, 0, 24}}) {
+            if (!sim.layRails(p.position - d, p.position + d)) continue;
+            ++crossed;
+            CAPTURE(n);
+            CAPTURE(p.position.x);
+            CAPTURE(p.position.z);
+            for (const float x : {-4.0f, 0.0f, 4.0f})
+                for (const float z : {-4.0f, 0.0f, 4.0f}) CHECK(sim.stopSiteAt(p.position + Vec3{x, 0, z}, RoadNetwork::Tram) == Transit::kNone);
+            // Beside it stops still go.
+            stops += sim.stopSiteAt(p.position + d * 0.6f + Vec3{2, 0, 2}, RoadNetwork::Tram) != Transit::kNone;
+            break;
         }
     }
+    CHECK(crossed >= 5);
+    CHECK(stops > 0);
+    MESSAGE(crossed << " junctions crossed, stops beside " << stops);
 }
 
 TEST_CASE("a tram terminus at the top of a slope crosses over on the slope's rails") {
@@ -335,6 +502,48 @@ TEST_CASE("a tram terminus at the top of a slope crosses over on the slope's rai
     // and its crossover's join: the tram serves it from the north track.
     CHECK(turns >= 4);
     MESSAGE(made->vehicles[0].metres << " m, " << turns << " turns");
+}
+
+/// The ways out of the roads that new buildings took away which still lead there.
+std::size_t cutRoads(const Vfs& vfs, const std::string& map, const City& city, std::uint32_t day) {
+    GridMap grid = GridMap::parse(vfs.read(map));
+    const auto taken = Timeline::parse(vfs.read(map.substr(0, map.rfind('.')) + ".timeline")).apply(grid, 1, day, timelineRules(city.catalog, vfs)).taken;
+    const auto plan = MetroLayout(city, &vfs).planMend(taken);
+    std::size_t roads = 0;
+    for (const auto& ref : taken)
+        if (const ObjectDef* def = city.catalog.find(ref.name)) roads += MetroLayout::wayType(def->type) > 0;
+    MESSAGE(map << ": " << taken.size() << " items taken away, " << roads << " of them roads or rails, " << plan.removed.size() << " neighbours left to close");
+    return plan.removed.size();
+}
+
+TEST_CASE("what a timeline builds takes the place of what stands there") {
+    // FUN_10105a50. The timelines do not say what a new building or road goes
+    // over: without the rule, houses stand on roads (80 pairs in Amsterdam in 1980).
+    const Vfs* vfs = gameFiles();
+    if (!vfs) return;
+    for (const char* map : {"metro/maps/amsterdam.grid", "metro/maps/berlin.grid", "metro/maps/vienna.grid", "metro/maps/helsinki.grid"}) {
+        CAPTURE(map);
+        // Up to 1980 at once, as a new game does.
+        const City city = City::load(*vfs, map, 21915);
+        // The original maps have a few of their own (a guard in his sentry box).
+        std::size_t built = 0;
+        const auto pairs = MetroLayout(city, vfs).mapConflicts();
+        for (const auto& [a, b] : pairs) built += city.map.items[a].timelineAdded || city.map.items[b].timelineAdded;
+        MESSAGE(map << " in 1980: " << built << " pairs with a new item, " << pairs.size() - built << " of the map's own");
+        CHECK(built == 0);
+        // The roads cut by a new building are closed, as with the bulldozer.
+        CHECK(cutRoads(*vfs, map, city, 21915) == 0);
+    }
+    // The same day after day, during a game.
+    const City city = City::load(*vfs, "metro/maps/amsterdam.grid", 10000);
+    Simulation sim(*vfs, city, Simulation::Options{1, 0, false});
+    const auto report = sim.applyTimeline(Timeline::parse(vfs->read("metro/maps/amsterdam.timeline")), 21915);
+    CHECK(report.added > 0);
+    const City later = City::fromMap(*vfs, sim.saveMap(), city.catalog, city.path);
+    const auto pairs = MetroLayout(later, vfs).mapConflicts();
+    MESSAGE("during a game: " << report.added << " added, " << report.removed << " removed, " << report.leftOut << " in the way, " << pairs.size() << " pairs");
+    for (const auto& [a, b] : pairs) MESSAGE("  " << later.map.names[later.map.items[a].name] << " / " << later.map.names[later.map.items[b].name]);
+    CHECK(pairs.empty());
 }
 
 }

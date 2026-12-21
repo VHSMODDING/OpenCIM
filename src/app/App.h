@@ -32,6 +32,7 @@ struct AppOptions {
     std::string date;        ///< optional civil date for screenshot lighting
     float renderTime = 0;    ///< animation time for reproducible screenshots
     int simulate = 0;        ///< seconds to simulate before a screenshot
+    std::vector<float> stops; ///< x,z,way,look: stops to build at these points before a screenshot
     std::vector<float> rails; ///< x,z pairs: tram rails to lay between them before a screenshot
     /// Metro to build before a screenshot: "ground|subway|elevated,x,z,x,z" for
     /// tracks, "station NAME,x,z,quarter turns" for a station; ';' between them.
@@ -156,9 +157,10 @@ private:
     std::unique_ptr<CityRenderer> shotRenderer_; ///< for drawSceneShots
     std::unique_ptr<ui::SoundOutput> uiSound_;
     std::uint64_t uiCity_ = 0; ///< City::serial of the grid's city the renderer holds
+    std::size_t sceneKinds_ = 0; ///< kinds of simulation_ the renderer has
     std::size_t uiKinds_ = 0;  ///< kinds of the simulation the renderer knows (the timeline adds some)
     /// The flames and smoke of the fires burning (fire-medium.script's emitters).
-    ParticleField fireParticles_;
+    ParticleField fireParticles_, wreckParticles_;
     std::uint64_t fireParticlesCity_ = 0; ///< City::serial whose fire object gave the emitters
     std::vector<MapInfo> maps_;
     std::optional<City> city_;

@@ -66,21 +66,28 @@ struct Timeline {
 
     /// What apply() did, and what it could not find.
     struct Report {
-        std::size_t added = 0, removed = 0, labelled = 0, valued = 0, strokes = 0, missing = 0, unknownNames = 0;
+        std::size_t added = 0, removed = 0, labelled = 0, valued = 0, strokes = 0, missing = 0, unknownNames = 0, leftOut = 0;
         std::vector<std::string> notFound; ///< the first actions that found nothing, described
+        std::vector<ItemRef> taken;        ///< what new roads and buildings took the place of
     };
-    /// What apply() needs to know of an object: its cells and what it is.
-    struct Shape {
-        int width = 1, length = 1; ///< cells, before rotation
-        bool diagonal = false;     ///< a block on the diagonal, in a square of width + length
-        enum Kind { Way, Tree, Building, Other } kind = Other;
+
+    /// What becomes of an item added where another stands (FUN_10105a50): a road,
+    /// a rail or a building takes its place, with the whole it is a part of
+    /// (TakesPlace). Anything else is left out, or hides that one item when only
+    /// that one is optional (Hides: OpenCiM takes it away).
+    enum class Meeting { Clear, TakesPlace, Hides, LeftOut };
+    /// What a timeline must know of the objects of the map (timelineRules).
+    struct Rules {
+        /// The cells an item covers, turned.
+        std::function<std::pair<int, int>(const std::string& name, int rotation)> extent;
+        /// The items `there` and `added` of the map.
+        std::function<Meeting(const GridMap& map, std::uint32_t there, std::uint32_t added)> meet;
     };
-    using Shapes = std::function<std::optional<Shape>(const std::string& name)>;
 
     /// Applies the changes of the days in [from, to] to the map, as the engine's
     /// applyChanges does (FUN_10105560 with mode 0). Saved lines keep their stops.
-    /// With shapes, a road or a building that is added takes away the trees under it.
-    Report apply(GridMap& map, std::uint32_t from, std::uint32_t to, const Shapes& shapes = {}) const;
+    /// Without rules, what is added takes nothing away.
+    Report apply(GridMap& map, std::uint32_t from, std::uint32_t to, const Rules& rules = {}) const;
     /// The actions of the days in [from, to] in the order the engine applies them:
     /// day after day, each day's groups from the last, each group from its last action.
     std::vector<std::pair<std::uint32_t, const Action*>> ordered(std::uint32_t from, std::uint32_t to) const;

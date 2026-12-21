@@ -518,7 +518,9 @@ void ObjectCatalog::add(const Vfs& vfs, const std::string& name, const std::stri
 
 void ObjectCatalog::addDiagonal(const Vfs& vfs, const std::string& name, const std::string& mesh,
                                 const std::string& source, int width, int length, int targetWidth, int targetLength) {
-    if (vfs.exists(mesh)) return add(vfs, name, mesh);
+    // Turned from the source even when a mesh of that name is there: the
+    // roofad10b to 12b of the game are drawn the other way, and stood across
+    // the roofs of its maps.
     ObjectDef def;
     def.name = name;
     def.meshPath = source;

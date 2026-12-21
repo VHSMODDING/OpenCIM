@@ -448,6 +448,8 @@ TEST_CASE("native campaign citizen identities and idle schedules are loaded from
         CHECK(simulation.world().count(WorldVehicles::Kind::Boat) > 0);
         CHECK(simulation.world().count(WorldVehicles::Kind::Airplane) > 0);
         const auto roundTrip = GridMap::parse(saved.write());
+        REQUIRE(roundTrip.roadAccess.has_value());
+        CHECK(*roundTrip.roadAccess);
         CHECK(roundTrip.citizenIdentities.front().identifier == city.map.nativeCitizens.front().id);
         CHECK(roundTrip.citizenIdentities.front().characterChoice == city.map.nativeCitizens.front().characterChoice);
         REQUIRE(roundTrip.walkers.size() == saved.walkers.size());
@@ -468,6 +470,7 @@ TEST_CASE("native campaign citizen identities and idle schedules are loaded from
         REQUIRE(roundTrip.world);
         const City resumedCity = City::fromMap(*vfs, roundTrip, ObjectCatalog::forMap(*vfs, path), path);
         Simulation resumed(*vfs, resumedCity, Simulation::Options{1, 0, false});
+        CHECK(resumed.network().segments().size() == simulation.network().segments().size());
         std::size_t flights = 0;
         for (const auto& vehicle : roundTrip.world->vehicles) {
             if (!vehicle.dynamicRoute.empty()) ++flights;
@@ -529,7 +532,7 @@ TEST_CASE("traffic is close to the saved games") {
         CHECK(simulation.network().connectedShare() > 0.99);
         for (int i = 0; i < 300; ++i) simulation.update(1);
         const auto s = simulation.traffic().stats();
-        MESSAGE(map << ": " << s.cars << " cars, " << s.standing << " standing, " << s.meanSpeed << " m/s");
+        MESSAGE(map << ": " << s.cars << " cars, " << s.standing << " standing, " << s.stuck << " stuck, " << s.meanSpeed << " m/s");
         CHECK(s.cars >= fewest);
         CHECK(s.cars <= most);
         CHECK(s.standing * 5 < s.cars);
@@ -2184,6 +2187,167 @@ TEST_CASE("a fire in a sandbox game shows the script's flames and puts the news 
     script::Value citizen;
     REQUIRE(truck->call(engine.interpreter(), "getCitizen", {}, citizen));
     CHECK(citizen.isNull());
+    for (const std::string& error : engine.interpreter().errors()) FAIL_CHECK(error);
+    std::filesystem::remove_all(user);
+}
+
+TEST_CASE("accidents: wrecks, debris that close the street, at times the police, and line vehicles back in service") {
+    Vfs* vfs = game();
+    if (!vfs) return;
+    const City city = City::load(*vfs, "metro/maps/berlin.grid");
+    Simulation simulation(*vfs, city, Simulation::Options{4, 4, false});
+    simulation.setFires(false);
+    for (int i = 0; i < 60 * 20; ++i) simulation.update(0.05f);
+    int crashes = 0, police = 0, debris = 0;
+    float longest = 0;
+    std::unordered_set<std::uint32_t> wrecks;
+    // One reckless driver every 5 s for 4 min.
+    for (int i = 0; i < 240 * 20; ++i) {
+        if (i % 100 == 0) {
+            const auto& cars = simulation.traffic().cars();
+            for (std::size_t k = 0; k < cars.size(); ++k)
+                if (const auto& c = cars[(k * 7 + static_cast<std::size_t>(i)) % cars.size()]; !c.service && !c.crashed && c.speed > 5) {
+                    simulation.traffic().setReckless(c.id);
+                    break;
+                }
+        }
+        simulation.update(0.05f);
+        for (const auto& c : simulation.traffic().cars())
+            if (c.crashed) {
+                crashes += wrecks.insert(c.id).second;
+                longest = std::max(longest, c.waiting);
+                CHECK(length(c.slide) < 10);
+            }
+        debris = std::max(debris, static_cast<int>(simulation.debris().size()));
+        police += std::any_of(simulation.debris().begin(), simulation.debris().end(), [&](const auto& d) { return d.police != Traffic::kNone && simulation.traffic().find(d.police); });
+    }
+    MESSAGE(crashes << " wrecks, " << debris << " debris at most at once, police there for " << police * 0.05 << " s");
+    CHECK(crashes >= 10);
+    CHECK(debris > 0);
+    CHECK(police > 0);
+    CHECK(longest <= Traffic::kLineWreckSeconds + 1);
+    // All cleared away in the end, the traffic running again.
+    for (int i = 0; i < 130 * 20; ++i) simulation.update(0.05f);
+    CHECK(simulation.debris().empty());
+    CHECK(simulation.wrecks().empty());
+    const auto stats = simulation.traffic().stats();
+    MESSAGE(stats.cars << " cars, " << stats.standing << " standing, " << stats.stuck << " stuck");
+    CHECK(stats.stuck * 20 < stats.cars);
+}
+
+TEST_CASE("with services traffic the emergency services come to an accident and clear it, the injured go to hospital") {
+    Vfs* vfs = game();
+    if (!vfs) return;
+    const City city = City::load(*vfs, "metro/maps/berlin.grid");
+    Simulation::Options options{4, 4, false};
+    options.servicesTraffic = true;
+    Simulation simulation(*vfs, city, options);
+    simulation.setFires(false);
+    for (int i = 0; i < 40 * 20; ++i) simulation.update(0.05f);
+    struct Seen { float arrived = -1; bool ambulance = false, brigade = false, toHospital = false, cleared = false; };
+    std::map<std::uint32_t, Seen> seen;
+    std::map<std::uint32_t, std::uint32_t> coming; // car, accident
+    float passing = 0, longest = 0;
+    const auto look = [&] {
+        for (const auto& a : simulation.accidents()) {
+            Seen& s = seen[a.id];
+            longest = std::max(longest, a.age);
+            s.cleared |= a.cleared;
+            for (const auto& u : a.units) {
+                using Unit = Simulation::Accident::Unit;
+                s.ambulance |= u.duty == Visit::Injury;
+                s.brigade |= u.duty == Visit::Fire;
+                if (u.phase == Unit::Working && s.arrived < 0) s.arrived = a.age;
+                const auto* car = u.car == Traffic::kNone ? nullptr : simulation.traffic().find(u.car);
+                if (car) passing = std::max(passing, std::abs(car->aside));
+                if (car && u.phase == Unit::Leaving) {
+                    CHECK(car->emergency == (u.duty == Visit::Injury));
+                    s.toHospital |= u.duty == Visit::Injury && !car->halted;
+                }
+            }
+            if (!a.cleared) CHECK(std::any_of(a.wrecks.begin(), a.wrecks.end(), [&](std::uint32_t c) { return simulation.traffic().find(c); }));
+        }
+    };
+    for (int i = 0; i < 300 * 20; ++i) {
+        if (i % 500 == 0 && simulation.accidents().size() < 3) {
+            int n = 0;
+            for (const auto& c : simulation.traffic().cars())
+                if (!c.service && !c.crashed && c.speed > 8 && ++n <= 3) simulation.traffic().setReckless(c.id);
+        }
+        simulation.update(0.05f);
+        look();
+    }
+    for (int i = 0; i < 400 * 20 && !simulation.accidents().empty(); ++i) {
+        simulation.update(0.05f);
+        look();
+    }
+    int reached = 0, ambulances = 0, brigades = 0, hospital = 0;
+    float mean = 0;
+    for (const auto& [id, s] : seen) {
+        reached += s.arrived >= 0;
+        mean += std::max(0.0f, s.arrived);
+        ambulances += s.ambulance;
+        brigades += s.brigade;
+        hospital += s.toHospital;
+    }
+    MESSAGE(seen.size() << " accidents, " << reached << " reached, after " << mean / static_cast<float>(std::max(1, reached)) << " s on average; " << ambulances << " with an ambulance, " << hospital
+                        << " to hospital, " << brigades << " with the fire brigade; the longest " << longest << " s; at most " << passing << " m aside");
+    CHECK(seen.size() >= 4);
+    CHECK(reached * 10 >= static_cast<int>(seen.size()) * 7);
+    CHECK(ambulances > 0);
+    CHECK(ambulances < static_cast<int>(seen.size())); // not every time
+    CHECK(hospital > 0);
+    CHECK(passing > 1.4f);
+    CHECK(simulation.accidents().empty());
+    CHECK(simulation.debris().empty());
+}
+
+TEST_CASE("an accident in a sandbox game is counted and put in the news by the game's script, the wrecks smoke") {
+    Vfs* vfs = game();
+    if (!vfs) return;
+    const auto user = std::filesystem::temp_directory_path() / "opencim-test-accident";
+    std::filesystem::remove_all(user);
+    std::filesystem::create_directories(user);
+    std::string file = GraphicsSettings{}.writeTo(vfs->readText("metro/defaults/settings.script"));
+    file.replace(file.find("$language = \"\""), 14, "$language = \"en_US\"");
+    std::ofstream(user / "settings.script", std::ios::binary) << file;
+    ui::UiEngine engine(*vfs, user);
+    engine.start(1440, 900);
+    const auto run = [&](double seconds) {
+        for (double t = 0; t < seconds; t += 1.0 / 30) engine.update(1.0 / 30);
+    };
+    int n = 0;
+    const auto eval = [&](const std::string& e) {
+        return engine.interpreter().evaluate("return (" + e + ");", "test#accident" + std::to_string(++n), nullptr);
+    };
+    run(12);
+    REQUIRE(engine.act("click:New game"));
+    run(2);
+    REQUIRE(engine.act("click:Sandbox"));
+    run(3);
+    REQUIRE(engine.act("click:Helsinki"));
+    REQUIRE(engine.act("click:START"));
+    run(40);
+    REQUIRE(engine.act("click:Play"));
+    run(3);
+    REQUIRE(engine.grid());
+    Simulation& simulation = *engine.grid()->simulation();
+    const auto before = eval("MAIN.$gameData.$yearlyCollisions").toInt();
+    for (int second = 0; second < 120 && simulation.wrecks().empty(); ++second) {
+        for (const auto& c : simulation.traffic().cars())
+            if (!c.service && c.speed > 5) {
+                simulation.traffic().setReckless(c.id);
+                break;
+            }
+        run(1);
+    }
+    const auto wrecks = simulation.wrecks();
+    REQUIRE(wrecks.size() >= 2);
+    CHECK(eval("MAIN.$gameData.$yearlyCollisions").toInt() > before);
+    const auto smoke = engine.grid()->wreckEffect(simulation.kinds()[wrecks.front().kind].def->name);
+    REQUIRE(smoke.size() == 1);
+    CHECK(smoke[0].density == doctest::Approx(20));
+    CHECK(smoke[0].autoemit);
     for (const std::string& error : engine.interpreter().errors()) FAIL_CHECK(error);
     std::filesystem::remove_all(user);
 }
@@ -4202,7 +4366,10 @@ TEST_CASE("native autonomous vehicles and private drivers resume across the inst
     if (!vfs) return;
     std::size_t maps = 0, drivers = 0, parked = 0, trains = 0, boats = 0, aircraft = 0, nativeBoats = 0, nativeDrivers = 0, parkedArrivals = 0, nativeTrains = 0, completeTrainRoutes = 0;
     for (const auto& [key, entry] : vfs->files()) {
-        if (!key.ends_with("/map.grid") || !vfs->exists(entry.path.substr(0, entry.path.size() - 8) + "game.campaign")) continue;
+        const bool installedMap = key.starts_with("metro/maps/") ||
+            (key.starts_with("addons/") && key.find("/maps/") != std::string::npos);
+        if (!installedMap || !key.ends_with("/map.grid") || !vfs->exists(entry.path.substr(0, entry.path.size() - 8) + "game.campaign")) continue;
+        CAPTURE(entry.path);
         const auto city = City::load(*vfs, entry.path);
         Simulation simulation(*vfs, city, Simulation::Options{1, 0, false});
         const auto checkpoint = simulation.saveMap();
@@ -4863,7 +5030,12 @@ TEST_CASE("every task of the scenarios starts and is checked without a script er
                 REQUIRE(transit.extend(line->id, studentStops.front()));
                 REQUIRE(transit.extend(line->id, studentStops[i]));
                 engine.interpreter().globals["objectiveLine"] = script::Value(std::static_pointer_cast<script::Object>(line));
-                REQUIRE(engine.act("run:MAIN.$vehiclepanel.$selectedObject = \"" + model + "\"; $purchased = MAIN.$vehiclepanel.purchaseVehicle(); MAIN.$linepanel.createBus($objectiveLine, $purchased); MAIN.$linepanel.togglePauseLine($objectiveLine);"));
+                // A second bus improves service frequency on each dormitory route.
+                for (int busNumber = 0; busNumber < 2; ++busNumber) {
+                    REQUIRE(engine.act("run:MAIN.$vehiclepanel.$selectedObject = \"" + model + "\"; $purchased = MAIN.$vehiclepanel.purchaseVehicle(); MAIN.$linepanel.createBus($objectiveLine, $purchased);"));
+                    REQUIRE(transit.line(line->id)->vehicles.size() == static_cast<std::size_t>(busNumber + 1));
+                }
+                REQUIRE(engine.act("run:MAIN.$linepanel.togglePauseLine($objectiveLine);"));
                 REQUIRE(transit.line(line->id)->active);
             }
             REQUIRE(engine.act("run:MAIN.$grid.timeSpeed = 10; MAIN.$mainClock.speed = 10;"));
@@ -4929,6 +5101,40 @@ TEST_CASE("every task of the scenarios starts and is checked without a script er
             }
             if (eval(completed).truthy()) ++fleetObjectives;
             else MESSAGE(task << " fleet objective still pending");
+        }
+        if (n == 9 || n == 12) {
+            // Fulfil the fare petitions through the original company policy panel.
+            const std::string ticketTask = n == 9 ? "s09_task08" : "s12_task19";
+            const std::string ticketCompleted = "defined MAIN.$score.$completedTasks[\"" + ticketTask + "\"]";
+            REQUIRE(engine.act("run:foreach (values MAIN.$scenario.$scenario.$objectives) { if (defined current[\"task\"] && current[\"task\"] == \"" + ticketTask + "\") $fareObjective = current; }"));
+            REQUIRE(eval("defined $fareObjective").truthy());
+            REQUIRE_FALSE(eval(ticketCompleted).truthy());
+            REQUIRE(engine.act("run:MAIN.$hqpanel.selectTab(3);"));
+            for (int type = 0; type < (n == 9 ? 5 : 4); ++type) {
+                const std::string index = std::to_string(type);
+                const std::string target = n == 9
+                    ? "$fareObjective[\"originalPrices\"][" + index + "] - 10"
+                    : "$fareObjective[\"originalPrice" + index + "\"] - $fareObjective[\"targetPrice\"]";
+                const auto price = eval(target).toInt();
+                REQUIRE(price >= 10);
+                REQUIRE(engine.act("run:MAIN.$hqpanel.$tabs[3].changeTicketPrice(" + index + ", " + std::to_string(price) + ");"));
+                CHECK(eval("MAIN.$gameData.$ticketPrices[" + index + "]").toInt() == price);
+            }
+            run(15);
+            CHECK(eval(ticketCompleted).truthy());
+        }
+        if (n == 12) {
+            REQUIRE(engine.act(R"(run:foreach (values MAIN.$scenario.$scenario.$objectives) { if (defined current["task"] && current["task"] == "s12_task22") $wageObjective = current; })"));
+            REQUIRE(eval("defined $wageObjective").truthy());
+            REQUIRE_FALSE(eval(R"(defined MAIN.$score.$completedTasks["s12_task22"])").truthy());
+            for (int type = 0; type < 4; ++type) {
+                const auto index = std::to_string(type);
+                const auto wage = eval("$wageObjective[\"originalWageLevel" + index + "\"] + $wageObjective[\"raiseAmount\"]").toInt();
+                REQUIRE(engine.act("run:MAIN.$hqpanel.$tabs[3].changeWageLevel(" + index + ", " + std::to_string(wage) + ");"));
+                CHECK(eval("MAIN.$gameData.$wageLevel[" + index + "]").toInt() == wage);
+            }
+            run(15);
+            CHECK(eval(R"(defined MAIN.$score.$completedTasks["s12_task22"])").truthy());
         }
         for (const std::string& e : engine.interpreter().errors()) FAIL_CHECK(e);
     }
@@ -5365,6 +5571,9 @@ $grid.vehicles.enabled = true;
     Simulation resumed(*vfs,loaded,Simulation::Options{1,0,false});
     const auto restored=resumed.saveMap();
     REQUIRE(restored.world);
+    CHECK(resumed.network().segments().size() == sim.network().segments().size());
+    REQUIRE(checkpoint.roadAccess.has_value());
+    CHECK(restored.roadAccess == checkpoint.roadAccess);
     CHECK(restored.world->enabled==checkpoint.world->enabled);
     CHECK(restored.world->randomState==checkpoint.world->randomState);
     CHECK(restored.world->compositions==checkpoint.world->compositions);

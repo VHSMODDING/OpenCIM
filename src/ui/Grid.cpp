@@ -68,6 +68,7 @@ void Grid::set(Interpreter& in, const std::string& name, const Value& value) {
         disableEvents_ = value.truthy();
         if (sim_) sim_->setPaying(!disableEvents_);
         if (sim_) sim_->setFires(!disableEvents_);
+        if (sim_) sim_->setAccidents(!disableEvents_);
         return;
     }
     if (name == "startFire") {
@@ -465,10 +466,11 @@ bool Grid::applyToMap(Interpreter& in, const Timeline& timeline, std::uint32_t f
     if (!sim_ || !city_ || !timeline.changes(from, to)) return false;
     sim_->settleGround(*city_);
     GridMap map = sim_->saveMap();
-    const Timeline::Report report = timeline.apply(map, from, to, timelineShapes(city_->catalog));
+    const Timeline::Report report = timeline.apply(map, from, to, timelineRules(city_->catalog, engine.vfs()));
     log::info("timeline: days " + std::to_string(from) + " to " + std::to_string(to) + " on the map, " + std::to_string(report.added) + " added, " +
               std::to_string(report.removed) + " removed, " + std::to_string(report.strokes) + " strokes, " + std::to_string(report.missing) + " not found");
     auto city = std::make_unique<City>(City::fromMap(engine.vfs(), std::move(map), city_->catalog, city_->path));
+    city->mend(engine.vfs(), report.taken);
     city->day = city_->day;
     const std::string path = path_;
     return load(in, path, std::nullopt, std::move(city));
@@ -574,6 +576,7 @@ bool Grid::load(Interpreter& in, const std::string& path, std::optional<std::uin
         } catch (const std::exception&) {}
         sim_->showMarkers(markers);
         sim_->setFires(!disableEvents_);
+        sim_->setAccidents(!disableEvents_);
         fireInstances_.clear();
     } catch (const std::exception& e) {
         log::error("grid: " + path + ": " + e.what());
@@ -751,6 +754,9 @@ void Grid::report(double seconds) {
         }
     }
     if (disableEvents_) return; // the streets fill up: nothing to tell
+    // Accidents: game.script counts them and puts the news in the ticker.
+    for (const std::uint32_t id : happened.crashes)
+        if (const auto c = car(id)) in.fire(world_, "onCrashBegin", Value(), {object(c)});
     for (const Transit::Boarding& b : happened.boardings)
         if (const auto v = vehicle(b.vehicleId))
             in.fire(v, "onGetPassenger", Value(), {object(citizen(b.citizen)), Value(static_cast<double>(b.waited)), Value(b.alreadyPaid)});
@@ -836,6 +842,14 @@ std::vector<EmitterDef> Grid::fireEffect() const {
     const auto it = types_.find("fire-medium");
     if (it == types_.end() || !it->second.object) return {};
     return ParticleEmitter::of(*it->second.object);
+}
+
+std::vector<EmitterDef> Grid::wreckEffect(const std::string& model) const {
+    const auto it = types_.find(model);
+    if (it == types_.end() || !it->second.object) return {};
+    std::vector<EmitterDef> effect = ParticleEmitter::of(*it->second.object);
+    std::erase_if(effect, [](const EmitterDef& e) { return e.conditions != 0x40000; }); // GRIDVEHICLE_CRASHED
+    return effect;
 }
 
 Value Grid::type(const std::string& name) const {

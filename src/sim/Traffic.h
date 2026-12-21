@@ -9,6 +9,7 @@
 
 #include <cstdint>
 #include <functional>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -64,12 +65,20 @@ public:
         bool emergencyService = false;   ///< an ambulance, police car or fire engine on a call
         bool emergency = false;          ///< responding with priority and warning lights
         float passingCooldown = 0;
+        /// Metres to the right of its lane's middle: an emergency vehicle
+        /// between two lines of cars, or a car that lets it through.
+        float aside = 0, asideTo = 0, asideRear = 0;
+        float makesWay = -10;            ///< when a siren last asked it to, in the traffic's time
+        bool kept = false;               ///< a wreck that waits for the emergency services
         float halt = 0;                  ///< where to stop on the last segment, in metres
         float stalled = 0;               ///< seconds it cannot move, broken down
         float age = 0;                   ///< seconds since it set out
         /// Its acceleration in m/s^2, followed at 4 m/s^2 a second at most:
         /// how hard its engine works, for its sound (FUN_1010e3f0).
         float load = 0;
+        bool reckless = false;           ///< brakes for nobody until it runs into someone
+        bool crashed = false;            ///< a wreck, sliding to a stop, then removed
+        Vec3 slideWay{0, 0, 0}, slide{0, 0, 0}; ///< where a wreck slides to, and how far it has
     };
     struct Stats { std::size_t cars = 0, standing = 0, stuck = 0; float meanSpeed = 0; };
 
@@ -130,6 +139,33 @@ public:
     /// The vehicle stops where it is, and those behind wait.
     void stall(std::uint32_t id, float seconds);
     const Car* find(std::uint32_t id) const;
+
+    /// Accidents, as the engine has them: now and then a driver on the move
+    /// stops braking for the others (FUN_100ceee0), and runs into someone
+    /// (FUN_1010de50); both vehicles are then wrecks. Off by default.
+    void setAccidents(bool on) { accidents_ = on; }
+    /// That driver brakes for nobody any more.
+    void setReckless(std::uint32_t id);
+    /// A wreck come to rest, where its debris lie.
+    struct Wreck { std::uint32_t car = 0; Vec3 position; };
+    /// A reckless car that ran into someone, how fast against it, and all the wrecks of it.
+    struct Crash { std::uint32_t car = 0; float speed = 0; std::vector<std::uint32_t> wrecks; };
+    /// Crashes, and wrecks at rest, since the last call.
+    std::vector<Crash> takeCrashes() { return std::exchange(crashes_, {}); }
+    std::vector<Wreck> takeWrecks() { return std::exchange(wrecks_, {}); }
+    /// The debris of an accident close the lanes they lie on (crash.script:
+    /// two GRID_PATH_BLOCKER ways 12 m long that cross at `centre`), until
+    /// unblock() with the number returned.
+    std::uint32_t block(Vec3 centre);
+    void unblock(std::uint32_t number);
+    /// A wreck is not taken away while it is kept.
+    void keepWreck(std::uint32_t id, bool on);
+    /// The place `metres` behind the front of a car on its lanes: a segment and where on it.
+    std::pair<std::uint32_t, float> behind(std::uint32_t id, float metres) const;
+    /// An emergency vehicle that cannot get nearer stops where it is, as if arrived.
+    void haltHere(std::uint32_t id);
+    /// Seconds a wreck stands before its driver leaves it, or its line takes it away.
+    static constexpr float kWreckSeconds = 30, kLineWreckSeconds = 60;
     VehicleMotion::Segment savedSegment(std::uint32_t segment) const;
     std::uint32_t resolveSegment(const VehicleMotion::Segment& key);
     std::optional<VehicleMotion> saveMotion(std::uint32_t id) const;
@@ -160,10 +196,32 @@ private:
     struct Claim { std::uint32_t car = 0; float since = 0, seen = -10; };
 
     void plan(Car& car);
+    void crash(Car& car);
+    /// How fast it goes against the limit there: 1, more for a siren on a free lane.
+    float priority(const Car& car, const RoadNetwork::Lane& lane) const;
+    /// The side of a lane's segment with another lane along it, where a siren
+    /// goes between the two: 1 right, -1 left, 0 none.
+    int openSide(std::uint32_t segment);
+    /// The room of an emergency vehicle that goes over to `to` metres aside:
+    /// whatever stands within its width there, whichever way that goes.
+    float corridorGap(const Car& car, float to, float& leaderSpeed) const;
+    /// Nobody beside its own body if it went over to `to` metres aside.
+    bool mayGoTo(const Car& car, float to) const;
+    void steer(Car& car, float laneGap, float laneSpeed, float wanted);
+    void makeWay();
+    /// gapAhead, or for a siren that of its corridor.
+    float clearAhead(const Car& car, float& leaderSpeed) const { return car.emergency ? corridorGap(car, car.asideTo, leaderSpeed) : gapAhead(car, leaderSpeed); }
+    Vec3 bodyPoint(const Car& car, float back) const;
+    /// The vehicles that car runs into where it is now, by index.
+    std::vector<std::uint32_t> contacts(const Car& car) const;
     bool reverseTrain(Car& car, std::uint32_t destination, float halt);
     /// At a buffer stop's turn, where reverseTrain cannot: onto the other track.
     bool crossOver(Car& car);
+    /// Whether vehicles use the lanes crossing its way onto that track; claims them if so.
+    bool crossOverBusy(const Car& car);
+    bool blocksCrossing(const Car& tram, std::uint32_t lane) const;
     void tryPass(Car& car, float gap);
+    void holdOccupiedCrossings(Car& car);
     void index();
     void configureSpace();
     void addSpatial(std::uint32_t car, Vec3 point);
@@ -189,6 +247,7 @@ private:
     template <typename F> void onSegment(std::uint32_t segment, F&& visit) const {
         for (std::uint32_t k = head_[segment]; k != kNone; k = link_[k]) visit(k);
     }
+    float headStart(const Car& car) const;
     enum class Reservation { Granted, Busy, NoRoom };
     /// Reserves the lanes from path index `entry` up to the first place where
     /// the car could stop without blocking a crossing: all of them or none.
@@ -217,6 +276,15 @@ private:
     std::vector<std::uint16_t> queues_;  ///< standing cars per lane
     std::vector<Claim> claims_;          ///< per lane, oldest waiting car
     std::vector<std::uint32_t> arrivals_, halts_;
+    struct Closed { std::uint32_t number; float from, to; }; ///< metres along the segment
+    std::unordered_map<std::uint32_t, std::vector<Closed>> closed_; ///< by segment
+    std::uint32_t nextBlock_ = 1;
+    std::unordered_map<std::uint32_t, int> openSides_; ///< openSide, once worked out
+    std::vector<std::vector<std::uint32_t>> roadCells_; ///< road segments by spatial cell, for openSide
+    bool accidents_ = false;
+    std::vector<Crash> crashes_;
+    std::vector<Wreck> wrecks_;
+    Random accidentRandom_; ///< apart, so that the traffic is the same with and without
     float giveUp_ = 150;    ///< seconds without moving: the driver leaves the car
     float longestTrip_ = 1e30f; ///< seconds on the road
     Random random_;

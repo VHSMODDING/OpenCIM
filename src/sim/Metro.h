@@ -6,6 +6,7 @@
 
 #include <array>
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <optional>
 #include <string>
@@ -74,6 +75,11 @@ public:
     /// connection: another piece takes their place, or they go as well when
     /// there is none. `plan.removed` starts with the item itself.
     Plan planRemoval(std::uint32_t id) const;
+    /// The same for the neighbours of ways that a timeline's new buildings took
+    /// the place of and that are gone already.
+    Plan planMend(const std::vector<Timeline::ItemRef>& taken) const;
+    /// An item as the timeline names it.
+    Timeline::ItemRef refOf(std::uint32_t id) const;
     /// The item a piece came with, or kNone.
     std::uint32_t parentOf(std::uint32_t id) const {
         const auto it = parents_.find(id);
@@ -168,6 +174,31 @@ public:
     /// (gsGridItem::checkConflict) says are in each other's way. The original
     /// editor laid them all, so there should be none (for the tests).
     std::vector<std::pair<std::uint32_t, std::uint32_t>> mapConflicts() const;
+    /// An item as the conflict test sees it: its template, where it stands,
+    /// its flags (the item's and the template's) and who it hangs on.
+    struct Held {
+        const ObjectDef* def = nullptr;
+        std::uint32_t id = kNone;
+        int x = 0, z = 0, rotation = 0, height = 0;
+        std::uint32_t flags = 0;
+        std::uint32_t parent = kNone; ///< the id it hangs on
+        std::uint32_t grand = kNone;  ///< and the one that hangs on
+        bool temp = false;            ///< a piece of a plan (GRID_ITEM_TEMP)
+    };
+    /// gsGridItem::checkConflict: are a and b in each other's way? `roadFlags`
+    /// gives the flags of the road under a tram piece, if there is one.
+    using RoadFlags = std::function<std::optional<std::uint32_t>(const Held& rails)>;
+    static bool clash(const Held& a, const Held& b, const Vfs* vfs, const RoadFlags& roadFlags);
+    /// What the timeline does of an item added where another stands (FUN_10105a50).
+    static Timeline::Meeting meet(const Held& there, const Held& added, const Vfs* vfs, const RoadFlags& roadFlags);
+    /// What a piece the timeline adds takes the place of, among the items and
+    /// the pieces of the plan. `gone`: ids already taken away.
+    struct Arrival {
+        bool leftOut = false;            ///< it gives way: not placed
+        bool planned = false;            ///< a piece of the plan is in its way
+        std::vector<std::uint32_t> taken; ///< ids
+    };
+    Arrival arrival(const Piece& piece, std::uint32_t itemFlags, const std::vector<Piece>& pieces, const std::unordered_set<std::uint32_t>& gone) const;
     const ObjectDef* defOfId(std::uint32_t id) const {
         const auto it = defs_.find(id);
         return it == defs_.end() ? nullptr : it->second;
@@ -204,26 +235,15 @@ private:
     /// Why the piece cannot stand there, or "". Adds optional items in the way to `removed`.
     std::string blocked(const Piece& p, const std::vector<Piece>& pieces, const std::unordered_set<std::uint32_t>& replaced, std::vector<std::uint32_t>& removed) const;
     void addBlocks(std::uint32_t id, const ObjectDef& def, int rotation, int x, int z, int height, std::uint32_t itemFlags = 0);
-    /// An item as the conflict test sees it: its template, where it stands,
-    /// its flags (the item's and the template's) and who it hangs on.
     /// Ids given to the pieces of a plan while they are checked (index added).
     static constexpr std::uint32_t kPlanned = 0xF0000000u;
-    struct Held {
-        const ObjectDef* def = nullptr;
-        std::uint32_t id = kNone;
-        int x = 0, z = 0, rotation = 0, height = 0;
-        std::uint32_t flags = 0;
-        std::uint32_t parent = kNone; ///< the id it hangs on
-        std::uint32_t grand = kNone;  ///< and the one that hangs on
-        bool temp = false;            ///< a piece of a plan (GRID_ITEM_TEMP)
-    };
     Held held(std::uint32_t id) const;
-    /// gsGridItem::checkConflict: are a and b in each other's way?
+    /// gsGridItem::checkConflict among the items here.
     bool clash(const Held& a, const Held& b) const;
     /// The road a tram piece lies on: its parent, else the road of its node at its height.
     std::uint32_t tramRoad(const Held& h) const;
     /// The walk map of a template, or null.
-    const std::vector<std::uint32_t>* walkOf(const ObjectDef& def) const;
+    static const std::vector<std::uint32_t>* walkOf(const ObjectDef& def, const Vfs* vfs);
     struct Standing {
         int rotation = 0, height = 0;
         std::uint32_t flags = 0; ///< the item's own flags (the map's)
@@ -252,6 +272,8 @@ private:
     /// (`left`: what each keeps), or go too when no model is left (`open`).
     void roadRemoval(std::uint32_t id, const std::unordered_set<std::uint32_t>& gone, std::map<std::uint32_t, std::uint32_t>& left,
                      std::vector<std::uint32_t>& open) const;
+    void cutWays(const RoadNode node, int nx, int nz, const std::unordered_set<std::uint32_t>& gone, std::map<std::uint32_t, std::uint32_t>& left,
+                 std::vector<std::uint32_t>& open) const;
     /// The pieces that the neighbours left by roadRemoval get.
     void roadLeftovers(Plan& plan, const std::map<std::uint32_t, std::uint32_t>& left) const;
     /// The road models and nodes of the map (constructor).

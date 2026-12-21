@@ -559,6 +559,12 @@ Bytes GridMap::write() const {
         const auto chunk=w.open(0x4f435708); w.u32(services->runtime?3:1);
         writeServices(w,*services); w.close(chunk);
     }
+    if (roadAccess.has_value()) {
+        const auto chunk = w.open(0x4f435709);
+        w.u32(1);
+        w.u32(*roadAccess ? 1 : 0);
+        w.close(chunk);
+    }
     w.close(root);
     return std::move(w.out);
 }
@@ -594,6 +600,11 @@ GridMap GridMap::parse(ByteView data) {
             parseNativeWalkers(map, c);
         } else if (type == 0x07060000) {
             parseLines(map, c);
+        } else if (type == 0x4f435709) {
+            if (c.u32() != 1) continue;
+            const auto enabled = c.u32();
+            if (enabled > 1 || !c.atEnd()) throw FormatError("grid: invalid road access mode");
+            map.roadAccess = enabled != 0;
         } else if(type==0x4f435708) {
             const auto version=c.u32();
             if(version>=1 && version<=3) map.services=readServices(c,version);

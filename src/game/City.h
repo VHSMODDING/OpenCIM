@@ -64,6 +64,8 @@ public:
     /// Ground height in metres, interpolated between cell corners.
     float groundHeight(float x, float z) const;
     Vec3 center() const;
+    /// Closes the roads that led to what a timeline took away (MetroLayout::planMend).
+    void mend(const Vfs& vfs, const std::vector<Timeline::ItemRef>& taken);
 
 private:
     // Multiple overlapping objects may own the same covered quarter.
@@ -73,7 +75,8 @@ private:
 };
 
 /// What a timeline must know of the objects of a catalog.
-Timeline::Shapes timelineShapes(const ObjectCatalog& catalog);
+/// The catalog and the files must outlive them.
+Timeline::Rules timelineRules(const ObjectCatalog& catalog, const Vfs& vfs);
 
 /// Where an item's mesh goes. Verified against the original maps, see
 /// docs/formats/grid.md ("Placing objects").

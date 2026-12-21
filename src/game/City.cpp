@@ -90,21 +90,40 @@ GridMap::Item itemOf(const Placement& p, float cellSize) {
     return item;
 }
 
-Timeline::Shapes timelineShapes(const ObjectCatalog& catalog) {
-    return [&catalog](const std::string& name) -> std::optional<Timeline::Shape> {
-        const ObjectDef* def = catalog.find(name);
-        if (!def) return std::nullopt;
-        Timeline::Shape s;
-        s.width = def->width;
-        s.length = def->length;
-        s.diagonal = def->generatedDiagonal;
-        if (def->type == "GRID_ITEM_TREE") s.kind = Timeline::Shape::Tree;
-        else if (def->type == "GRID_ITEM_BUILDING") s.kind = Timeline::Shape::Building;
-        else if (def->type != "GRID_ITEM_MARKER" && def->type != "GRID_ITEM_SPAWNPOINT" && def->type != "GRID_ITEM_TIMER" && def->type != "GRID_ITEM_NONE" &&
-                 def->type != "GRID_ITEM_SUBWAY_METRO" && !def->type.empty())
-            s.kind = Timeline::Shape::Way;
-        return s;
+Timeline::Rules timelineRules(const ObjectCatalog& catalog, const Vfs& vfs) {
+    using Held = MetroLayout::Held;
+    const auto held = [&catalog](const GridMap& map, std::uint32_t i) {
+        const GridMap::Item& item = map.items[i];
+        Held h;
+        h.def = catalog.find(map.names[item.name]);
+        h.id = i;
+        h.x = item.x;
+        h.z = item.z;
+        h.rotation = item.rotation & 3;
+        h.height = item.height;
+        h.flags = item.flags | (h.def ? h.def->flags : 0);
+        if (item.parent) {
+            h.parent = item.parent - 1;
+            if (const std::uint32_t up = map.items[h.parent].parent) h.grand = up - 1;
+        }
+        return h;
     };
+    Timeline::Rules rules;
+    rules.extent = [&catalog](const std::string& name, int rotation) {
+        const ObjectDef* def = catalog.find(name);
+        if (!def) return std::pair{1, 1};
+        return rotation & 1 ? std::pair{def->gridLength, def->gridWidth} : std::pair{def->gridWidth, def->gridLength};
+    };
+    rules.meet = [held, &vfs](const GridMap& map, std::uint32_t there, std::uint32_t added) {
+        const Held a = held(map, there), b = held(map, added);
+        if (!a.def || !b.def) return Timeline::Meeting::Clear;
+        // The rails of the maps hang on their road.
+        return MetroLayout::meet(a, b, &vfs, [&](const Held& rails) -> std::optional<std::uint32_t> {
+            if (rails.parent == MetroLayout::kNone) return std::nullopt;
+            return held(map, rails.parent).flags;
+        });
+    };
+    return rules;
 }
 
 City City::load(const Vfs& vfs, std::string_view mapPath) {
@@ -116,25 +135,59 @@ City City::load(const Vfs& vfs, std::string_view mapPath, std::uint32_t day) {
     ObjectCatalog catalog = ObjectCatalog::forMap(vfs, mapPath);
     const std::string timelinePath = stripExtension(mapPath) + ".timeline";
     std::uint32_t at = 0;
+    std::vector<Timeline::ItemRef> taken;
     if (vfs.exists(timelinePath)) {
         try {
             const Timeline timeline = Timeline::parse(vfs.read(timelinePath));
             at = std::max(day, timeline.savedDay);
             if (day > timeline.savedDay) {
-                const Timeline::Report r = timeline.apply(map, timeline.savedDay + 1, day, timelineShapes(catalog));
+                const Timeline::Report r = timeline.apply(map, timeline.savedDay + 1, day, timelineRules(catalog, vfs));
                 log::info("timeline " + timelinePath + ": days " + std::to_string(timeline.savedDay + 1) + " to " + std::to_string(day) + ", " +
                           std::to_string(r.added) + " objects added, " + std::to_string(r.removed) + " removed, " + std::to_string(r.missing) + " not found");
+                taken = r.taken;
             }
         } catch (const std::exception& e) {
             log::warning("timeline " + timelinePath + ": " + e.what());
         }
     }
     City city = build(std::move(map), std::move(catalog), vfs, mapPath);
+    city.mend(vfs, taken);
     city.day = at;
     // The timeline counts days from 1 January 1920 (day 701265 in the
     // game's civil calendar). Start the inhabitants in the requested year.
     city.location.year = yearOfDay(701265L + static_cast<long>(day));
     return city;
+}
+
+void City::mend(const Vfs& vfs, const std::vector<Timeline::ItemRef>& taken) {
+    if (taken.empty()) return;
+    Timeline change;
+    change.days.push_back({1, {{}}});
+    std::vector<Timeline::Action>& actions = change.days[0].groups[0].actions;
+    {
+        const MetroLayout layout(*this, &vfs);
+        const MetroLayout::Plan plan = layout.planMend(taken);
+        // The actions of a group apply from the last: what goes, then what comes.
+        for (const MetroLayout::Piece& p : plan.pieces) {
+            Timeline::Action a;
+            a.type = Timeline::Add;
+            a.item = {p.def->name, static_cast<std::int16_t>(p.x), static_cast<std::int16_t>(p.height), static_cast<std::int16_t>(p.z),
+                      static_cast<std::int16_t>(p.rotation), static_cast<std::uint32_t>(p.texture & 3)};
+            actions.push_back(std::move(a));
+        }
+        for (const std::uint32_t id : plan.removed) {
+            Timeline::Action a;
+            a.type = Timeline::Remove;
+            a.item = layout.refOf(id);
+            actions.push_back(std::move(a));
+        }
+    }
+    if (actions.empty()) return;
+    const std::string at = path;
+    const std::uint32_t was = day;
+    change.apply(map, 1, 1);
+    *this = build(std::move(map), std::move(catalog), vfs, at);
+    day = was;
 }
 
 City City::empty(const Vfs& vfs, std::uint32_t width, std::uint32_t depth, const std::string& location) {

@@ -87,7 +87,7 @@ public:
         bool turnIn = false, turnOut = false;
     };
     /// `script` is the tile's own script, which flags segments by their first node.
-    static std::vector<TileLane> tileLanes(const std::vector<PathNode>& nodes, std::string_view script);
+    static std::vector<TileLane> tileLanes(const std::vector<PathNode>& nodes, std::string_view script, std::string_view prefix = "t-");
 
     static RoadNetwork build(const Vfs& vfs, const City& city);
 
@@ -131,6 +131,8 @@ public:
     std::uint32_t conflict(const Lane& l, std::uint32_t i) const { return conflicts_[l.firstConflict + i]; }
 
     const std::vector<StopSite>& stopSites() const { return stopSites_; }
+    /// The crossover lanes of the tram termini (index into lanes()), as high as the rails they cross.
+    const std::vector<std::uint32_t>& crossovers() const { return crossovers_; }
     /// Lanes of a track, rails, a dock or a heliport of the map, by its index in GridMap::items: first and count.
     std::pair<std::uint32_t, std::uint32_t> itemLanes(std::uint32_t item) const {
         const auto it = itemLanes_.find(item);
@@ -146,7 +148,7 @@ public:
         std::size_t at = 0;
         float distance = 0;
     };
-    std::optional<NativePath> resolveNativePath(const GridMap::NativeVehicle& vehicle, Way way) const;
+    std::optional<NativePath> resolveNativePath(const GridMap::NativeVehicle& vehicle, Way way, std::uint32_t initial = kNone, bool fullLength = false) const;
     std::optional<NativePath> resolveNativeHelicopter(const GridMap::NativeVehicle& vehicle, Vec3 origin, std::uint32_t destination) const;
     std::uint32_t addNativeFlight(const GridMap::NativeVehicle::FlightSegment& segment);
 
@@ -163,7 +165,8 @@ public:
     /// are geometrically coincident and point in the other direction.
     bool stationTurn(std::uint32_t from, std::uint32_t to) const;
     /// A metro's turn from one track onto the other: at a platform (stationTurn)
-    /// or at a buffer stop. Trains change cab there instead of driving round it.
+    /// or at a buffer stop; a tram's at the dead end of its rails. Trains and
+    /// trams change cab there instead of driving round it.
     bool trackTurn(std::uint32_t from, std::uint32_t to) const;
     std::uint32_t opposite(std::uint32_t segment) const { return segment < opposite_.size() ? opposite_[segment] : kNone; }
     Vec3 position(std::uint32_t segment, float distance) const;
@@ -199,10 +202,17 @@ private:
     std::unordered_set<std::uint32_t> stationTurns_;
     std::vector<std::uint32_t> opposite_;
     std::unordered_map<std::uint32_t, std::uint32_t> turns_; ///< last segment in, first segment out, at the end of a metro line
+    std::unordered_set<std::uint32_t> tramTurns_; ///< the turns_ of tram rails' dead ends, found again by each connect()
+    /// Lanes of OpenCiM's tram termini that cross from one track to the other
+    /// over the pieces behind: connect() gives them the height of those rails.
+    std::vector<std::uint32_t> crossovers_;
     std::vector<StopSite> stopSites_;
     std::unordered_map<std::uint32_t, std::pair<std::uint32_t, std::uint32_t>> itemLanes_;
     std::unordered_map<std::uint32_t, std::vector<std::uint32_t>> nativeSegments_;
     std::vector<std::uint32_t> nativeWaterSegments_;
+    std::unordered_set<std::uint32_t> nativeGarageTiles_;
+    std::unordered_map<std::uint32_t, std::vector<std::uint32_t>> nativeAccessSegments_;
+    std::unordered_set<std::uint32_t> accessStarts_, accessEnds_;
     std::unordered_set<std::uint64_t> waterPoints_; ///< ends of the waterways, in whole cells
     float waterCell_ = 3;
     std::vector<std::uint32_t> heliports_; ///< places for stops already joined by flights

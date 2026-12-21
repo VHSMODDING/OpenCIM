@@ -37,6 +37,11 @@ GridThing::GridThing(UiEngine& engine, std::string name, std::shared_ptr<GridLin
 
 Simulation* GridThing::sim() const { return link_->grid ? link_->grid->simulation() : nullptr; }
 
+bool GridThing::forceSounds() const {
+    const auto it = props.find("forceSounds");
+    return !destroyed && it != props.end() && it->second.truthy();
+}
+
 Value GridThing::get(Interpreter& in, const std::string& name) {
     if ((name == "position" || name == "globalPos") && grid())
         if (const auto p = place()) return makeVector(grid()->toScript(*p));
@@ -52,16 +57,32 @@ bool GridThing::call(Interpreter& in, const std::string& name, const Args& a, Va
     } else if (name == "hasInstance") {
         result = Value(place().has_value());
     } else if (name == "playSound") {
-        // The sound plays where the thing is; OpenCiM plays it as it is (assumed enough).
-        if (const auto o = arg(a, 0).object()) {
-            Value ignored;
-            o->call(in, "play", {}, ignored);
+        // linepanel.script plays the ticket sound on the vehicle that earned it.
+        // Keep its 3D distances and the secondary view's forceSounds property.
+        const auto o = std::dynamic_pointer_cast<Module>(arg(a, 0).object());
+        if (o && !o->destroyed && o->audible && engine.soundsEnabled() && sim()) {
+            if (const auto at = place()) {
+                ObjectDef::Sound sound;
+                sound.path = o->get(in, "filename").toString();
+                sound.volume = static_cast<float>(o->get(in, "volume").toFloat());
+                if (const auto it = o->props.find("minDistance"); it != o->props.end())
+                    sound.minDistance = static_cast<float>(it->second.toFloat());
+                if (const auto it = o->props.find("maxDistance"); it != o->props.end())
+                    sound.maxDistance = static_cast<float>(it->second.toFloat());
+                sim()->playSound({std::move(sound), *at, soundSource(), forceSounds(),
+                    static_cast<float>(o->get(in, "pitch").toFloat())});
+            }
         }
         result = Value();
     } else {
         return Stub::call(in, name, a, result);
     }
     return true;
+}
+
+std::uint32_t GridVehicle::soundSource() const {
+    const auto* v = vehicle();
+    return v ? v->car : Traffic::kNone;
 }
 
 // GridLines

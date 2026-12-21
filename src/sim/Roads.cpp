@@ -169,7 +169,10 @@ std::uint32_t MetroLayout::stopWayAt(int x, int z, bool tram) const {
             if (tram)
                 for (const RoadNode& u : n->second)
                     if (u.type >= 2 && u.type <= 6) flags |= u.flags;
-            if (flags & 0xe000) continue;
+            // createRoadItem looks for the model with the piece's flags and
+            // GRID_ITEM_STOP: none is sloped, bridged or tunnelled, so the
+            // engine shows an error there (GRIDMODE_CREATE_STOP).
+            if (flags & (0xe000 | 0xf0)) continue;
             bool straight = false;
             for (const std::uint32_t c : {0x44u, 0x11u, 0x22u, 0x88u})
                 straight = straight || r.connections == c || r.connections == c << 8 || r.connections == c << 16;
@@ -391,9 +394,11 @@ MetroLayout::Plan MetroLayout::planRoad(Vec3 from, Vec3 to, const RoadTool& tool
                     if (prev->connections & fwd << 8) back <<= 8;
                     mul = 2;
                 }
-                // Twice as far along an axis on a wide road, to its next node.
-                x += dx * (mul == 2 && !dz ? 2 : 1);
-                z += dz * (mul == 2 && !dx ? 2 : 1);
+                // Twice as far along an axis on a wide road, to its next node;
+                // a step of 8 already (from a slope or bridge of that road)
+                // stays 8 (L:0x08193b00 in Pfahli's transcription, step2).
+                x += dx * (mul == 2 && !dz && std::abs(dx) == 4 ? 2 : 1);
+                z += dz * (mul == 2 && !dx && std::abs(dz) == 4 ? 2 : 1);
             }
             const RoadNode* const before = prev;
             const RoadNode* r = roadUnder(x, z, onBridge ? before : nullptr);
@@ -813,14 +818,24 @@ MetroLayout::Plan MetroLayout::planRoad(Vec3 from, Vec3 to, const RoadTool& tool
                 // Interior road nodes merge with the piece they cross, but must
                 // not connect automatically to every neighbouring parallel road.
                 if (!ends && !rail && !tram) continue;
+                bool spread = true;
                 if (rbit && tram) {
                     // Rails join their neighbours at their ends only, and on a
-                    // slope or a bridge only along it (FUN_100f5520).
+                    // slope or a bridge only along it: theirs, and the one under
+                    // the neighbour (FUN_100f5520; L:0x081926b0 in Pfahli's
+                    // transcription, createTramBlock).
+                    const RoadNode* under = nullptr;
+                    if (const auto it = roadNodes_.find(nodeKey(rx, rz)); it != roadNodes_.end())
+                        for (const RoadNode& u : it->second)
+                            if (u.type >= 2 && u.type <= 6 && u.height == r->height && !isReplaced(&u)) under = &u;
                     const bool alongX = rbit == 0x04 || rbit == 0x40;
                     const auto across = [&](const RoadNode* w) { return w && (w->flags & 0xc0f0) && ((~w->rotation & 1) != 0) != alongX; };
-                    if (!ends || across(s.road) || across(r)) rbit = 0;
+                    if (!ends || across(s.road) || across(under)) rbit = 0;
+                    // The turns beside the join are looked for in every byte only
+                    // when the neighbour's road does not go this way itself.
+                    if (rbit && under && (under->connections & widen(r, rbit))) spread = false;
                 }
-                if (rbit) join(r, rbit, true);
+                if (rbit) join(r, rbit, spread);
             }
             if (ends)
                 for (const RoadNode* r : near) {

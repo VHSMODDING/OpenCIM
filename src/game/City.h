@@ -64,6 +64,8 @@ public:
     Vec3 center() const;
 
 private:
+    // Multiple overlapping objects may own the same covered quarter.
+    std::vector<std::array<std::uint16_t, 4>> coverCounts_, pavementCounts_;
     City(GridMap m, ObjectCatalog c) : map(std::move(m)), catalog(std::move(c)) {}
     static City build(GridMap map, ObjectCatalog catalog, const Vfs& vfs, std::string_view mapPath);
 };

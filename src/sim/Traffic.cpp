@@ -534,7 +534,9 @@ void Traffic::index() {
         queues_[network_.segments()[s].lane] += cars_[i].waiting > 2;
         positions_[i] = network_.position(s, cars_[i].s);
         addSpatial(i, positions_[i]);
-        if (changing(cars_[i])) {
+        // Trams and cars share the street on lanes of their own: each is in
+        // the other's way as a car on a lane change is (besideGap).
+        if (changing(cars_[i]) || network_.segments()[s].way == RoadNetwork::Tram) {
             const int x = spatialCell(positions_[i].x, spatialX_, spatialWidth_), z = spatialCell(positions_[i].z, spatialZ_, spatialDepth_);
             const auto cell = static_cast<std::uint32_t>(z * spatialWidth_ + x);
             if (changingSpatial_[cell].empty()) changingUsed_.push_back(cell);
@@ -627,7 +629,8 @@ float Traffic::besideGap(const Car& car, float best, float& leaderSpeed) const {
     std::array<float, kSamples> at{};
     int n = 0;
     float start = -car.s;
-    bool changes = changing(car);
+    // A tram looks at everyone near its rails, the cars there included.
+    bool changes = changing(car) || network_.segments()[car.path[car.at]].way == RoadNetwork::Tram;
     for (std::size_t i = car.at; i < car.path.size() && start < reach && n < kSamples; ++i) {
         const auto& segment = network_.segments()[car.path[i]];
         changes = changes || network_.lanes()[segment.lane].laneChange;

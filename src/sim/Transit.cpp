@@ -283,9 +283,43 @@ bool Transit::addVehicle(std::uint32_t id, std::uint16_t type, std::size_t at, f
     v.type = type;
     v.condition = condition;
     v.metres = v.monthStart = metres;
-    if (!l->stops.empty()) v.stop = l->stops[at % l->stops.size()];
+    if (!l->stops.empty()) v.stop = l->stops[(at == kSpread ? spreadStart(*l) : at) % l->stops.size()];
     l->vehicles.push_back(std::move(v));
     return true;
+}
+
+std::size_t Transit::spreadStart(const Line& line) const {
+    // The vehicles leave one after the other from the first stop in the
+    // original; OpenCiM starts each new one where the line is the emptiest:
+    // the stop whose distance along the line to the nearest vehicle (the
+    // stop it goes to) is the largest, the hops' lengths making the distances.
+    const std::size_t n = line.stops.size();
+    if (n < 2 || line.vehicles.empty()) return 0;
+    std::vector<double> along(n, 0);
+    double total = 0;
+    for (std::size_t k = 0; k < n; ++k) {
+        along[k] = total;
+        const float hop = k < line.hops.size() ? line.hops[k].length : 0;
+        total += hop > 0 ? hop : 1;
+    }
+    std::vector<std::size_t> taken;
+    for (const Vehicle& v : line.vehicles)
+        if (const auto it = std::find(line.stops.begin(), line.stops.end(), v.stop); it != line.stops.end()) taken.push_back(static_cast<std::size_t>(it - line.stops.begin()));
+    if (taken.empty()) return 0;
+    std::size_t best = 0;
+    double widest = -1;
+    for (std::size_t k = 0; k < n; ++k) {
+        double nearest = total;
+        for (const std::size_t t : taken) {
+            const double d = std::abs(along[k] - along[t]);
+            nearest = std::min(nearest, std::min(d, total - d));
+        }
+        if (nearest > widest) {
+            widest = nearest;
+            best = k;
+        }
+    }
+    return best;
 }
 
 bool Transit::restoreVehicleMotion(std::uint32_t id, std::size_t index, const VehicleMotion& state, Traffic& traffic) {
@@ -406,7 +440,7 @@ bool Transit::dispatch(std::size_t index, std::uint32_t id) {
     if (!l || l->stops.size() < 2 || index >= depot_.size() || types_[depot_[index].type].transport != l->transport) return false;
     Vehicle v = std::move(depot_[index]);
     depot_.erase(depot_.begin() + static_cast<std::ptrdiff_t>(index));
-    v.stop = l->stops.front();
+    v.stop = l->stops[spreadStart(*l)];
     l->vehicles.push_back(std::move(v));
     return true;
 }

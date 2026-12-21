@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "Synthetic.h"
 #include "audio/Mixer.h"
+#include "audio/Sirens.h"
+#include "audio/SpatialSound.h"
 
 #include <doctest/doctest.h>
 
@@ -54,6 +56,63 @@ TEST_CASE("channels are mixed, replaced and silenced") {
     CHECK(after(m, 0.1f) == doctest::Approx(0.25f).epsilon(0.01));
     CHECK_FALSE(m.play(0, Bytes{1, 2, 3, 4}, 0.01f));
     CHECK(after(m, 0.1f) == 0);
+}
+
+TEST_CASE("ticket cues are spatial and a followed vehicle is heard once at any distance") {
+    const ObjectDef::Sound fare{"ticket.wav", 0.6f, 50, 300};
+    CHECK_FALSE(spatialGains(fare, {1000, 0, 0}, {}, 0));
+    CHECK_FALSE(spatialGains(fare, {0, 300, 0}, {}, 0));
+    const auto near = spatialGains(fare, {0, 0, 30}, {}, 0);
+    REQUIRE(near);
+    CHECK(near->left == doctest::Approx(0.6f));
+    CHECK(near->right == doctest::Approx(0.6f));
+    const auto right = spatialGains(fare, {150, 0, 0}, {}, 0);
+    REQUIRE(right);
+    CHECK(right->right > right->left);
+    CHECK(right->right < near->right);
+    const auto followed = spatialGains(fare, {1000, 0, 0}, {}, 0, true);
+    REQUIRE(followed);
+    CHECK(followed->left == doctest::Approx(0.6f));
+    CHECK(followed->right == doctest::Approx(0.6f));
+    const ObjectDef::Sound distant{"engine.wav", 1, 45, 1000};
+    CHECK(spatialGains(distant, {0, 299, 0}, {}, 0));
+    CHECK_FALSE(spatialGains(distant, {0, 300, 0}, {}, 0));
+    CHECK(spatialGains(distant, {0, 1000, 0}, {}, 0, true));
+    const ObjectDef::Sound close{"doors.wav", 1, 10, 60};
+    CHECK(spatialGains(close, {0, 59, 0}, {}, 0));
+    CHECK_FALSE(spatialGains(close, {0, 60, 0}, {}, 0));
+}
+
+TEST_CASE("regional emergency sirens produce distinct seamless stereo loops") {
+    CHECK_FALSE(emergencySiren("france", Visit::None));
+    const auto french = emergencySiren("france", Visit::Police);
+    REQUIRE(french);
+    for (const char* region : {"france", "england", "london", "newyork", "california",
+                               "germany", "germany2", "ulm", "netherlands", "austria",
+                               "finland", "russia", "japan", "custom"}) {
+        for (const Visit duty : {Visit::Police, Visit::Injury, Visit::Fire}) {
+            const auto pcm = emergencySiren(region, duty);
+            REQUIRE(pcm);
+            CHECK(pcm->frames >= 4 * Mixer::kRate);
+            CHECK(pcm->samples.size() == pcm->frames * Mixer::kChannels);
+            CHECK(pcm->samples.front() == 0);
+            CHECK(pcm->samples.back() == 0);
+            float peak = 0;
+            for (float sample : pcm->samples) peak = std::max(peak, std::abs(sample));
+            CHECK(peak > 0.1f);
+            CHECK(peak < 0.5f);
+        }
+    }
+    CHECK(french->samples != emergencySiren("france", Visit::Fire)->samples);
+    CHECK(french->samples != emergencySiren("newyork", Visit::Police)->samples);
+    CHECK(french->samples != emergencySiren("japan", Visit::Police)->samples);
+    Mixer mixer;
+    const auto voice = mixer.play3d(french, true, 0.5f, 0.5f, 1);
+    REQUIRE(voice);
+    after(mixer, 8);
+    CHECK(mixer.playing(voice));
+    mixer.stop(voice);
+    CHECK_FALSE(mixer.playing(voice));
 }
 
 }

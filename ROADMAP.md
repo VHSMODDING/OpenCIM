@@ -13,6 +13,7 @@ The active completion checklist is in [Stabilisation before 1.0](docs/STABILIZAT
     - [x] Eiffel Tower projectors, optical glow, animated white flashes and rotating beacon shafts; pink/violet New Year lighting and fireworks from midnight to 01:00
     - [x] London landmarks: warm white Westminster and Big Ben (pink/violet only at New Year), lit Buckingham Palace windows, aimed Tower Bridge spots; per-projector mesh shadows and New Year fireworks
   - [x] Music and background sound
+  - [x] Positional ticket-payment sounds and regional emergency sirens, including the secondary camera
   - [ ] Confirmed on Windows, Linux and Steam Deck
 - [x] **0.2 Living City**: road network from lane nodes, traffic, pedestrians, clock
 - [x] **0.3 First Transport**: bus stops, bus lines, vehicles, passengers
@@ -40,8 +41,8 @@ The active completion checklist is in [Stabilisation before 1.0](docs/STABILIZAT
   - [x] Single scenarios and the campaign start from the game's menus
   - [x] A finished scenario leads to the next one of the campaign (Berlin final objective reached through gameplay, saved, resumed and followed by scenario 2)
   - [x] The city grows with its timeline (`.timeline`) at the start and during the game
-  - [ ] Every objective of the scenarios checked by playing: each task starts and its condition is checked without a script error; Berlin transport, interconnected lines, modernization, fleet petitions and the final passenger-and-cash objective completed; scenario 4 wage and vehicle-sale objectives completed; 45 pure road-route objectives and seven line-count objective instances also fulfilled by building lines; ten cash-balance objectives fulfilled with company funds and bank loans; other objectives still need gameplay verification
-  - [ ] Original saved games with their passengers, citizens and vehicles under way: all 32 installed native save packages load via the game menu; partial state import validated; native ownership, parking, car-access walks, water routes, dynamic flight geometry and both native helicopters supported; some motion and complete interoperability remain open
+  - [ ] Every objective of the scenarios checked by playing: each task starts and its condition is checked without a script error; Berlin transport, interconnected lines, modernization, fleet petitions and the final passenger-and-cash objective completed; scenario 4 wage and vehicle-sale objectives completed; 45 pure road-route objectives and eight line-count objective instances also fulfilled by building lines; ten cash-balance objectives fulfilled with company funds and bank loans; three additional model-specific fleet petitions fulfilled through the original shop and calendar; Vienna student-arrival objective fulfilled with ten actual arrivals; other objectives still need gameplay verification
+  - [ ] Original saved games with their passengers, citizens and vehicles under way: all 32 installed native save packages load via the game menu; direct import restores 25,661/25,661 driving-state records (25,631 moving, 30 parked arrivals), 16,411/16,411 parked vehicles, 407/407 trains, 301/301 boats and 51/51 aircraft; native ownership, parking, car-access walks, water routes, dynamic flight geometry and both native helicopters supported; all recorded autonomous train and aircraft route references matched; complete interoperability remains open
   - [x] Map editor (`editor.script`)
     - [x] Stage 1: new map, buildings, props and markers (with their turns and "b" models), bulldozer, renaming, saving (`.grid`, `.dds`, `.scenario`), loading, save and play
     - [x] Stage 2: terrain, water, pavements, fields, ruins, trees

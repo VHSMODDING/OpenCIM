@@ -69,6 +69,8 @@ public:
     };
     /// The view of the visible viewport that shows this grid's scene, if any.
     std::optional<View> view() const;
+    /// The vehicle followed by the visible secondary camera, if any.
+    std::uint32_t focusedSoundVehicle() const;
     /// What a camera of the scripts sees (new_floatingCamera), in map metres.
     std::optional<View> cameraView(const Stub& camera) const;
 
@@ -413,6 +415,7 @@ private:
 
     Project project_;
     std::array<std::int64_t, 4> aimed_{}; ///< what the project was made for: cells and tool
+    std::string lastRefusal_;             ///< the reason last written to the log for a refused plan
     std::optional<Vec3> start_;           ///< where the button went down
     bool dragging_ = false;
     /// The scripts asked canApplyTool and have not decided yet: they may be

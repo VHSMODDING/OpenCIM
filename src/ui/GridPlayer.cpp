@@ -599,6 +599,10 @@ void GridPlayer::aim(bool always) {
                 : mode_ == kLayTrack ? projectTracks()
                                      : projectStation();
     if (mode_ == kCreateStop && !always && p.site == project_.site && !project_.empty()) return; // still the same stop
+    // The interface shows a refused plan in red only, as the original does:
+    // the reason goes to the log, once each time it changes.
+    if (!p.valid && !p.metro.refusal.empty() && p.metro.refusal != lastRefusal_) log::info("tool: refused: " + p.metro.refusal);
+    lastRefusal_ = p.valid ? std::string() : p.metro.refusal;
     plan(std::move(p));
     aimed_ = now;
 }

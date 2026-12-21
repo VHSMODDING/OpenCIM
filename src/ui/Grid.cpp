@@ -628,6 +628,18 @@ std::optional<Grid::View> Grid::view() const {
     return std::nullopt;
 }
 
+std::uint32_t Grid::focusedSoundVehicle() const {
+    // secondaryview.script sets forceSounds when its camera is visible and
+    // clears it on selection changes, unspawn and when switching to data.
+    for (const auto& [id, v] : vehicles_)
+        if (v->forceSounds() && v->soundSource() != Traffic::kNone) return v->soundSource();
+    for (const auto& [id, ref] : cars_)
+        if (const auto v = ref.lock(); v && v->forceSounds() && v->place()) return v->soundSource();
+    for (const auto& [id, ref] : worldVehicles_)
+        if (const auto v = ref.lock(); v && v->forceSounds() && v->place()) return v->soundSource();
+    return Traffic::kNone;
+}
+
 std::optional<Grid::View> Grid::cameraView(const Stub& camera) const {
     if (!city_) return std::nullopt;
     const auto prop = [&](const char* name) -> Value {

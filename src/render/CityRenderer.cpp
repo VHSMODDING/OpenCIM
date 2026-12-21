@@ -2386,8 +2386,11 @@ std::vector<CityRenderer::Part> CityRenderer::loadParts(const GpuMesh& mesh, con
             continue;
         }
 
-        std::string folder = parentPath(meshPath);
-        const std::string path = folder + "/" + s.material + ".material";
+        // A name starting with '/' is a path in the game files (OpenCiM's
+        // own models using a material of the game's), else a file beside the model.
+        const bool absolute = !s.material.empty() && s.material.front() == '/';
+        std::string folder = absolute ? parentPath(s.material.substr(1)) : parentPath(meshPath);
+        const std::string path = absolute ? s.material.substr(1) + ".material" : folder + "/" + s.material + ".material";
         Material m;
         if (!replacement.name.empty() && replacement.name == s.material) {
             m = replacement;

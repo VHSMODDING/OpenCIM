@@ -86,9 +86,23 @@ std::string extendGameUi(std::string script) {
         !replaceAll(s, "$cameraDir = $value & 0x7;", "$cameraDir = $freeCamera ? $value : $value & 0x7;") ||
         !replaceAll(s, "quat(0.6 + $cameraZoom * 0.0017, vector(1.0, 0.0, 0.0))", "quat(cameraPitch(), vector(1.0, 0.0, 0.0))"))
         return script;
+    // The original altitude correction raises the target below 75 m. For
+    // close views, use the terrain at the target and the camera's ground
+    // projection instead, so the camera can approach the street.
+    replaceAll(s, "$y = max(0.0, $y - ($cameraZoom - 75.0) * 0.3);", R"gs($y = max(0.0, $y - ($cameraZoom - 75.0) * 0.3);
+  if ($cameraZoom < 75.0) {
+    $groundOffset = $cameraZoom * cos(cameraPitch());
+    $y = max(MAIN.$grid.getAreaY($cameraX, $cameraZ, 0.0, 1.0), MAIN.$grid.getAreaY($cameraX - sin($angle) * $groundOffset, $cameraZ + cos($angle) * $groundOffset, 0.0, 1.0));
+  })gs");
+    replaceAll(s, "\n  $camera.minDistance = 23.0 / 425.0 * ($cameraZoom - 75.0) + 25.0;", "\n  $camera.minDistance = 23.0 / 425.0 * ($cameraZoom - 75.0) + 25.0;\n  if ($cameraZoom < 75.0) $camera.minDistance = $cameraZoom * 0.1;");
     s.insert(state + 15, kState);
     s += kControls;
     return s;
+}
+
+std::string extendCameraControls(std::string script) {
+    replaceAll(script, "max(75.0, MAIN.$gameUI.$cameraZoom / 1.2)", "max(12.0, MAIN.$gameUI.$cameraZoom / 1.2)");
+    return script;
 }
 
 } // namespace ocim::ui

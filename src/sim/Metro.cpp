@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "sim/Metro.h"
 #include "sim/RoadNetwork.h"
+#include "formats/Bmp.h"
 
 #include <algorithm>
 #include <bit>
@@ -34,6 +35,11 @@ bool laysTracks(const ObjectDef& def) {
 /// Rotated size of an item's footprint.
 std::pair<int, int> extent(const ObjectDef& def, int rotation) {
     return rotation & 1 ? std::pair{def.length, def.width} : std::pair{def.width, def.length};
+}
+
+/// Rotated size of the cells the grid gives an item (ObjectDef::gridWidth).
+std::pair<int, int> gridExtent(const ObjectDef& def, int rotation) {
+    return rotation & 1 ? std::pair{def.gridLength, def.gridWidth} : std::pair{def.gridWidth, def.gridLength};
 }
 
 /// Where a rectangle of an item's own cells lands once the item is turned
@@ -170,7 +176,7 @@ Money MetroLayout::price(const ObjectDef& def) {
     return 2000; // an unknown type counts as GRID_ITEM_NONE
 }
 
-MetroLayout::MetroLayout(const City& city) : city_(city) {
+MetroLayout::MetroLayout(const City& city, const Vfs* vfs) : vfs_(vfs), city_(city) {
     // Models by connections, as FUN_100ba260 finds them. Where two turns of a
     // model give the same connections, the saved games always have turn 0 or
     // 3: the engine keeps the first of the turns 0, 3, 2, 1.
@@ -192,7 +198,7 @@ MetroLayout::MetroLayout(const City& city) : city_(city) {
             parents_[i] = item.parent - 1;
             children_[item.parent - 1].push_back(i);
         }
-        addBlocks(i, *def, item.rotation, item.x, item.z, item.height);
+        addBlocks(i, *def, item.rotation, item.x, item.z, item.height, item.flags);
         const auto kind = metroKind(def->type, def->variation);
         if (!kind || def->stop || !def->connections) continue;
         const auto [nx, nz] = nodeOf(*def, item.rotation, item.x, item.z);
@@ -221,10 +227,11 @@ const MetroLayout::Node* MetroLayout::node(int nx, int nz, bool subway, int heig
     return it == nodes_.end() ? nullptr : &it->second;
 }
 
-void MetroLayout::addBlocks(std::uint32_t id, const ObjectDef& def, int rotation, int x, int z, int height) {
-    int w, l;
-    if (def.generatedDiagonal) w = l = def.width + def.length;
-    else std::tie(w, l) = extent(def, rotation);
+void MetroLayout::addBlocks(std::uint32_t id, const ObjectDef& def, int rotation, int x, int z, int height, std::uint32_t itemFlags) {
+    standing_[id] = {rotation & 3, height, itemFlags};
+    // The cells the grid gives it: a variant turned by 45 degrees has its
+    // source's script, so its cells (loadGridObject with a fallback).
+    const auto [w, l] = gridExtent(def, rotation);
     Block b;
     b.id = id;
     b.low = height - def.negHeight * 256;
@@ -238,18 +245,15 @@ void MetroLayout::addBlocks(std::uint32_t id, const ObjectDef& def, int rotation
     }
     cellsOfId_[id] = {x, z, w, l};
     // An item cut along its corners (this.diagonals) covers some quarters of
-    // its cells only, as the engine tests them (FUN_100e8f50). A building
-    // turned 45 degrees has no such value: the cells the map marks as covered.
-    const bool turned = def.generatedDiagonal && def.hasDiagonalShape && !(id & kLaid);
-    const std::uint32_t shape = def.generatedDiagonal ? 0 : turnDiagonals(def.diagonals, rotation);
+    // its cells only, as the engine tests them (FUN_100e8f50).
+    const std::uint32_t shape = turnDiagonals(def.diagonals, rotation);
     for (int j = z; j < z + l; ++j)
         for (int i = x; i < x + w; ++i)
             if (i >= 0 && j >= 0 && i < static_cast<int>(city_.map.width) && j < static_cast<int>(city_.map.depth)) {
-                const auto ci = static_cast<std::uint32_t>(i), cj = static_cast<std::uint32_t>(j);
-                if (turned && !city_.map.cell(ci, cj).coverMask()) continue;
+                const auto cj = static_cast<std::uint32_t>(j);
                 b.quarters = cellShape(shape, def.concave, w, l, i - x, j - z);
                 if (!b.quarters) continue;
-                blocks_[cj * city_.map.width + ci].push_back(b);
+                blocks_[cj * city_.map.width + static_cast<std::uint32_t>(i)].push_back(b);
             }
 }
 
@@ -329,7 +333,7 @@ Placement MetroLayout::place(const Piece& piece) const {
     return placeItem(item, *piece.def, city_.map.cellSize);
 }
 
-std::string MetroLayout::blocked(const Piece& p, const std::unordered_set<std::uint32_t>& replaced, std::vector<std::uint32_t>& removed) const {
+std::string MetroLayout::blocked(const Piece& p, const std::vector<Piece>& pieces, const std::unordered_set<std::uint32_t>& replaced, std::vector<std::uint32_t>& removed) const {
     const ObjectDef& def = *p.def;
     const auto [w, l] = extent(def, p.rotation);
     // FUN_100ba2e0, the terrain part.
@@ -338,13 +342,25 @@ std::string MetroLayout::blocked(const Piece& p, const std::unordered_set<std::u
     int dry = 0;
     for (int j = p.z; j < p.z + l; ++j)
         for (int i = p.x; i < p.x + w; ++i) dry += !city_.map.cell(static_cast<std::uint32_t>(i), static_cast<std::uint32_t>(j)).water();
-    const bool dockOrHeliport = def.type == "GRID_ITEM_DOCK" || def.type == "GRID_ITEM_HELIPORT";
-    // FUN_100ba2e0: a metro station, or a dock or heliport building that covers
-    // the ground, stands with at least half its cells dry; the platform of a
-    // dock (GRID_ITEM_STOP) with at most a quarter.
-    if ((def.type == "GRID_ITEM_METRO_STATION" || (dockOrHeliport && def.covers)) && dry < w * l / 2) return "On water.";
+    // FUN_100ba2e0: a metro station, or a dock, heliport, tree or building
+    // that covers the ground (types 0x11 to 0x14), stands with at least half
+    // its cells dry; the platform of a dock (GRID_ITEM_STOP) with at most a
+    // quarter.
+    const bool coverOnLand = def.covers && def.typeCode >= 0x11 && def.typeCode <= 0x14;
+    if ((def.type == "GRID_ITEM_METRO_STATION" || coverOnLand) && dry < w * l / 2) return "On water.";
     if (def.type == "GRID_ITEM_DOCK" && !def.covers && def.stop && dry > w * l / 4) return "The platform must stand on water.";
-    if (p.parent == kNone) {
+    // Rails on a road hang on it (FUN_100f5520 makes it their parent).
+    bool hangs = p.parent != kNone || p.parentId != kNone;
+    if (!hangs && isTramTrack(def)) {
+        Held h;
+        h.def = &def;
+        h.x = p.x;
+        h.z = p.z;
+        h.rotation = p.rotation & 3;
+        h.height = p.height;
+        hangs = tramRoad(h) != kNone;
+    }
+    if (!hangs) {
         // FUN_100ba2e0: item types 10 to 13, the tram rails and the ground metro,
         // when they hang on nothing.
         const bool groundTrack = kind == Kind::Ground || isTramTrack(def);
@@ -362,70 +378,326 @@ std::string MetroLayout::blocked(const Piece& p, const std::unordered_set<std::u
                 if (g > p.height) return "The ground is too high.";
                 if (g < p.height - 0xA00) return "Too high above the ground.";
             }
-    // What stands there already.
-    const int low = p.height - def.negHeight * 256, high = std::max(p.height + def.height * 256, low + 1);
-    const bool track = kind.has_value() && !def.stop;
-    const bool tramPiece = isTramTrack(def);
-    std::uint32_t way = kNone;
-    if (wayType(def.type) && !def.stop) {
-        const auto [nx, nz] = wayNodeOf(def, p.rotation, p.x, p.z);
-        way = nodeKey(nx, nz);
-    }
-    // Two items meet in a cell when the quarters they cover there share one
-    // (FUN_100ea260): the cut corners of roads and junctions are free.
-    const std::uint32_t shape = turnDiagonals(def.diagonals, p.rotation);
-    for (int j = p.z; j < p.z + l; ++j)
-        for (int i = p.x; i < p.x + w; ++i) {
+    // What stands there already: every item around, as gsGridPlayer's
+    // checkConflict asks gsGridItem::checkConflict of each (FUN_100ba2e0).
+    Held mine;
+    mine.def = &def;
+    mine.x = p.x;
+    mine.z = p.z;
+    mine.rotation = p.rotation & 3;
+    mine.height = p.height;
+    mine.flags = def.flags | 0x100000; // GRID_ITEM_TEMP
+    mine.temp = true;
+    mine.parent = p.parentId;
+    if (p.parent != kNone && p.parent < pieces.size()) mine.grand = pieces[p.parent].parentId;
+    const auto [gw, gl] = gridExtent(def, p.rotation);
+    std::unordered_set<std::uint32_t> seen;
+    for (int j = p.z - 1; j <= p.z + gl; ++j)
+        for (int i = p.x - 1; i <= p.x + gw; ++i) {
+            if (i < 0 || j < 0 || i >= static_cast<int>(city_.map.width) || j >= static_cast<int>(city_.map.depth)) continue;
             const auto it = blocks_.find(static_cast<std::uint32_t>(j) * city_.map.width + static_cast<std::uint32_t>(i));
             if (it == blocks_.end()) continue;
-            const std::uint32_t mine = cellShape(shape, def.concave, w, l, i - p.x, j - p.z);
-            if (!mine) continue;
             for (const Block& b : it->second) {
-                if (b.low >= high || low >= b.high || replaced.contains(b.id) || !(b.quarters & mine)) continue;
-                if (track && b.track && b.subway == def.tunnel) continue; // pieces of neighbouring nodes
-                if (tramPiece) {
-                    // The rails tool (FUN_100f83e0): GRID_ITEM_DISABLE_TRAM refuses the
-                    // rails; on a road the rails lie on it, at its own node.
-                    const ObjectDef* other = defs_.at(b.id);
-                    if (other->disableTram) return "Trams cannot go there.";
-                    if (const int t = wayType(other->type); b.way == way && t >= 2 && t <= 6 && b.low == low) continue; // FUN_100ea530
+                if (!seen.insert(b.id).second) continue;
+                // What the plan replaces, and what hangs on it, is not there any more.
+                bool gone = false;
+                for (std::uint32_t up = b.id; up != kNone && !gone;) {
+                    gone = replaced.contains(up) || std::find(removed.begin(), removed.end(), up) != removed.end();
+                    const auto pa = parents_.find(up);
+                    up = pa == parents_.end() ? kNone : pa->second;
                 }
-                if (way != kNone && b.way != kNone && b.way != way) {
-                    // FUN_100ea530: two roads or alleys on the ground (GRID_ITEM_COVER) meet
-                    // when they share a quarter of a cell, whatever their nodes; so a
-                    // large road cannot be laid over a small one. Other ways of
-                    // neighbouring nodes are left to their own rules.
-                    const ObjectDef* other = defs_.at(b.id);
-                    const int mineType = wayType(def.type), theirType = wayType(other->type);
-                    if (!(mineType >= 1 && mineType <= 7 && theirType >= 1 && theirType <= 7 && def.covers && other->covers && !def.bridge && !other->bridge)) continue;
-                    // Pavements that touch at a join are left alone: one way stands on
-                    // the other only when it covers the middle of the other's node.
-                    const auto middleOf = [](std::uint32_t node, int type) {
-                        const int half = type == 1 ? 0 : 2;
-                        return std::pair{static_cast<std::int16_t>(node & 0xFFFF) + half, static_cast<std::int16_t>(node >> 16) + half};
-                    };
-                    const auto [tx, tz] = middleOf(b.way, theirType);
-                    const bool overTheirs = tx >= p.x && tx < p.x + w && tz >= p.z && tz < p.z + l;
-                    bool overMine = false;
-                    if (const auto [mx, mz] = middleOf(way, mineType); mx >= 0 && mz >= 0 && mx < static_cast<int>(city_.map.width) && mz < static_cast<int>(city_.map.depth))
-                        if (const auto c = blocks_.find(static_cast<std::uint32_t>(mz) * city_.map.width + static_cast<std::uint32_t>(mx)); c != blocks_.end())
-                            overMine = std::any_of(c->second.begin(), c->second.end(), [&](const Block& o) { return o.id == b.id; });
-                    if (!overTheirs && !overMine) continue;
-                }
-                // FUN_100ba2e0: an optional item in the way is taken away.
-                if (b.optional) {
-                    if (std::find(removed.begin(), removed.end(), b.id) == removed.end()) removed.push_back(b.id);
+                if (gone) continue;
+                const Held other = held(b.id);
+                if (other.flags & 0x400000) continue; // hidden (GRID_ITEM_HIDDEN)
+                if (!clash(other, mine)) continue;
+                // An optional item gives way to a required one (gsGridPlayer's checkConflict).
+                if (!def.optional && b.optional) {
+                    removed.push_back(b.id);
                     continue;
                 }
-                const ObjectDef* other = defs_.at(b.id);
-                return "In the way: " + (other->displayName.empty() ? other->name : other->displayName) + ".";
+                const ObjectDef* const o = defs_.at(b.id);
+                return "In the way: " + (o->displayName.empty() ? o->name : o->displayName) + ".";
             }
         }
     return {};
 }
 
+namespace {
+
+/// gsGridItem::getY at the corner (px, pz) of an item's cells: its height,
+/// raised along a slope (GRID_ITEM_SLOPE_* 16 to 128 a cell), from its low
+/// end for a bridge ramp, and on the plane of a diagonal piece. `w` and `l`
+/// are its turned size, `d` its turned diagonals.
+int cornerHeight(int y, int w, int l, int rotation, std::uint32_t flags, std::uint32_t d, int px, int pz) {
+    const int shift = flags & 0x10 ? 4 : flags & 0x20 ? 5 : flags & 0x40 ? 6 : flags & 0x80 ? 7 : 0;
+    if (!shift) return y;
+    if (flags & 0x4000) y -= (rotation & 1 ? l : w) << shift;
+    const int step = 1 << shift;
+    if (!d) {
+        switch (rotation & 3) {
+        case 0: return y + px * step;
+        case 1: return y + (l - pz) * step;
+        case 2: return y + (w - px) * step;
+        default: return y + pz * step;
+        }
+    }
+    const int a = d & 15, b = d >> 4 & 15, c = d >> 8 & 15, half = step / 2;
+    // The three sizes of diagonal slope the game has: its pieces of 3, 12 and other cells.
+    const int n = w == 3 && l == 3 ? 3 : w == 12 && l == 12 ? 12 : 0;
+    if (n) {
+        switch (rotation & 3) {
+        case 0: return y + (px - a - pz + n) * half;
+        case 1: return y + (2 * n - b - px - pz) * half;
+        case 2: return y + (pz - c - px + n) * half;
+        default: return y + (c + px - n - 1 + pz) * half;
+        }
+    }
+    switch (rotation & 3) {
+    case 0: return y + (l - a - pz + px) * half;
+    case 1: return y + (l - b - px - pz + w) * half;
+    case 2: return y + (w - c - px + pz) * half;
+    default: return y + (c - w + px + pz) * half;
+    }
+}
+
+/// Is the corner (px, pz) of an item's cells inside its shape (gsGridItem::getY's test)?
+bool cornerInside(std::uint32_t d, bool concave, int w, int l, int px, int pz) {
+    if (!d) return true;
+    const int n0 = d & 15, n1 = d >> 4 & 15, n2 = d >> 8 & 15, n3 = d >> 12 & 15;
+    if (concave) return std::max(w - px, pz) >= n0 && std::max(w - px, l - pz) >= n1 && std::max(px, l - pz) >= n2 && std::max(px, pz) >= n3;
+    const int e4 = d >> 16 & 15, e5 = d >> 20 & 15, e6 = d >> 24 & 15, e7 = static_cast<int>(d >> 28);
+    const int r = w - px, f = l - pz;
+    return (n0 <= r + pz || n0 - e5 <= pz || n0 - e4 <= r) && (n1 <= r + f || n1 - e5 <= f || n1 - e6 <= r) && (n2 <= px + f || n2 - e7 <= f || n2 - e6 <= px) &&
+           (n3 <= px + pz || n3 - e7 <= pz || n3 - e4 <= px);
+}
+
+/// The 16 walk codes of a cell (cx, cz from the item's corner, as placed): the
+/// template's turned with the item. The maps lie half a turn off the mesh.
+std::uint32_t walkWord(const std::vector<std::uint32_t>& map, int width, int rotation, int w, int l, int cx, int cz) {
+    std::uint32_t out = 0;
+    const int W = w * 4, L = l * 4;
+    for (int qz = 0; qz < 4; ++qz)
+        for (int qx = 0; qx < 4; ++qx) {
+            const int wx = cx * 4 + qx, wz = cz * 4 + qz;
+            int tx, tz;
+            switch (rotation & 3) {
+            case 0: tx = wx, tz = wz; break;
+            case 1: tx = L - 1 - wz, tz = wx; break;
+            case 2: tx = W - 1 - wx, tz = L - 1 - wz; break;
+            default: tx = wz, tz = W - 1 - wx; break;
+            }
+            const std::size_t at = static_cast<std::size_t>(tz >> 2) * static_cast<std::size_t>(width) + static_cast<std::size_t>(tx >> 2);
+            if (tx < 0 || tz < 0 || at >= map.size()) continue;
+            out |= (map[at] >> (2 * ((tx & 3) + (tz & 3) * 4)) & 3) << (2 * (qx + qz * 4));
+        }
+    return out;
+}
+
+} // namespace
+
+const std::vector<std::uint32_t>* MetroLayout::walkOf(const ObjectDef& def) const {
+    // gsGridObject::loadFromFile reads name.bmp: 4 by 4 pixels a cell, red 255
+    // pavement (2), green 255 open ground (3), blue 255 a crossing (1).
+    if (!def.walk.read) {
+        def.walk.read = true;
+        const std::string& bmp = def.walkPath;
+        if (vfs_ && vfs_->exists(bmp)) try {
+                const BmpImage image = BmpImage::parse(vfs_->read(bmp));
+                const int w = def.gridWidth, l = def.gridLength;
+                if (static_cast<int>(image.width) >= w * 4 && static_cast<int>(image.height) >= l * 4) {
+                    def.walk.words.assign(static_cast<std::size_t>(w) * static_cast<std::size_t>(l), 0);
+                    for (int cz = 0; cz < l; ++cz)
+                        for (int cx = 0; cx < w; ++cx) {
+                            std::uint32_t word = 0;
+                            for (int qz = 0; qz < 4; ++qz)
+                                for (int qx = 0; qx < 4; ++qx) {
+                                    const std::size_t px = (static_cast<std::size_t>(cz * 4 + qz) * image.width + static_cast<std::size_t>(cx * 4 + qx)) * 4;
+                                    const std::uint32_t code = image.rgba[px] == 255 ? 2 : image.rgba[px + 1] == 255 ? 3 : image.rgba[px + 2] == 255 ? 1 : 0;
+                                    word |= code << (2 * (qx + qz * 4));
+                                }
+                            def.walk.words[static_cast<std::size_t>(cz * w + cx)] = word;
+                        }
+                }
+            } catch (const std::exception&) {
+            }
+    }
+    return def.walk.words.empty() ? nullptr : &def.walk.words;
+}
+
+MetroLayout::Held MetroLayout::held(std::uint32_t id) const {
+    Held h;
+    h.id = id;
+    h.def = defs_.at(id);
+    const auto c = cellsOfId_.at(id);
+    h.x = c[0];
+    h.z = c[1];
+    if (const auto s = standing_.find(id); s != standing_.end()) {
+        h.rotation = s->second.rotation;
+        h.height = s->second.height;
+        h.flags = s->second.flags;
+    }
+    h.flags |= h.def->flags;
+    if (const auto p = parents_.find(id); p != parents_.end()) {
+        h.parent = p->second;
+        if (const auto g = parents_.find(p->second); g != parents_.end()) h.grand = g->second;
+    }
+    return h;
+}
+
+std::uint32_t MetroLayout::tramRoad(const Held& h) const {
+    if (h.parent != kNone && h.parent < kPlanned) return h.parent;
+    // The rails tool makes the road under a piece its parent (FUN_100f5520).
+    const auto [nx, nz] = wayNodeOf(*h.def, h.rotation, h.x, h.z);
+    if (const auto it = roadNodes_.find(nodeKey(nx, nz)); it != roadNodes_.end())
+        for (const RoadNode& r : it->second)
+            if (r.type >= 2 && r.type <= 6 && r.height == h.height && (defs_.at(r.id)->flags & 4)) return r.id;
+    return kNone;
+}
+
+bool MetroLayout::clash(const Held& a, const Held& b) const {
+    // gsGridItem::checkConflict (Linux build L:0x08183aa0, read in Pfahli's
+    // OpenCiM, port/src/engine/grid_edit.cpp), in its order.
+    constexpr std::uint32_t kStop = 0x2000, kBridge = 0x4000, kTunnel = 0x8000, kTemp = 0x100000, kOptional = 0x200000, kHidden = 0x400000,
+                            kPillar = 0x800000, kLock = 0x8, kBase = 0x1, kLayers = 0x1c004;
+    if (a.id != kNone && a.id == b.id) return false;
+    // Related: parent and child, grandparent (not for stops), brothers alike.
+    if (b.parent != kNone && b.parent == a.id) return false;
+    if (a.parent != kNone && a.parent == b.id) return false;
+    if (b.grand != kNone && b.grand == a.id && !(b.flags & kStop)) return false;
+    if (a.grand != kNone && a.grand == b.id && !(a.flags & kStop)) return false;
+    if (a.parent != kNone && a.parent == b.parent && a.temp == b.temp) return false;
+    const int ta = a.def->typeCode, tb = b.def->typeCode;
+    if (ta == 21 || tb == 21) return false; // markers
+    if ((a.flags & 0x500000) == 0x500000 && (b.flags & kOptional) && tb != 19) return false;
+    if ((b.flags & 0x500000) == 0x500000 && (a.flags & kOptional) && ta != 19) return false;
+    if ((a.flags & 0x500000) == kHidden || (b.flags & 0x500000) == kHidden) return false;
+    const auto tram = [](int t) { return t >= 10 && t <= 12; };
+    // The layer of each: covering, block, bridge, tunnel; rails on a road are on its road's.
+    std::uint32_t la = a.flags & kLayers, lb = b.flags & kLayers;
+    std::uint32_t roadA = kNone, roadB = kNone;
+    if (tram(ta) && !(a.flags & kStop) && (roadA = tramRoad(a)) != kNone) la = held(roadA).flags & kLayers;
+    if (tram(tb) && !(b.flags & kStop) && (roadB = tramRoad(b)) != kNone) lb = held(roadB).flags & kLayers;
+    const auto [wa, za] = gridExtent(*a.def, a.rotation);
+    const auto [wb, zb] = gridExtent(*b.def, b.rotation);
+    const int topA = a.height + a.def->height * 256, topB = b.height + b.def->height * 256;
+    const int lowA = a.height - a.def->negHeight * 256, lowB = b.height - b.def->negHeight * 256;
+    const std::uint32_t da = turnDiagonals(a.def->diagonals, a.rotation), db = turnDiagonals(b.def->diagonals, b.rotation);
+    const bool concaveA = (a.flags & 0x400) != 0, concaveB = (b.flags & 0x400) != 0;
+    const int x0 = std::max(a.x, b.x), z0 = std::max(a.z, b.z), x1 = std::min(a.x + wa, b.x + wb), z1 = std::min(a.z + za, b.z + zb);
+    const auto covers = [&] {
+        for (int z = z0; z < z1; ++z)
+            for (int x = x0; x < x1; ++x)
+                if (cellShape(da, concaveA, wa, za, x - a.x, z - a.z) & cellShape(db, concaveB, wb, zb, x - b.x, z - b.z)) return true;
+        return false;
+    };
+    const auto overlap = [&] { return lowB < topA && lowA < topB && covers(); };
+    const auto connections = [](const Held& h) { return turn32(h.def->connections, h.rotation); };
+    const bool stopA = a.flags & kStop, stopB = b.flags & kStop;
+    if (!stopA && !stopB) {
+        if ((tram(ta) && tb >= 2 && tb <= 6) || (tram(tb) && ta >= 2 && ta <= 6)) {
+            if (((la | lb) & 0xc000) && a.height == b.height && (a.parent != kNone || b.parent != kNone || roadA != kNone || roadB != kNone)) return false;
+            // Rails on their road's node.
+            if (wayNodeOf(*a.def, a.rotation, a.x, a.z) == wayNodeOf(*b.def, b.rotation, b.x, b.z) && a.height == b.height) return false;
+        }
+    } else {
+        // A stop on its road or track: across it, of the same kind.
+        const auto samePair = [&] {
+            const auto kind = [](int t) { return t == 2 || t == 10 ? 2 : t == 5 || t == 11 ? 5 : t == 6 || t == 12 ? 6 : -1 - t; };
+            return kind(ta) == kind(tb) && kind(ta) > 0;
+        };
+        const std::uint32_t ca = connections(a), cb = connections(b);
+        if (!stopA) {
+            if (tb >= 13 && tb <= 15) return false;
+            if (ca == (turn32(cb, 1) | turn32(cb, 3)) && samePair()) return false;
+        } else if (!stopB) {
+            if (ta >= 13 && ta <= 15) return false;
+            if (cb == (turn32(ca, 1) | turn32(ca, 3)) && samePair()) return false;
+        } else {
+            if (ca != cb) return false;
+            if (ta == tb && a.x == b.x && a.z == b.z && a.height == b.height && a.def != b.def) return false;
+        }
+    }
+    const bool pillarA = a.flags & kPillar, pillarB = b.flags & kPillar;
+    if ((la == kBridge && !pillarB) || (lb == kBridge && !pillarA)) {
+        // A bridge: clear of what is under it.
+        if (!overlap()) return false;
+        if (topB <= a.height - 0x80 - a.def->negHeight * 256) return false;
+        return lowB - 0x7f <= topA;
+    }
+    const auto tunnel = [&] { return overlap() && topB > lowA && lowB < topA; };
+    if (la == kTunnel && !pillarB) return tunnel();
+    if (lb == kTunnel && !pillarA) return tunnel();
+    if (pillarA || lb == kTunnel) {
+        if (topA <= b.height) return false;
+        if (pillarB && topB <= a.height) return false;
+    } else if (pillarB) {
+        if (topB <= a.height) return false;
+    } else if (((la & 0x10004) || (lb & 0xc000)) && ((lb & 0x10004) || (la & 0xc000))) {
+        // Covering and block items: overlapping is a conflict; ground pieces
+        // side by side meet at their corners.
+        if (!((tram(ta) && tb == 1) || (tram(tb) && ta == 1)) && overlap()) return true;
+        if (!(a.flags & kLock) || !(b.flags & kLock)) return false;
+        if ((a.flags & kBase) && (b.flags & kBase)) return false;
+        for (int z = z0; z <= z1; ++z)
+            for (int x = x0; x <= x1; ++x) {
+                if (!cornerInside(da, concaveA, wa, za, x - a.x, z - a.z) || !cornerInside(db, concaveB, wb, zb, x - b.x, z - b.z)) continue;
+                const int ha = cornerHeight(a.height, wa, za, a.rotation, a.flags, da, x - a.x, z - a.z);
+                const int hb = cornerHeight(b.height, wb, zb, b.rotation, b.flags, db, x - b.x, z - b.z);
+                if (!(a.flags & kBase) && !(b.flags & kBase)) {
+                    if (ha != hb) return true;
+                    if (ta == 1 ? ((ha & 0x3f) || (tb != 1 && (ha & 0x7f))) : ((ha & 0x7f) || (tb == 1 && (ha & 0x3f)))) return true;
+                } else if (!(a.flags & kBase) ? hb < ha : ha < hb) {
+                    return true;
+                }
+            }
+        return false;
+    }
+    // The rest: overlapping heights, then cell by cell where both cover it,
+    // the walk maps: they may share a cell where every quarter of a quarter is
+    // pavement or open ground in one of them; without a walk map, nothing.
+    if (!(lowB < topA && lowA < topB)) return false;
+    const std::vector<std::uint32_t>* const mapA = walkOf(*a.def);
+    const std::vector<std::uint32_t>* const mapB = walkOf(*b.def);
+    (void)kTemp;
+    for (int z = z0; z < z1; ++z)
+        for (int x = x0; x < x1; ++x) {
+            if (!(cellShape(da, concaveA, wa, za, x - a.x, z - a.z) & cellShape(db, concaveB, wb, zb, x - b.x, z - b.z))) continue;
+            if (!mapA && !mapB) return true;
+            const std::uint32_t m = (mapA ? walkWord(*mapA, a.def->gridWidth, a.rotation, wa, za, x - a.x, z - a.z) : 0) |
+                                    (mapB ? walkWord(*mapB, b.def->gridWidth, b.rotation, wb, zb, x - b.x, z - b.z) : 0);
+            if ((m & 0xAAAAAAAAu) != 0xAAAAAAAAu) return true;
+        }
+    return false;
+}
+
+std::vector<std::pair<std::uint32_t, std::uint32_t>> MetroLayout::mapConflicts() const {
+    std::vector<std::pair<std::uint32_t, std::uint32_t>> found;
+    std::unordered_set<std::uint64_t> asked;
+    for (const auto& [cell, list] : blocks_) {
+        const int cx = static_cast<int>(cell % city_.map.width), cz = static_cast<int>(cell / city_.map.width);
+        // Each item against those of its cells and the ring round it.
+        for (const Block& one : list) {
+            if (one.id & kLaid) continue;
+            for (int j = cz - 1; j <= cz + 1; ++j)
+                for (int i = cx - 1; i <= cx + 1; ++i) {
+                    if (i < 0 || j < 0 || i >= static_cast<int>(city_.map.width) || j >= static_cast<int>(city_.map.depth)) continue;
+                    const auto it = blocks_.find(static_cast<std::uint32_t>(j) * city_.map.width + static_cast<std::uint32_t>(i));
+                    if (it == blocks_.end()) continue;
+                    for (const Block& two : it->second) {
+                        if (two.id <= one.id || (two.id & kLaid)) continue;
+                        if (!asked.insert(static_cast<std::uint64_t>(one.id) << 32 | two.id).second) continue;
+                        const Held a = held(one.id), b = held(two.id);
+                        if ((a.flags | b.flags) & 0x400000) continue;
+                        if (clash(a, b)) found.emplace_back(one.id, two.id);
+                    }
+                }
+        }
+    }
+    return found;
+}
+
 bool MetroLayout::addTrack(Plan& plan, Kind kind, int nx, int nz, int height, std::uint8_t connections, std::uint32_t parent,
-                           std::unordered_map<std::uint64_t, std::size_t>& atNode, std::unordered_set<std::uint32_t>& replaced) const {
+                           std::unordered_map<std::uint64_t, std::size_t>& atNode) const {
     const bool subway = kind == Kind::Subway;
     const std::uint64_t k = key(nx, nz, subway, height);
     if (const auto it = atNode.find(k); it != atNode.end()) {
@@ -446,7 +718,6 @@ bool MetroLayout::addTrack(Plan& plan, Kind kind, int nx, int nz, int height, st
         all |= n->connections;
         k2 = n->kind;
         height = n->height;
-        replaced.insert(n->id);
         plan.removed.push_back(n->id);
     }
     const auto m = model(k2, all);
@@ -670,9 +941,58 @@ MetroLayout::Plan MetroLayout::plan(Vec3 from, Vec3 to, Kind kind, int level) co
         }
         const auto [cx, cz] = cornerOf(*m->def, m->rotation, s.x, s.z);
         result.pieces.push_back({m->def, cx, cz, h[i], m->rotation, kNone});
+        if (i == 0 || i + 1 == n) joinNeighbours(result, k, s.x, s.z, h[i], all, slopeUp[i], replaced);
     }
     finish(result, replaced);
     return result;
+}
+
+void MetroLayout::joinNeighbours(Plan& plan, Kind kind, int nx, int nz, int height, std::uint8_t connections, int up,
+                                 std::unordered_set<std::uint32_t>& replaced) const {
+    // createTrackBlock (Linux build L:0x08195400, read in Pfahli's OpenCiM,
+    // port/src/engine/tool_tracks.cpp), at the ends of a drag: the tracks of
+    // the same kind on the nodes around (ground and elevated join each other,
+    // a tunnel at its own depth) get a connection towards this node and this
+    // node one towards them, along the axes first, then on the diagonals,
+    // unless a turn sharper than 45 degrees would come of it on either side.
+    const bool subway = kind == Kind::Subway;
+    const auto rot = [](std::uint32_t v, int n) { return static_cast<std::uint8_t>((v << n | v >> (8 - n)) & 0xFF); };
+    const auto sharp = [&](std::uint32_t v) { return rot(v, 2) | rot(v, 6); };
+    const auto beside = [&](std::uint32_t v) { return rot(v, 1) | rot(v, 7); };
+    const auto wide = [&](std::uint32_t v) { return rot(v, 3) | rot(v, 5); };
+    std::uint8_t ours = connections, extra = 0;
+    const std::size_t at = plan.pieces.size() - 1;
+    for (int pass = 0; pass < 2; ++pass)
+        for (int dir = pass; dir < 8; dir += 2) {
+            const Node* o = node(nx + kDx[dir] * kStep, nz + kDz[dir] * kStep, subway, height);
+            if (!o || o->slope || replaced.contains(o->id)) continue;
+            const bool raisedPair = (o->kind == Kind::Ground || o->kind == Kind::Elevated) && (kind == Kind::Ground || kind == Kind::Elevated);
+            if (o->kind != kind && !raisedPair) continue;
+            if (subway && o->height != height) continue;
+            const ObjectDef* const odef = defs_.at(o->id);
+            // The middle of a viaduct or of a tunnel joins only its own kind.
+            if ((odef->flags & 0x4004) == 0x4000 && o->kind != Kind::Elevated) continue;
+            if ((odef->flags & 0x8004) == 0x8000 && o->kind != Kind::Subway) continue;
+            const std::uint8_t r4 = static_cast<std::uint8_t>(1u << dir), d = rot(r4, 4), oc = o->connections;
+            const std::uint8_t have = pass ? ours | extra : ours;
+            if ((oc & d) || (have & r4) == r4 || (oc & sharp(d)) || (ours & sharp(r4))) continue;
+            if ((oc & beside(d)) && !(oc & (wide(d) | r4))) continue;
+            if ((ours & beside(r4)) && !(ours & (wide(r4) | r4))) continue;
+            const auto theirs = model(o->kind, oc | d);
+            const auto mine = up >= 0 ? model(kind, ours | r4, true, up) : model(kind, ours | r4);
+            if (!theirs || !mine) continue;
+            const auto [ox, oz] = cornerOf(*theirs->def, theirs->rotation, nx + kDx[dir] * kStep, nz + kDz[dir] * kStep);
+            plan.pieces.push_back({theirs->def, ox, oz, o->height, theirs->rotation, kNone});
+            replaced.insert(o->id);
+            plan.removed.push_back(o->id);
+            if (!pass) {
+                if (rot(d, 1) & oc) extra |= rot(d, 3) | rot(d, 1);
+                if (rot(d, 7) & oc) extra |= rot(d, 5) | rot(d, 7);
+            }
+            ours |= r4;
+            const auto [cx, cz] = cornerOf(*mine->def, mine->rotation, nx, nz);
+            plan.pieces[at] = {mine->def, cx, cz, height, mine->rotation, kNone};
+        }
 }
 
 std::pair<int, int> MetroLayout::stationCorner(const ObjectDef& station, Vec3 centre, int rotation, float cellSize) {
@@ -698,7 +1018,6 @@ void MetroLayout::stationChildren(Plan& plan, std::uint32_t parent, int level, s
     (void)level;
     const Piece station = plan.pieces[parent];
     const ObjectDef& def = *station.def;
-    std::unordered_set<std::uint32_t> replaced;
     const auto named = [&](const std::string& name, float cx, float cy, float cz, int quarters) {
         const ObjectDef* child = city_.catalog.find(name);
         if (!child) return;
@@ -717,7 +1036,7 @@ void MetroLayout::stationChildren(Plan& plan, std::uint32_t parent, int level, s
         const auto [u, v] = turnRect(static_cast<int>(c.x), static_cast<int>(c.z), kStep, kStep, def.width, def.length, station.rotation);
         const std::uint8_t connections = turn(static_cast<std::uint8_t>(c.value >> 24), station.rotation);
         // The station's own tracks are pieces of the line (parent 0 in the saved games).
-        if (!addTrack(plan, *kind, station.x + u, station.z + v, station.height + static_cast<int>(c.y) * 256, connections, kNone, atNode, replaced))
+        if (!addTrack(plan, *kind, station.x + u, station.z + v, station.height + static_cast<int>(c.y) * 256, connections, kNone, atNode))
             plan.refusal = "The tracks of the station cannot join the ones there.";
     }
     // The stairs, placed in loops by the stations' onPlace: down to the
@@ -769,7 +1088,6 @@ void MetroLayout::stationChildren(Plan& plan, std::uint32_t parent, int level, s
             }
         }
     }
-    for (const std::uint32_t id : replaced) plan.removed.push_back(id);
 }
 
 MetroLayout::Plan MetroLayout::planStation(const ObjectDef& station, int x, int z, int rotation, int level, bool check) const {
@@ -813,17 +1131,62 @@ void MetroLayout::finish(Plan& plan, const std::unordered_set<std::uint32_t>& re
         }
     }
     // What stands in the way. Optional children (the pillars) are left out.
+    // The new pieces are in each other's way too: gsGridPlayer's checkConflict
+    // meets them among the items around, as they are laid as previews
+    // (GRID_ITEM_TEMP) before the check.
+    const auto planned = [&](std::size_t k) {
+        const Piece& q = plan.pieces[k];
+        Held h;
+        h.def = q.def;
+        h.id = kPlanned + static_cast<std::uint32_t>(k);
+        h.x = q.x;
+        h.z = q.z;
+        h.rotation = q.rotation & 3;
+        h.height = q.height;
+        h.flags = q.def->flags | 0x100000;
+        h.temp = true;
+        if (q.parent != kNone) {
+            h.parent = kPlanned + q.parent;
+            const Piece& up = plan.pieces[q.parent];
+            h.grand = up.parent != kNone ? kPlanned + up.parent : up.parentId;
+        } else {
+            h.parent = q.parentId;
+            if (const auto g = parents_.find(q.parentId); q.parentId != kNone && g != parents_.end()) h.grand = g->second;
+        }
+        return h;
+    };
+    std::vector<char> dropped(plan.pieces.size(), 0);
+    for (std::size_t i = 0; i < plan.pieces.size(); ++i) {
+        const Piece& p = plan.pieces[i];
+        std::string why = check ? blocked(p, plan.pieces, replaced, plan.removed) : std::string();
+        if (check && why.empty()) {
+            const Held mine = planned(i);
+            const auto [w, l] = gridExtent(*p.def, p.rotation);
+            for (std::size_t k = 0; k < i && why.empty(); ++k) {
+                if (dropped[k]) continue;
+                const Piece& q = plan.pieces[k];
+                const auto [qw, ql] = gridExtent(*q.def, q.rotation);
+                if (q.x > p.x + w || p.x > q.x + qw || q.z > p.z + l || p.z > q.z + ql) continue;
+                if (!clash(planned(k), mine)) continue;
+                if (p.def->optional) why = "In the way.";
+                else if (q.def->optional) dropped[k] = 1;
+                else why = "In the way: " + (q.def->displayName.empty() ? q.def->name : q.def->displayName) + ".";
+            }
+        }
+        if (!why.empty()) {
+            if (p.def->optional) {
+                dropped[i] = 1;
+                continue;
+            }
+            if (plan.refusal.empty()) plan.refusal = why;
+        }
+    }
     std::vector<Piece> kept;
     std::vector<std::uint32_t> at(plan.pieces.size(), kNone); // where each goes in `kept`
     for (std::size_t i = 0; i < plan.pieces.size(); ++i) {
-        const Piece& p = plan.pieces[i];
-        const std::string why = check ? blocked(p, replaced, plan.removed) : std::string();
-        if (!why.empty()) {
-            if (p.def->optional) continue;
-            if (plan.refusal.empty()) plan.refusal = why;
-        }
+        if (dropped[i]) continue;
         at[i] = static_cast<std::uint32_t>(kept.size());
-        kept.push_back(p);
+        kept.push_back(plan.pieces[i]);
     }
     for (Piece& p : kept)
         if (p.parent != kNone) p.parent = at[p.parent];
@@ -872,8 +1235,13 @@ MetroLayout::Plan MetroLayout::planRemoval(std::uint32_t id) const {
         roadRemoval(item, gone, roadsLeft, open);
         const auto at = nodeOfId_.find(item);
         if (at == nodeOfId_.end()) continue;
+        // A native map can contain overlapping tracks on one node. The
+        // indexed track owns the node's connections; demolishing an extra
+        // piece must leave those connections and adjacent tracks intact.
+        const auto indexed = nodes_.find(at->second);
+        if (indexed == nodes_.end() || indexed->second.id != item) continue;
         left.erase(at->second);
-        const Node& node = nodes_.at(at->second);
+        const Node& node = indexed->second;
         const int nx = static_cast<std::int16_t>(at->second & 0xFFFF), nz = static_cast<std::int16_t>(at->second >> 16 & 0xFFFF);
         for (int k = 0; k < 8; ++k) {
             if (!(node.connections >> k & 1)) continue;
@@ -917,6 +1285,7 @@ MetroLayout::Plan MetroLayout::planRemoval(std::uint32_t id) const {
 std::vector<std::uint32_t> MetroLayout::apply(const Plan& plan) {
     for (const std::uint32_t id : plan.removed) {
         defs_.erase(id);
+        standing_.erase(id);
         children_.erase(id);
         removeRoadNode(id);
         textures_.erase(id);

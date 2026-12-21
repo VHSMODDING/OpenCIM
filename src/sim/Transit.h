@@ -275,7 +275,11 @@ public:
     bool addStop(std::uint32_t line, std::uint32_t stop);
     void takeStopOff(std::uint32_t line, std::size_t index);
     /// The vehicle starts at the stop with that index, when there is one. Only vehicles of the line's kind.
-    bool addVehicle(std::uint32_t line, std::uint16_t type, std::size_t at = 0, float condition = 1, double metres = 0);
+    /// Without an index (kSpread), at the stop furthest along the line from the vehicles already on it.
+    static constexpr std::size_t kSpread = static_cast<std::size_t>(-1);
+    bool addVehicle(std::uint32_t line, std::uint16_t type, std::size_t at = kSpread, float condition = 1, double metres = 0);
+    /// The index of the stop furthest along the line, by its hops, from the stops its vehicles go to.
+    std::size_t spreadStart(const Line& line) const;
     void removeVehicle(std::uint32_t line, std::size_t index, Traffic& traffic);
     /// The vehicle and its line, by Vehicle::id.
     std::pair<const Line*, std::size_t> locate(std::uint32_t vehicle) const;

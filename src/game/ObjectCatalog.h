@@ -89,7 +89,28 @@ struct ObjectDef {
     bool align4 = false;                 ///< GRID_ITEM_ALIGN_4: placed on the grid of 4 cells (docks)
     bool disableTram = false;            ///< GRID_ITEM_DISABLE_TRAM: the rails tool cannot go there (ramps, a level crossing)
     bool hiddenFar = false;              ///< GRID_ITEM_HIDE_LOD: not drawn where the lighter meshes are
-    int height = 0, negHeight = 0;       ///< cells above and below the item's height; 0 when the script says nothing, as in the engine
+    /// Cells above and below the item's height. The engine's gsGridObject
+    /// starts with height 1 and negHeight 0 (its constructor), kept where the
+    /// script says nothing.
+    int height = 1, negHeight = 0;
+    /// this.flags as the engine reads it: the GRID_ITEM_* bits ORed together.
+    std::uint32_t flags = 0;
+    /// this.type as the engine's number (GRID_ITEM_SMALL_ROAD 2, ..., GRID_ITEM_BUILDING 20).
+    int typeCode = 0;
+    /// The cells the grid gives the item, from its script's width and length.
+    /// The same as width and length, but for a variant turned by 45 degrees
+    /// made from another mesh: the engine runs that mesh's script for it
+    /// (loadGridObject with a fallback), so its cells are the script's.
+    int gridWidth = 1, gridLength = 1;
+    /// The walk map (name.bmp next to the mesh), the conflict test's masks:
+    /// per cell, 16 quarter-cell codes of 2 bits (row by row), 2 pavement,
+    /// 3 open ground, 1 crossing, 0 nothing. Read when first needed.
+    std::string walkPath; ///< the walk map's file: name.bmp next to the item's own .object
+    struct WalkMap {
+        bool read = false;
+        std::vector<std::uint32_t> words; ///< gridWidth x gridLength, empty without a map
+    };
+    mutable WalkMap walk;
     /// What the script's onPlace adds with the item, in its own cells: a named
     /// object (x, y in cells, z, quarter turns) or a track piece of a type
     /// (x, y, z, connections). Only the literal entries: loops are the caller's.

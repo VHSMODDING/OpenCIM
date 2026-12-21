@@ -185,7 +185,7 @@ TEST_CASE("a synthetic city is assembled from its scripts") {
     }));
     Vfs vfs;
     REQUIRE(vfs.mountGame(dir.path) == 1);
-    const City city = City::load(vfs, "metro/maps/town.grid");
+    City city = City::load(vfs, "metro/maps/town.grid");
     CHECK(city.catalog.location() == "metro/places/test");
     CHECK(city.unresolved == 1);          // "ghost"
     REQUIRE(city.placements.size() == 2); // the marker is not drawn
@@ -196,6 +196,16 @@ TEST_CASE("a synthetic city is assembled from its scripts") {
     CHECK(city.placements[1].def->width == 3); // int(4 / sqrt 2 + 0.5)
     CHECK(city.pavedMask[3 * 16 + 3] == 15);
     CHECK(city.pavedMask[15 * 16 + 15] == 0);
+    CHECK(city.map.cell(15, 15).coverMask() == 0); // stale mask without an object
+    CHECK(city.map.cell(3, 3).coverMask() == 15);
+    // Two objects on the same quarters may share their covered pavement.
+    city.cover(city.placements.front(), true);
+    city.cover(city.placements.front(), false);
+    CHECK(city.map.cell(3, 3).coverMask() == 15);
+    CHECK(city.pavedMask[3 * 16 + 3] == 15);
+    city.cover(city.placements.front(), false);
+    CHECK(city.map.cell(3, 3).coverMask() == 0);
+    CHECK(city.pavedMask[3 * 16 + 3] == 0);
     CHECK(city.groundHeight(10, 10) == doctest::Approx(6));
 }
 

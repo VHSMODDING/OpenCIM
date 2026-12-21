@@ -141,10 +141,10 @@ std::uint16_t RoadNetwork::pathFlags(std::string_view f) {
     return flags;
 }
 
-std::vector<RoadNetwork::TileLane> RoadNetwork::tileLanes(const std::vector<PathNode>& nodes, std::string_view script) {
+std::vector<RoadNetwork::TileLane> RoadNetwork::tileLanes(const std::vector<PathNode>& nodes, std::string_view script, std::string_view prefix) {
     std::map<std::string, std::map<int, PathNode>> groups; // "a" -> { 0: t-a0, 1: t-a1 ... }
     for (const PathNode& n : nodes) {
-        if (!n.name.starts_with("t-")) continue;
+        if (!n.name.starts_with(prefix)) continue;
         std::size_t digits = 2;
         while (digits < n.name.size() && (n.name[digits] < '0' || n.name[digits] > '9')) ++digits;
         if (digits == 2 || digits == n.name.size()) continue;
@@ -154,8 +154,8 @@ std::vector<RoadNetwork::TileLane> RoadNetwork::tileLanes(const std::vector<Path
     for (const auto& [name, points] : groups) {
         if (points.size() < 2) continue;
         // this.setPathFlags("t-e1", GRID_PATH_LANE_CHANGE | ...);
-        const auto flags = [&script, &letter = name](int index) -> std::string_view {
-            const std::size_t at = script.find("setPathFlags(\"t-" + letter + std::to_string(index) + "\"");
+        const auto flags = [&script, prefix, &letter = name](int index) -> std::string_view {
+            const std::size_t at = script.find("setPathFlags(\"" + std::string(prefix) + letter + std::to_string(index) + "\"");
             return at == std::string_view::npos ? std::string_view() : script.substr(at, script.find(';', at) - at);
         };
         TileLane lane;
@@ -353,6 +353,94 @@ void RoadNetwork::connect() {
     std::unordered_map<std::uint64_t, std::vector<std::uint32_t>> starts;
     for (std::uint32_t i = 0; i < segments_.size(); ++i)
         if (!lanes_[segments_[i].lane].removed) starts[key(cellOf(segments_[i].from.x), cellOf(segments_[i].from.z))].push_back(i);
+    // The dead ends of tram rails: the original's dead end pieces have no
+    // lane, so a tram could only come back by a loop. OpenCiM turns it there
+    // as a metro at a buffer stop: from the end of the lane coming in to the
+    // start of the one going out on the other track, changing cab. Found
+    // again each time, so a dead end that becomes a loop or a longer line
+    // loses its turn.
+    // A terminus's crossover runs flat in its model, over the pieces behind
+    // the dead end, which may be slopes: each of its points takes the height
+    // of the nearest rails, on either side of it.
+    for (const std::uint32_t l : crossovers_) {
+        const Lane& lane = lanes_[l];
+        if (lane.removed) continue;
+        // From the dead end on, rails at about the height of the point before
+        // (not a bridge above, nor a tunnel below).
+        const auto height = [&](Vec3 p, float before) {
+            float best = 6.0f, y = before;
+            for (int dx = -8; dx <= 8; ++dx)
+                for (int dz = -8; dz <= 8; ++dz)
+                    if (const auto it = starts.find(key(cellOf(p.x) + dx, cellOf(p.z) + dz)); it != starts.end())
+                        for (const std::uint32_t j : it->second) {
+                            const Segment& t = segments_[j];
+                            if (t.way != Tram || t.lane == l) continue;
+                            if (std::find(crossovers_.begin(), crossovers_.end(), t.lane) != crossovers_.end()) continue;
+                            const float fx = t.to.x - t.from.x, fz = t.to.z - t.from.z, f2 = fx * fx + fz * fz;
+                            const float k = f2 > 0 ? std::clamp(((p.x - t.from.x) * fx + (p.z - t.from.z) * fz) / f2, 0.0f, 1.0f) : 0.0f;
+                            const Vec3 q = t.from + (t.to - t.from) * k;
+                            if (const float d = flatDistance(p, q); d < best && std::abs(q.y - before) < 3.0f) best = d, y = q.y;
+                        }
+            return y;
+        };
+        for (std::uint32_t i = lane.firstSegment; i < lane.firstSegment + lane.segmentCount; ++i) {
+            Segment& s = segments_[i];
+            const float flat = std::sqrt(std::max(s.length * s.length - (s.to.y - s.from.y) * (s.to.y - s.from.y), 0.0f));
+            if (i == lane.firstSegment) s.from.y = height(s.from, s.from.y);
+            else s.from.y = segments_[i - 1].to.y;
+            s.to.y = height(s.to, s.from.y);
+            const float rise = s.to.y - s.from.y;
+            s.length = std::sqrt(flat * flat + rise * rise);
+            for (Vec3* t : {&s.fromTangent, &s.toTangent}) {
+                const float across = std::hypot(t->x, t->z);
+                if (across > 0 && flat > 0) *t = normalize(Vec3{t->x / across, rise / flat, t->z / across});
+            }
+        }
+    }
+    for (const std::uint32_t i : tramTurns_) turns_.erase(i);
+    tramTurns_.clear();
+    {
+        std::unordered_map<std::uint64_t, std::vector<std::uint32_t>> ends;
+        for (std::uint32_t i = 0; i < segments_.size(); ++i)
+            if (segments_[i].way == Tram && !lanes_[segments_[i].lane].removed) ends[key(cellOf(segments_[i].to.x), cellOf(segments_[i].to.z))].push_back(i);
+        const auto around = [&](const std::unordered_map<std::uint64_t, std::vector<std::uint32_t>>& index, Vec3 p, int reach, const auto& test) {
+            for (int dx = -reach; dx <= reach; ++dx)
+                for (int dz = -reach; dz <= reach; ++dz)
+                    if (const auto it = index.find(key(cellOf(p.x) + dx, cellOf(p.z) + dz)); it != index.end())
+                        for (const std::uint32_t j : it->second)
+                            if (test(j)) return j;
+            return kNone;
+        };
+        const auto follows = [&](const Segment& a, const Segment& b) {
+            return flatDistance(a.to, b.from) < 0.6f && std::abs(a.to.y - b.from.y) < 1.0f && dot(a.toTangent, b.fromTangent) > 0.5f;
+        };
+        for (std::uint32_t i = 0; i < segments_.size(); ++i) {
+            const Segment& s = segments_[i];
+            if (s.way != Tram || lanes_[s.lane].removed || turns_.contains(i)) continue;
+            if (around(starts, s.to, 1, [&](std::uint32_t j) { return segments_[j].way == Tram && follows(s, segments_[j]); }) != kNone) continue;
+            // The other track: the nearest lane that starts beside this end,
+            // the other way, that nothing leads into and that leads on (the
+            // terminus's crossover when it joins the track before, else the
+            // other track itself).
+            std::uint32_t out = kNone;
+            float nearest = 10.0f;
+            around(starts, s.to, 10, [&](std::uint32_t j) {
+                const Segment& t = segments_[j];
+                const float d = flatDistance(s.to, t.from);
+                if (t.way != Tram || d >= nearest || std::abs(s.to.y - t.from.y) > 1.0f || dot(s.toTangent, t.fromTangent) > -0.7f) return false;
+                if (around(ends, t.from, 1, [&](std::uint32_t k) { return follows(segments_[k], t); }) != kNone) return false;
+                const Lane& lane = lanes_[t.lane];
+                const Segment& last = segments_[lane.firstSegment + lane.segmentCount - 1];
+                if (around(starts, last.to, 1, [&](std::uint32_t k) { return segments_[k].lane != t.lane && segments_[k].way == Tram && follows(last, segments_[k]); }) == kNone) return false;
+                nearest = d;
+                out = j;
+                return false; // look at them all
+            });
+            if (out == kNone) continue;
+            turns_[i] = out;
+            tramTurns_.insert(i);
+        }
+    }
     next_.clear();
     opposite_.assign(segments_.size(), kNone);
     for (std::uint32_t i = 0; i < segments_.size(); ++i) {
@@ -371,7 +459,7 @@ void RoadNetwork::connect() {
                     // Helicopters climb and come down steeply; the platform
                     // of a dock may stand a little above the waterway.
                     const float rise = s.way == Water ? 2.0f : 1.0f;
-                    if (s.way == t.way && flatDistance(s.to, t.from) < 0.6f && std::abs(s.to.y - t.from.y) < rise &&
+                    if (s.way == t.way && !accessEnds_.contains(i) && !accessStarts_.contains(j) && flatDistance(s.to, t.from) < 0.6f && std::abs(s.to.y - t.from.y) < rise &&
                         (s.way == Air || dot(s.toTangent, t.fromTangent) > 0.5f)) {
                         next_.push_back(j);
                     }
@@ -396,24 +484,117 @@ void RoadNetwork::connect() {
 
 RoadNetwork RoadNetwork::build(const Vfs& vfs, const City& city) {
     RoadNetwork network;
-    std::unordered_map<const ObjectDef*, std::vector<TileLane>> tiles;
+    std::unordered_map<const ObjectDef*, std::vector<TileLane>> tiles, access;
+    std::vector<std::uint32_t> roadSegments;
+    std::vector<std::pair<std::uint32_t, bool>> garageConnections;
+    const bool savedTraffic = !city.map.nativeVehicles.empty() || !city.map.drivers.empty();
     for (const Placement& p : city.placements) {
-        if ((!isCarRoad(*p.def) && !isTramTrack(*p.def) && !isMetroTrack(*p.def) && !isMonorail(*p.def) && !isDockPlatform(*p.def) && !isHeliport(*p.def)) ||
+        const bool garage = savedTraffic && (p.def->name == "pgarage" || p.def->name == "pgarageb");
+        const bool roadProp = savedTraffic && (p.def->name == "station-road" || p.def->name == "army-gate" || p.def->name.starts_with("lombard-street-"));
+        if ((!garage && !roadProp && !isCarRoad(*p.def) && !isTramTrack(*p.def) && !isMetroTrack(*p.def) && !isMonorail(*p.def) && !isDockPlatform(*p.def) && !isHeliport(*p.def)) ||
             p.def->generatedDiagonal)
             continue;
         const auto [it, added] = tiles.try_emplace(p.def);
         if (added) {
             try {
                 const std::string script = stripExtension(p.def->meshPath) + ".script";
-                it->second = tileLanes(ObjectMesh::parse(vfs.read(p.def->meshPath)).nodes, vfs.exists(script) ? stripComments(vfs.readText(script)) : "");
+                const auto nodes = ObjectMesh::parse(vfs.read(p.def->meshPath)).nodes;
+                const auto code = vfs.exists(script) ? stripComments(vfs.readText(script)) : "";
+                if (garage) {
+                    it->second = tileLanes(nodes, code, "e-");
+                    auto exits = tileLanes(nodes, code, "s-");
+                    const auto firstExit = static_cast<std::uint32_t>(it->second.size());
+                    for (auto& exit : exits) for (auto& conflict : exit.conflicts) conflict += firstExit;
+                    it->second.insert(it->second.end(), exits.begin(), exits.end());
+                } else {
+                    it->second = tileLanes(nodes, code);
+                    if (savedTraffic && (isCarRoad(*p.def) || roadProp)) {
+                        auto starts = tileLanes(nodes, code, "s-");
+                        auto ends = tileLanes(nodes, code, "e-");
+                        auto& extra = access[p.def];
+                        extra = std::move(starts);
+                        extra.insert(extra.end(), ends.begin(), ends.end());
+                        for (auto& lane : extra) {
+                            lane.turnIn = lane.turnOut = false;
+                            lane.conflicts.clear();
+                        }
+                    }
+                }
             } catch (const std::exception& e) {
                 log::warning("lanes of " + p.def->name + ": " + e.what());
             }
         }
+        if (garage) {
+            const auto firstLane = static_cast<std::uint32_t>(network.lanes_.size());
+            network.addTile(it->second, p.position, p.yaw, 6.0f * city.map.cellSize, Road);
+            // Garage paths are numbered backwards within each access route:
+            // exits 0–32, parking bays 33–72, entrances 73–123.
+            auto& ordered = network.nativeSegments_[p.item];
+            ordered.assign(124, kNone);
+            std::uint32_t entry = 124, exit = 33;
+            for (std::size_t i = 0; i < it->second.size(); ++i) {
+                const auto& lane = network.lanes_[firstLane + i];
+                const bool entering = it->second[i].points.front().name.starts_with("e-");
+                auto& offset = entering ? entry : exit;
+                const std::uint32_t limit = entering ? 73 : 0;
+                for (std::uint32_t j = 0; j < lane.segmentCount && offset > limit; ++j)
+                    ordered[--offset] = lane.firstSegment + j;
+            }
+            network.itemLanes_[p.item] = {firstLane, static_cast<std::uint32_t>(network.lanes_.size()) - firstLane};
+            network.nativeGarageTiles_.insert(p.item);
+            if (ordered[123] != kNone) garageConnections.emplace_back(ordered[123], true);
+            if (ordered[29] != kNone) garageConnections.emplace_back(ordered[29], false);
+            continue;
+        }
+        const auto firstRoad = static_cast<std::uint32_t>(network.segments_.size());
         const auto lanes = network.addObject(*p.def, it->second, p.position, p.yaw, city.map.cellSize);
+        for (std::uint32_t i = firstRoad; i < network.segments_.size(); ++i)
+            if (network.segments_[i].way == Road) roadSegments.push_back(i);
         network.itemLanes_[p.item] = lanes;
         if (!city.map.nativeVehicles.empty() && lanes.second == it->second.size())
             network.registerNativeTile(p.item, lanes.first, it->second);
+        const auto extra = access.find(p.def);
+        if (extra != access.end() && !extra->second.empty()) {
+            const auto first = static_cast<std::uint32_t>(network.lanes_.size());
+            network.addTile(extra->second, p.position, p.yaw, 6.0f * city.map.cellSize, Road);
+            network.itemLanes_[p.item].second += static_cast<std::uint32_t>(network.lanes_.size()) - first;
+            auto& ordered = network.nativeAccessSegments_[p.item];
+            for (std::size_t i = 0; i < extra->second.size(); ++i) {
+                const auto& lane = network.lanes_[first + i];
+                if (!lane.segmentCount) continue;
+                if (extra->second[i].points.front().name.starts_with("s-")) network.accessStarts_.insert(lane.firstSegment);
+                else network.accessEnds_.insert(lane.firstSegment + lane.segmentCount - 1);
+                for (std::uint32_t j = 0; j < lane.segmentCount; ++j) ordered.push_back(lane.firstSegment + j);
+            }
+        }
+    }
+    // GRID_PATH_CONNECT_TO/FROM on a garage entrance and exit joins the
+    // closest matching road lane. Align the end node to that lane so the
+    // connection remains continuous, including in subsequently saved games.
+    for (const auto& [id, entering] : garageConnections) {
+        auto& garage = network.segments_[id];
+        const Vec3 position = entering ? garage.from : garage.to;
+        const Vec3 direction = entering ? garage.fromTangent : garage.toTangent;
+        float best = city.map.cellSize * 1.5f;
+        const Segment* connection = nullptr;
+        for (auto road : roadSegments) {
+            const auto& segment = network.segments_[road];
+            const Vec3 at = entering ? segment.to : segment.from;
+            const Vec3 tangent = entering ? segment.toTangent : segment.fromTangent;
+            const float distance = length(at - position);
+            if (std::abs(at.y - position.y) > 1 || dot(direction, tangent) < 0.5f || distance >= best) continue;
+            best = distance; connection = &segment;
+        }
+        if (!connection) continue;
+        if (entering) { garage.from = connection->to; garage.fromTangent = connection->toTangent; }
+        else { garage.to = connection->from; garage.toTangent = connection->fromTangent; }
+        garage.length = 0;
+        Vec3 previous = garage.from;
+        for (int i = 1; i <= 8; ++i) {
+            const auto next = hermite(garage, static_cast<float>(i) / 8);
+            garage.length += length(next - previous);
+            previous = next;
+        }
     }
     network.addWater(city.map);
     network.addFlights(city.map.cellSize);
@@ -450,7 +631,14 @@ void RoadNetwork::registerNativeTile(std::uint32_t item, std::uint32_t first, co
 
 std::uint32_t RoadNetwork::nativeSegment(std::uint32_t reference) const {
     const auto ordered = nativeTileSegments(reference);
-    const auto offset = (reference >> 24) == 0x7f ? 0 : reference & 255;
+    const auto item = (reference >> 8) - 1;
+    const auto base = nativeSegments_.find(item);
+    if (base != nativeSegments_.end() && !nativeGarageTiles_.contains(item) && (reference & 255) >= base->second.size()) {
+        const auto extra = nativeAccessSegments_.find(item);
+        const auto index = (reference & 255) - base->second.size();
+        if (extra != nativeAccessSegments_.end() && index < extra->second.size()) return extra->second[index];
+    }
+    const auto offset = (reference >> 24) == 0x7f || nativeGarageTiles_.contains(item) ? 0 : reference & 255;
     return offset < ordered.size() ? ordered[offset] : kNone;
 }
 
@@ -461,10 +649,23 @@ std::span<const std::uint32_t> RoadNetwork::nativeTileSegments(std::uint32_t ref
     }
     if (reference < 256 || reference >= 0x80000000u) return {};
     const auto found = nativeSegments_.find((reference >> 8) - 1);
-    return found == nativeSegments_.end() ? std::span<const std::uint32_t>() : std::span<const std::uint32_t>(found->second);
+    if (found == nativeSegments_.end()) return {};
+    const auto ordered = std::span<const std::uint32_t>(found->second);
+    if (nativeGarageTiles_.contains((reference >> 8) - 1)) {
+        const auto offset = reference & 255;
+        return offset < ordered.size() && ordered[offset] != kNone ? ordered.subspan(offset, 1) : std::span<const std::uint32_t>{};
+    }
+    const auto offset = reference & 255;
+    if (offset >= ordered.size()) {
+        const auto extra = nativeAccessSegments_.find((reference >> 8) - 1);
+        const auto index = offset - ordered.size();
+        if (extra != nativeAccessSegments_.end() && index < extra->second.size())
+            return std::span<const std::uint32_t>(extra->second);
+    }
+    return ordered;
 }
 
-std::optional<RoadNetwork::NativePath> RoadNetwork::resolveNativePath(const GridMap::NativeVehicle& vehicle, Way way) const {
+std::optional<RoadNetwork::NativePath> RoadNetwork::resolveNativePath(const GridMap::NativeVehicle& vehicle, Way way, std::uint32_t initial, bool fullLength) const {
     if (vehicle.distance < 0) return std::nullopt;
     struct Candidate {
         NativePath path;
@@ -482,6 +683,7 @@ std::optional<RoadNetwork::NativePath> RoadNetwork::resolveNativePath(const Grid
     std::vector<Candidate> candidates;
     const auto rear = nativeTileSegments(vehicle.next);
     for (auto segment : nativeTileSegments(vehicle.current)) {
+        if (initial != kNone && initial != segment) continue;
         const auto& lane = segments_[segment];
         if (lane.way != way || vehicle.distance > lane.length + 0.1f) continue;
         Candidate c;
@@ -527,7 +729,7 @@ std::optional<RoadNetwork::NativePath> RoadNetwork::resolveNativePath(const Grid
         candidates.clear();
         for (auto& [segment, candidate] : extended) { (void)segment; candidates.push_back(std::move(candidate)); }
         ++matched;
-        if (way != Water && matched == 12) break; // enough adjacent tiles to identify the lane
+        if (way != Water && !fullLength && matched == 12) break; // enough adjacent tiles to identify the lane
     }
     if (!matched && !vehicle.routeAhead.empty()) return std::nullopt;
     return std::min_element(candidates.begin(), candidates.end(), [](const auto& a, const auto& b) { return a.error < b.error; })->path;
@@ -616,6 +818,15 @@ std::pair<std::uint32_t, std::uint32_t> RoadNetwork::addObject(const ObjectDef& 
     const bool avenue = def.type == "GRID_ITEM_AVENUE_ROAD" || def.type == "GRID_ITEM_AVENUE_TRAM";
     const float cells = metro ? 10.0f : tram || small ? 6.0f : large || avenue ? 8.0f : 10.0f;
     addTile(lanes, position, yaw, cells * cellSize, metro ? Metro : tram ? Tram : Road);
+    // A terminus's crossover: its lane that ends on the other track.
+    if (tram && def.meshPath.starts_with("addons/opencim/tracks/") && def.meshPath.ends_with("_terminus.object"))
+        for (std::uint32_t l = firstLane; l < lanes_.size(); ++l) {
+            const Lane& lane = lanes_[l];
+            if (!lane.segmentCount) continue;
+            const Segment &a = segments_[lane.firstSegment], &b = segments_[lane.firstSegment + lane.segmentCount - 1];
+            const Vec3 d = b.to - a.from;
+            if (std::abs(d.x * a.fromTangent.z - d.z * a.fromTangent.x) > 2.0f) crossovers_.push_back(l);
+        }
     if (metro) {
         addPlatforms(first);
         return {firstLane, static_cast<std::uint32_t>(lanes_.size()) - firstLane};
@@ -808,7 +1019,7 @@ double RoadNetwork::connectedShare() const {
     std::size_t connected = 0, total = 0;
     for (const Lane& l : lanes_) {
         // Waterways at the edge of the map lead out of it, as in the engine.
-        if (!l.segmentCount || l.way == Water) continue;
+        if (!l.segmentCount || l.way == Water || accessEnds_.contains(l.firstSegment + l.segmentCount - 1)) continue;
         ++total;
         connected += segments_[l.firstSegment + l.segmentCount - 1].nextCount > 0;
     }
@@ -955,7 +1166,7 @@ std::vector<std::uint32_t> RoadNetwork::route(std::uint32_t from, std::uint32_t 
             // A buffer-stop link is only a fallback for legacy track layouts.
             // Prefer changing cab at a platform and following the actual switches.
             float turnPenalty = 0;
-            if (s.way == Metro) {
+            if (s.way == Metro || s.way == Tram) {
                 const auto turn = turns_.find(o.segment);
                 if (turn != turns_.end() && turn->second == n && !stationTurns_.contains(o.segment)) {
                     if (!allowBufferTurns) continue;
@@ -978,7 +1189,7 @@ bool RoadNetwork::stationTurn(std::uint32_t from, std::uint32_t to) const {
 }
 
 bool RoadNetwork::trackTurn(std::uint32_t from, std::uint32_t to) const {
-    if (from >= segments_.size() || segments_[from].way != Metro) return false;
+    if (from >= segments_.size() || (segments_[from].way != Metro && !tramTurns_.contains(from))) return false;
     const auto it = turns_.find(from);
     return it != turns_.end() && it->second == to;
 }

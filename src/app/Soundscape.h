@@ -8,6 +8,7 @@
 #include <SDL3/SDL.h>
 
 #include <array>
+#include <map>
 #include <optional>
 #include <vector>
 #include <unordered_map>
@@ -29,10 +30,11 @@ public:
 
     /// The sounds of the vehicles near the camera, as their scripts give them:
     /// engines and wheels on rails all the time, doors, bells and horns when
-    /// they happen. `simulation` null (paused) silences them. `zoom` is the
+    /// they happen. A null simulation or paused game silences them. `zoom` is the
     /// camera's distance to the point it looks at, `simSeconds` the time
     /// simulated since the last call.
-    void hearVehicles(Simulation* simulation, Vec3 eye, float yaw, float zoom, float simSeconds, bool underground);
+    void hearVehicles(Simulation* simulation, Vec3 eye, float yaw, float zoom, float simSeconds, bool underground,
+                      std::uint32_t focused = Traffic::kNone, bool running = true);
     bool vehicles = true;
 
     /// The sounds of the weather (Remastered), after Pfahli's OpenCiM weather
@@ -65,10 +67,16 @@ private:
     std::unordered_map<std::string, std::shared_ptr<const Mixer::Pcm>> sounds_;
     struct Heard {
         std::uint32_t voice = 0;
-        const ObjectDef::Sound* playing = nullptr;
+        std::shared_ptr<const Mixer::Pcm> playing;
         bool seen = false, fading = false;
     };
-    std::unordered_map<std::uint32_t, Heard> heard_;
+    std::unordered_map<std::uint64_t, Heard> heard_; ///< separate engine and siren per vehicle
+    std::map<std::pair<std::string, Visit>, std::shared_ptr<const Mixer::Pcm>> sirens_;
+    struct ScriptVoice {
+        std::uint32_t voice;
+        Simulation::ScriptSound event;
+    };
+    std::vector<ScriptVoice> scriptVoices_;
     std::array<std::string, 4> rainPaths_; ///< what the rain's channels play
     struct Thunder {
         float wait, close;

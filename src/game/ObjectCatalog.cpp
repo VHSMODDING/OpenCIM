@@ -119,6 +119,42 @@ void addOnce(std::vector<std::string>& list, const std::string& name) {
     if (std::find(list.begin(), list.end(), name) == list.end()) list.push_back(name);
 }
 
+/// The GRID_ITEM_* names of an expression such as "GRID_ITEM_COVER |
+/// GRID_ITEM_LOCK_GROUND", ORed with the engine's values. Item types (small
+/// numbers) come back as they are: "GRID_ITEM_BUILDING" gives 20.
+std::uint32_t itemBits(std::string_view expression) {
+    static constexpr std::pair<std::string_view, std::uint32_t> kNames[] = {
+        {"GRID_ITEM_ENABLE_BASE", 0x1}, {"GRID_ITEM_COVER", 0x4}, {"GRID_ITEM_LOCK_GROUND", 0x8},
+        {"GRID_ITEM_SLOPE_1p16", 0x10}, {"GRID_ITEM_SLOPE_1p8", 0x20}, {"GRID_ITEM_SLOPE_1p4", 0x40}, {"GRID_ITEM_SLOPE_1p2", 0x80},
+        {"GRID_ITEM_ERROR", 0x200}, {"GRID_ITEM_CONCAVE", 0x400}, {"GRID_ITEM_CROSS_TRACK", 0x1000}, {"GRID_ITEM_STOP", 0x2000},
+        {"GRID_ITEM_BRIDGE", 0x4000}, {"GRID_ITEM_TUNNEL", 0x8000}, {"GRID_ITEM_BLOCK", 0x10000}, {"GRID_ITEM_DISABLE_TRAM", 0x20000},
+        {"GRID_ITEM_SPECIAL0", 0x40000}, {"GRID_ITEM_SPECIAL1", 0x80000}, {"GRID_ITEM_TEMP", 0x100000}, {"GRID_ITEM_OPTIONAL", 0x200000},
+        {"GRID_ITEM_PILLAR", 0x800000}, {"GRID_ITEM_PAVEMENT", 0x1000000}, {"GRID_ITEM_HIDE_LOD", 0x4000000},
+        {"GRID_ITEM_ALIGN_4", 0x8000000}, {"GRID_ITEM_SHOW_CHARACTER", 0x80000000u},
+        // Item types.
+        {"GRID_ITEM_NONE", 0}, {"GRID_ITEM_ALLEY", 1}, {"GRID_ITEM_SMALL_ROAD", 2}, {"GRID_ITEM_GROUND_RAMP", 3},
+        {"GRID_ITEM_ELEVATED_RAMP", 4}, {"GRID_ITEM_LARGE_ROAD", 5}, {"GRID_ITEM_AVENUE_ROAD", 6}, {"GRID_ITEM_EXPRESS_ROAD", 7},
+        {"GRID_ITEM_SINGLE_TRACK", 8}, {"GRID_ITEM_DOUBLE_TRACK", 9}, {"GRID_ITEM_SMALL_TRAM", 10}, {"GRID_ITEM_LARGE_TRAM", 11},
+        {"GRID_ITEM_AVENUE_TRAM", 12}, {"GRID_ITEM_GROUND_METRO", 13}, {"GRID_ITEM_SUBWAY_METRO", 14}, {"GRID_ITEM_ELEVATED_METRO", 15},
+        {"GRID_ITEM_METRO_STATION", 16}, {"GRID_ITEM_DOCK", 17}, {"GRID_ITEM_HELIPORT", 18}, {"GRID_ITEM_TREE", 19},
+        {"GRID_ITEM_BUILDING", 20}, {"GRID_ITEM_MARKER", 21}, {"GRID_ITEM_SPAWNPOINT", 22}, {"GRID_ITEM_TIMER", 23},
+    };
+    std::uint32_t bits = 0;
+    for (std::size_t i = 0; i < expression.size();) {
+        if (!expression.substr(i).starts_with("GRID_ITEM_")) {
+            ++i;
+            continue;
+        }
+        std::size_t end = i;
+        while (end < expression.size() && (std::isalnum(static_cast<unsigned char>(expression[end])) || expression[end] == '_')) ++end;
+        const std::string_view word = expression.substr(i, end - i);
+        for (const auto& [name, value] : kNames)
+            if (name == word) bits |= value;
+        i = end;
+    }
+    return bits;
+}
+
 /// A cell count along a diagonal; same rounding as the game's loadBuilding().
 int diagonalSteps(int cells) { return static_cast<int>(cells / kSqrt2 + 0.5); }
 
@@ -271,7 +307,9 @@ void readMetadata(const Vfs& vfs, const std::string& scriptPath, ObjectDef& def)
     def.disableTram = flags.find("GRID_ITEM_DISABLE_TRAM") != std::string::npos;
     def.align4 = flags.find("GRID_ITEM_ALIGN_4") != std::string::npos;
     def.concave = flags.find("GRID_ITEM_CONCAVE") != std::string::npos;
-    def.height = number("this.height", 0);
+    def.flags = itemBits(flags);
+    def.typeCode = static_cast<int>(itemBits(def.type) & 0xFFFF);
+    def.height = number("this.height", 1);
     def.negHeight = number("this.negHeight", 0);
     def.children = parseChildren(src);
     def.variation = number("this.variation", 0);
@@ -448,6 +486,15 @@ void ObjectCatalog::add(const Vfs& vfs, const std::string& name, const std::stri
     def.name = name;
     def.meshPath = mesh;
     readMetadata(vfs, stripExtension(mesh) + ".script", def);
+    def.walkPath = stripExtension(mesh) + ".bmp";
+    def.gridWidth = def.width;
+    def.gridLength = def.length;
+    // A tram dead end looks and runs as OpenCiM's terminus (the crossover the
+    // trams turn on, scripts/make_tram_terminus.py); the item stays the game's.
+    if (def.type.ends_with("_TRAM") && !def.stop && mesh.starts_with("metro/objects/tracks/") && mesh.ends_with("_deadend.object")) {
+        const std::string stem = mesh.substr(21, mesh.size() - 21 - 15);
+        if (const std::string terminus = "addons/opencim/tracks/" + stem + "_terminus.object"; vfs.exists(terminus)) def.meshPath = terminus;
+    }
     // The stairs of a metro entrance go down through paved ground: where it is open.
     if (def.tunnel && def.covers && def.paved)
         if (const std::string bmp = stripExtension(mesh) + ".bmp"; vfs.exists(bmp)) try {
@@ -475,8 +522,15 @@ void ObjectCatalog::addDiagonal(const Vfs& vfs, const std::string& name, const s
     ObjectDef def;
     def.name = name;
     def.meshPath = source;
-    readMetadata(vfs, stripExtension(source) + ".script", def);
+    // loadGridObject with a fallback: the variant's own script when there is
+    // one (often its cells cut along the diagonals), else the source's.
+    const std::string own = stripExtension(mesh) + ".script";
+    const std::string from = vfs.exists(own) ? stripExtension(mesh) : stripExtension(source);
+    readMetadata(vfs, from + ".script", def);
     def.generatedDiagonal = true;
+    def.walkPath = from + ".bmp"; // read with the script, from the same place
+    def.gridWidth = def.width;
+    def.gridLength = def.length;
     if (width > 0 && length > 0) {
         def.width = targetWidth ? targetWidth : diagonalSteps(width);
         def.length = targetLength ? targetLength : diagonalSteps(length);

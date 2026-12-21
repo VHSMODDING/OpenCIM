@@ -5,6 +5,8 @@
 
 #include <doctest/doctest.h>
 
+#include <set>
+
 #include <algorithm>
 #include <cmath>
 #include <string>
@@ -634,4 +636,20 @@ TEST_CASE("restored arrival notifications wait their remaining delay and are con
     REQUIRE(world.transit.restorePassenger(p));
     CHECK(world.transit.takeArrivals().size()==1);
     CHECK(world.transit.takeArrivals().empty());
+}
+
+TEST_CASE("new vehicles of a line start apart, where the line is the emptiest") {
+    World w(5);
+    const Transit::Line* line = w.transit.line(w.line);
+    REQUIRE(line->stops.size() >= 4);
+    // The first at the first stop, the next ones as far as possible from the
+    // others along the loop: never two at the same stop while one is free.
+    for (int i = 0; i < 4; ++i) REQUIRE(w.transit.addVehicle(w.line, 0));
+    std::set<std::uint32_t> at;
+    for (const auto& v : line->vehicles) at.insert(v.stop);
+    CHECK(at.size() == 4);
+    CHECK(line->vehicles[0].stop == line->stops[0]);
+    // A stop given still wins (the saved games' vehicles).
+    REQUIRE(w.transit.addVehicle(w.line, 0, 0));
+    CHECK(line->vehicles.back().stop == line->stops[0]);
 }

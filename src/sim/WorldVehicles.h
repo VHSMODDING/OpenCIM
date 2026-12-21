@@ -78,7 +78,7 @@ public:
         float total = 0;                  ///< length of the route
         float s = 0;                      ///< where its front is, from the route's start; may lie before or after it
         float speed = 0;                  ///< m/s
-        float wait = 0;                   ///< seconds left standing
+        float wait = 0;                   ///< seconds left standing or yielding at a junction
         std::size_t nextStop = 0;         ///< next station stop to make, index into stops
         std::vector<float> stops;         ///< where the front halts at stations
         float end = 0;                    ///< where it is gone: its front this far
@@ -143,7 +143,7 @@ private:
     /// near another's body, or near its way ahead where it is nearer.
     Obstacle obstacle(std::size_t i, const std::vector<std::vector<Vec3>>& bodies, const std::vector<std::vector<Vec3>>& ways, std::size_t ignore) const;
     /// No other body under this one, nor just ahead of it.
-    bool clear(const Vehicle& v) const;
+    bool clear(const Vehicle& v, float gap = kHoldGap) const;
     void findLists();
     void prepare(Vehicle& v) const;
     /// Is any segment of the route held by a vehicle on its way?

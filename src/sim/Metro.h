@@ -2,6 +2,7 @@
 #pragma once
 #include "game/City.h"
 #include "sim/Company.h"
+#include "vfs/Vfs.h"
 
 #include <array>
 #include <cstdint>
@@ -40,7 +41,9 @@ public:
     /// the number of a piece laid since.
     static constexpr std::uint32_t kLaid = 0x80000000;
 
-    explicit MetroLayout(const City& city);
+    /// `vfs` gives the walk maps (name.bmp) the conflict test reads; without
+    /// it, items share no cell.
+    explicit MetroLayout(const City& city, const Vfs* vfs = nullptr);
 
     /// An item to add, as a .grid file stores one.
     struct Piece {
@@ -103,6 +106,9 @@ public:
         int rotation = 0;
     };
     std::optional<Model> model(Kind kind, std::uint8_t connections, bool slope = false, int up = 0) const;
+    /// createTrackBlock at a drag's end: the tracks on the nodes around join the piece at plan.pieces.back().
+    void joinNeighbours(Plan& plan, Kind kind, int nx, int nz, int height, std::uint8_t connections, int up,
+                        std::unordered_set<std::uint32_t>& replaced) const;
     /// The node of an item and the cells it covers, from its corner (FUN_100e7d70).
     static std::pair<int, int> nodeOf(const ObjectDef& def, int rotation, int x, int z);
     static std::pair<int, int> cornerOf(const ObjectDef& def, int rotation, int nx, int nz);
@@ -158,6 +164,14 @@ public:
     std::vector<std::uint32_t> roadsAt(int nx, int nz) const;
     /// Road pieces on nodes (for the tests and the studies).
     std::size_t roadNodeCount() const;
+    /// The pairs of the map's own items that the engine's conflict test
+    /// (gsGridItem::checkConflict) says are in each other's way. The original
+    /// editor laid them all, so there should be none (for the tests).
+    std::vector<std::pair<std::uint32_t, std::uint32_t>> mapConflicts() const;
+    const ObjectDef* defOfId(std::uint32_t id) const {
+        const auto it = defs_.find(id);
+        return it == defs_.end() ? nullptr : it->second;
+    }
 
 private:
     struct Node {
@@ -188,13 +202,39 @@ private:
     /// The height of a viaduct piece once over what it crosses.
     int above(const ObjectDef& def, int rotation, int x, int z, int height) const;
     /// Why the piece cannot stand there, or "". Adds optional items in the way to `removed`.
-    std::string blocked(const Piece& p, const std::unordered_set<std::uint32_t>& replaced, std::vector<std::uint32_t>& removed) const;
-    void addBlocks(std::uint32_t id, const ObjectDef& def, int rotation, int x, int z, int height);
+    std::string blocked(const Piece& p, const std::vector<Piece>& pieces, const std::unordered_set<std::uint32_t>& replaced, std::vector<std::uint32_t>& removed) const;
+    void addBlocks(std::uint32_t id, const ObjectDef& def, int rotation, int x, int z, int height, std::uint32_t itemFlags = 0);
+    /// An item as the conflict test sees it: its template, where it stands,
+    /// its flags (the item's and the template's) and who it hangs on.
+    /// Ids given to the pieces of a plan while they are checked (index added).
+    static constexpr std::uint32_t kPlanned = 0xF0000000u;
+    struct Held {
+        const ObjectDef* def = nullptr;
+        std::uint32_t id = kNone;
+        int x = 0, z = 0, rotation = 0, height = 0;
+        std::uint32_t flags = 0;
+        std::uint32_t parent = kNone; ///< the id it hangs on
+        std::uint32_t grand = kNone;  ///< and the one that hangs on
+        bool temp = false;            ///< a piece of a plan (GRID_ITEM_TEMP)
+    };
+    Held held(std::uint32_t id) const;
+    /// gsGridItem::checkConflict: are a and b in each other's way?
+    bool clash(const Held& a, const Held& b) const;
+    /// The road a tram piece lies on: its parent, else the road of its node at its height.
+    std::uint32_t tramRoad(const Held& h) const;
+    /// The walk map of a template, or null.
+    const std::vector<std::uint32_t>* walkOf(const ObjectDef& def) const;
+    struct Standing {
+        int rotation = 0, height = 0;
+        std::uint32_t flags = 0; ///< the item's own flags (the map's)
+    };
+    std::unordered_map<std::uint32_t, Standing> standing_;
+    const Vfs* vfs_ = nullptr;
     /// Adds the pieces of a station's onPlace (and its stairs) to a plan.
     void stationChildren(Plan& plan, std::uint32_t parent, int level, std::unordered_map<std::uint64_t, std::size_t>& atNode) const;
     /// Puts or merges a track piece on a node.
     bool addTrack(Plan& plan, Kind kind, int nx, int nz, int height, std::uint8_t connections, std::uint32_t parent,
-                  std::unordered_map<std::uint64_t, std::size_t>& atNode, std::unordered_set<std::uint32_t>& replaced) const;
+                  std::unordered_map<std::uint64_t, std::size_t>& atNode) const;
     void finish(Plan& plan, const std::unordered_set<std::uint32_t>& replaced, bool check = true) const;
 
     /// A way piece on a node (roads, alleys, railway tracks).

@@ -388,3 +388,132 @@ Les lignes en service transportent au moins 120 voyageurs jusqu'à leur
 destination et la trésorerie dépasse 15 000. Le compteur est alimenté par
 l'événement d'arrivée réel, le script valide l'objectif et cette réussite
 reste enregistrée après rechargement. Le test de la campagne complète a compté 125 arrivées et 25 922,00 en trésorerie. Après sauvegarde et rechargement, la pétition de fin originale est acceptée et le scénario 2 démarre effectivement (92 assertions réussies).
+
+### Reprise des sauvegardes vers la version 1.0
+
+Le test de non-régression du chargement direct des 32 cartes natives installées
+donne les résultats suivants.
+
+| État natif | Repris | Enregistré |
+|---|---:|---:|
+| Conducteurs en déplacement | 25 631 | 25 631 |
+| Conducteurs garés en fin de trajet | 30 | 30 |
+| Véhicules stationnés | 16 411 | 16 411 |
+| Trains autonomes | 407 | 407 |
+| Bateaux autonomes | 301 | 301 |
+| Avions autonomes | 51 | 51 |
+
+Les conducteurs dont l'accès routier à destination ne peut être calculé
+reprennent leur itinéraire natif lorsque toutes ses références sont résolues.
+La reconstruction ferroviaire compare les voies possibles à la géométrie du
+convoi et les avions suivent les bifurcations de l'itinéraire enregistré,
+y compris les segments de vol individuels et la fin de trajet au terminal.
+Les trains et bateaux déjà en circulation peuvent être repris à une distance
+inférieure à celle exigée pour une nouvelle apparition, sous réserve de la
+séparation physique des véhicules.
+
+Trois objectifs d'achat de modèles précis ont été réalisés par les menus
+d'origine après l'arrivée commerciale des véhicules (Vienne, Helsinki et
+Amsterdam), ainsi qu'une instance supplémentaire d'objectif de nombre de
+lignes. Les logements introduits par la chronologie avant le début d'un
+scénario reçoivent leur part de la population existante, notamment les
+résidences étudiantes de Vienne. L’objectif `s03_task06` a été validé par
+10 arrivées réelles d’étudiants après construction des arrêts, achat des bus
+et ouverture des lignes. Les parties reprises conservent leurs habitants
+et leurs adresses enregistrées.
+
+Le test des douze scénarios passe les 552 assertions, avec 194 tâches
+démarrées, 173 conditions contrôlées, 45 objectifs de desserte, huit objectifs
+de nombre de lignes et dix objectifs de trésorerie réalisés. Le test de
+reprise et de réenregistrement de Berlin et Londres passe 1 099 068 assertions.
+Les 32 paquets natifs s’ouvrent également par le menu, avec appariement des
+51 avions à leurs trajectoires d’origine. Le groupe de quatre tests (menu,
+identités natives, hélicoptères, fin de campagne Berlin) passe 1 122 038 assertions.
+
+Les 149 tests unitaires passent (131 895 assertions). Les cinq tests de
+circulation passent également (5 834 assertions), sans chevauchement des
+trains et avions dans les trois villes contrôlées. La réalisation des autres objectifs et l’interopérabilité complète avec le
+moteur d’origine restent à valider.
+
+### Reprise complète des bateaux autonomes
+
+Les six bateaux encore absents se trouvaient dans les scénarios 5 et 10
+d’Helsinki. Le repère natif est la poupe de chaque unité : sur 53 paires
+remorqueur-barge, 52 ont un espacement enregistré égal à la longueur de
+la barge à moins d’un centimètre, et un trajet courbe diffère de 1,053 m.
+La conversion vers la proue rétablit le positionnement des convois. Les
+navires dont les itinéraires natifs sont intégralement résolus conservent
+leurs positions à la reprise, même lorsqu’ils sont déjà très proches.
+Les 301 bateaux des 32 cartes sont appariés à leurs itinéraires d’origine.
+Les deux scénarios d’Helsinki ont également été enregistrés puis rechargés :
+les 110 bateaux gardent leurs positions, vitesses et compositions. Après
+60 secondes de navigation, aucun chevauchement n’est relevé aux contrôles
+toutes les 30 secondes, et l’ensemble des voyages se termine dans les
+240 secondes de simulation. Les deux tests passent 2 588 assertions.
+
+### Reprise complète des conducteurs
+
+Les 25 661 enregistrements de trajets en voiture des 32 cartes sont repris :
+25 631 véhicules en mouvement, et 30 véhicules déjà garés avec une dernière
+marche à effectuer. Les 16 411 véhicules stationnés sont tous conservés.
+Les accès mesh `e-*` et `s-*`, les 84 segments de circulation des garages,
+les voies routières de gare et de Lombard Street sont intégrés au réseau
+des parties chargées. Les entrées et sorties de garage sont raccordées
+aux routes adjacentes. Les rares distances enregistrées au-delà du segment
+courant sont reportées le long des références connectées du trajet.
+Le modèle et la vitesse de chaque conducteur sont vérifiés, ainsi que
+l'identité des arrivées déjà stationnées. Enregistrer et recharger Berlin
+et Londres conserve les chemins, la progression et les vitesses de tous
+leurs conducteurs (1 121 469 assertions). Le test agrégé et celui des
+identités passent ensemble 1 306 176 assertions. Le contrôle final des positions et de la progression
+des 25 631 véhicules passe 284 033 assertions. Les 32 paquets s’ouvrent
+par le menu (22 845 assertions), les deux tests de circulation passent
+(1 174 assertions) et les 149 tests unitaires passent également.
+
+### Reprise complète des trains et zoom de proximité
+
+Les 407 trains autonomes sont restaurés dans les 32 cartes d’origine.
+Les aiguillages sont résolus par la voie précédente enregistrée et par
+les itinéraires conservés dans les wagons. Les convois à l’entrée des voies
+peuvent retrouver leur progression même si une partie du dernier wagon
+se trouve encore au-delà de la carte. Les 407 itinéraires correspondent à
+toutes leurs références enregistrées. Trois sorties de gare nécessitent
+un ou deux segments physiques intermédiaires du réseau pour rejoindre
+la référence suivante, puis reprennent la suite complète du trajet.
+Les 51 avions et 301 bateaux restent intégralement repris.
+
+Les blocages circulaires aux aiguillages sont résolus par une progression
+lente ou une manœuvre de recul avec attente, en vérifiant la géométrie des
+convois. Après réenregistrement et rechargement de cinq cartes encombrées
+(Londres, Paris, Tokyo, Berlin et Vienne), tous leurs trains terminent
+leurs trajets en moins de 600 secondes et les contrôles après 180 secondes
+ne détectent plus de chevauchement. Le test de reprise et celui de
+circulation passent ensemble 285 451 assertions.
+
+La caméra peut s’approcher à 12 m, contre 75 m auparavant. Les raccourcis
+et la molette utilisent cette limite, avec une correction de hauteur
+au niveau du terrain.
+
+### Validation du métro
+
+Les voies adjacentes se raccordent lorsque les directions et hauteurs sont
+compatibles. Les tunnels quittent les stations aux angles autorisés et
+changent de profondeur par pentes. Une ligne souterraine construite à Berlin
+parcourt plus de 8 km en 600 secondes, transporte des voyageurs, puis conserve
+les positions, la vitesse et la cabine active de sa rame après réenregistrement.
+Elle poursuit ensuite ses trajets avec de nouveaux changements de cabine.
+
+L'audit des 49 cartes installées retrouve les 2 256 pièces de voie enregistrées
+et les 685 éléments de station enregistrés. La repose avec contrôle
+anticollision réussit pour 65 des 66 stations et rampes. Dans CiMcity, une
+courbe et une voie droite recouvrent déjà le même nœud (588, 516). La rampe
+peut être reposée après suppression de la courbe surnuméraire, sans modifier
+les connexions de la voie droite et des voies voisines. Le bulldozer conserve
+ces connexions lors de cette suppression. Les voies remplacées par une station
+ou une rampe sont maintenant comptabilisées une seule fois pour le retrait
+et le calcul du prix.
+
+La compilation macOS, la suite unitaire et les neuf tests finaux du métro
+passent. Une vérification plus large relève encore une régression de
+sauvegarde des passants décoratifs à Londres (762 sur 1 233 rétablis).
+Ce défaut de reprise globale reste ouvert.

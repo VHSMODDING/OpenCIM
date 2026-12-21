@@ -208,6 +208,7 @@ std::optional<std::string> UiEngine::readFile(const std::string& pathIn) const {
     if (toLower(path).ends_with("ui/menus/graphics.script")) return extendGraphicsMenu(vfs_.readText(path));
     if (toLower(path).ends_with("metro/ui/menus/sandbox.script")) return extendSandboxMenu(vfs_.readText(path));
     if (toLower(path).ends_with("metro/scripts/main.script")) return extendMainMenuActions(extendMainScript(vfs_.readText(path)));
+    if (toLower(path).ends_with("metro/scripts/controls.script")) return extendCameraControls(vfs_.readText(path));
     if (toLower(path).ends_with("metro/scripts/ui.script")) return addCameraFollow(extendGameUi(vfs_.readText(path)));
     if (toLower(path).ends_with("metro/ui/secondaryview/secondaryview.script")) return extendSecondaryView(vfs_.readText(path));
     if (toLower(path).ends_with("/scenariopanel.script")) {

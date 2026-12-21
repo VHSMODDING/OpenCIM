@@ -11,5 +11,7 @@ namespace ocim::ui {
 /// setting is in the Remastered menu (ui/Remastered.h).
 /// Returned unchanged when it is not the script expected.
 std::string extendGameUi(std::string script);
+/// Allows the regular keyboard and wheel controls to approach street level.
+std::string extendCameraControls(std::string script);
 
 } // namespace ocim::ui

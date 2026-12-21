@@ -197,7 +197,8 @@ private:
         Vec3 position;
         std::uint32_t placement = kNowhere; ///< in the city
         std::array<Places::Duty, kCitizenKinds> duties;
-        std::array<std::uint16_t, kCitizenKinds> works;
+        std::array<std::uint16_t, kCitizenKinds> works, homes;
+        bool timelineAdded = false;
         std::uint8_t barred = 0; ///< kinds that never visit it
         std::uint32_t cell = 0;  ///< z * width + x of its item
         std::uint16_t open = 0, period = 0; ///< Places::open
@@ -251,6 +252,7 @@ private:
     std::uint8_t cluster(const Building& b) const { return b.cell < clusters_.size() ? clusters_[b.cell] : 0; }
     void findWork(Citizen& c);
     void dismiss(Citizen& c);
+    void populateTimelineHomes();
     void makePlan(Citizen& c);
     std::uint32_t destination(const Citizen& c, Stop stop);
     /// A citizen setting out, between deciding where and taking a way: the

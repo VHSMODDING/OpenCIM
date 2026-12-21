@@ -303,13 +303,15 @@ void WorldVehicles::step(float seconds) {
         const float accel = std::max(0.2f, v.units.front().acceleration * cell_);
         return v.speed * v.speed / (2 * accel) + kHoldGap;
     };
-    // Where two ways ahead meet, the nearer goes first.
+    const auto rail = [](const Vehicle& v) { return v.kind == Kind::PassengerTrain || v.kind == Kind::CargoTrain; };
+    // Where two ways ahead meet, the nearer goes first. A train yielding at
+    // a junction keeps its body occupied but releases its forward reservation.
     std::vector<std::vector<Vec3>> bodies(vehicles_.size()), ways(vehicles_.size());
     for (std::size_t i = 0; i < vehicles_.size(); ++i) {
         const Vehicle& v = vehicles_[i];
         if (v.phase == Phase::Gone || v.route.empty()) continue;
         bodies[i] = body(v);
-        if (v.phase == Phase::Running)
+        if (v.phase == Phase::Running && !(rail(v) && v.wait > 0))
             for (float d = 0; d <= braking(v) + kHoldGap; d += kBodyStep) ways[i].push_back(pointAt(v, v.s + d));
     }
     std::vector<Obstacle> first(vehicles_.size());
@@ -322,6 +324,77 @@ void WorldVehicles::step(float seconds) {
         if (j == kNoOne || first[j].other != i || !first[i].body || !first[j].body) continue;
         if (ahead(vehicles_[i], vehicles_[j])) first[i] = obstacle(i, bodies, ways, j);
     }
+    // Several long trains can mutually block a junction. Let one clear an
+    // existing overlap or back away slowly, only if its rigid body does not
+    // increase the overlap with any other vehicle. The waiting timer is
+    // already part of the saved world state, so yielding survives a reload.
+    constexpr float yieldSpeed = 2.0f, yieldTime = 20.0f, yieldHold = 5.0f;
+    std::vector<bool> resolving(vehicles_.size(), false), visited(vehicles_.size(), false);
+    const auto penetration = [](const std::vector<Vec3>& points, const std::vector<Vec3>& other, float room) {
+        float depth = 0;
+        for (Vec3 p : points) for (Vec3 q : other) {
+            if (std::abs(p.y - q.y) >= 4) continue;
+            depth += std::max(0.0f, room - std::hypot(p.x - q.x, p.z - q.z));
+        }
+        return depth;
+    };
+    const auto safeMove = [&](std::size_t i, float distance) {
+        auto& v = vehicles_[i];
+        if (distance == 0) return false;
+        const float old = v.s;
+        v.s += distance;
+        auto shifted = body(v);
+        v.s = old;
+        for (std::size_t j = 0; j < vehicles_.size(); ++j) {
+            if (j == i || bodies[j].empty()) continue;
+            const float gap = clearance(v.kind) + clearance(vehicles_[j].kind);
+            if (penetration(shifted, bodies[j], gap) > penetration(bodies[i], bodies[j], gap) + 0.001f) return false;
+        }
+        v.s += distance;
+        bodies[i] = std::move(shifted);
+        return true;
+    };
+    for (std::size_t i = 0; i < vehicles_.size(); ++i) {
+        auto& v = vehicles_[i];
+        if (v.phase != Phase::Running || !rail(v) || v.wait <= 0) continue;
+        if (v.wait > yieldHold) safeMove(i, -std::min(yieldSpeed * seconds, std::max(0.0f, v.s - v.length())));
+        v.wait -= seconds;
+        v.speed = 0;
+        resolving[i] = true;
+    }
+    for (std::size_t start = 0; start < vehicles_.size(); ++start) {
+        if (visited[start] || !rail(vehicles_[start])) continue;
+        std::vector<std::size_t> chain;
+        auto i = start;
+        while (i != kNoOne && !visited[i] && !resolving[i] && rail(vehicles_[i]) && vehicles_[i].phase == Phase::Running &&
+               vehicles_[i].speed < 0.1f && first[i].distance <= 1) {
+            const auto repeated = std::find(chain.begin(), chain.end(), i);
+            if (repeated != chain.end()) {
+                std::vector<std::size_t> cycle(repeated, chain.end());
+                std::sort(cycle.begin(), cycle.end(), [&](auto a, auto b) { return vehicles_[a].id < vehicles_[b].id; });
+                bool moved = false;
+                for (float direction : {1.0f, -1.0f}) {
+                    if (moved) break;
+                    for (auto chosen : cycle) {
+                        auto& v = vehicles_[chosen];
+                        const float halt = v.nextStop < v.stops.size() ? v.stops[v.nextStop] : v.end;
+                        const float room = direction > 0 ? halt - v.s : v.s - v.length();
+                        const float distance = std::min(yieldSpeed * seconds, std::max(0.0f, room));
+                        if (!safeMove(chosen, direction * distance)) continue;
+                        v.speed = 0;
+                        v.wait = direction < 0 ? yieldTime : 0;
+                        resolving[chosen] = true;
+                        moved = true;
+                        break;
+                    }
+                }
+                break;
+            }
+            chain.push_back(i);
+            i = first[i].other;
+        }
+        for (auto member : chain) visited[member] = true;
+    }
     for (std::size_t i = 0; i < vehicles_.size(); ++i) {
         Vehicle& v = vehicles_[i];
         if (v.phase == Phase::Waiting) {
@@ -330,7 +403,7 @@ void WorldVehicles::step(float seconds) {
             v.phase = v.standAtEnd && v.s >= v.end - 0.05f ? Phase::Gone : Phase::Running;
             continue;
         }
-        if (v.phase != Phase::Running) continue;
+        if (v.phase != Phase::Running || resolving[i]) continue;
         const Unit& lead = v.units.front();
         // The limit of the segment under the front, times the model's speed; in
         // the air that of a runway (*assumed*).
@@ -436,9 +509,9 @@ WorldVehicles::Obstacle WorldVehicles::obstacle(std::size_t i, const std::vector
     return {};
 }
 
-bool WorldVehicles::clear(const Vehicle& v) const {
+bool WorldVehicles::clear(const Vehicle& v, float gap) const {
     // A newcomer only where no body lies under its own or just ahead of it.
-    for (float d = -v.length(); d <= kHoldGap; d += kBodyStep) {
+    for (float d = -v.length(); d <= gap; d += kBodyStep) {
         const Vec3 p = pointAt(v, v.s + d);
         for (const Vehicle& other : vehicles_) {
             if (other.phase == Phase::Gone || other.route.empty()) continue;
@@ -562,105 +635,207 @@ bool WorldVehicles::restore(const SavedWorld& snapshot,const std::function<Compo
 bool WorldVehicles::restoreNativeTrain(const GridMap& map, std::uint32_t head, Kind kind, Composition units) {
     if (!head || head > map.nativeVehicles.size() || units.empty()) return false;
     const auto& record = map.nativeVehicles[head - 1];
-    const auto path = network_.resolveNativePath(record, RoadNetwork::Rail);
-    if (!path) return false;
-    const auto current = path->segments[path->at];
-    const auto& segments = network_.segments();
-    std::uint32_t tail = head;
-    for (std::size_t i = 1; i < units.size(); ++i) {
-        tail = map.nativeVehicles[tail - 1].nextUnit;
-        if (!tail || tail > map.nativeVehicles.size()) return false;
-    }
-    const auto& rearRecord = map.nativeVehicles[tail - 1];
-    const auto rearPath = network_.resolveNativePath(rearRecord, RoadNetwork::Rail);
-    Vehicle v;
-    v.kind = kind; v.units = std::move(units);
-    const float expected = v.length() - v.units.back().front - v.units.back().rear;
-    std::vector<std::uint32_t> behind;
-    std::uint32_t rear = RoadNetwork::kNone;
-    float rearDistance = 0;
-    float bestError = std::numeric_limits<float>::max();
-    // The trailing unit can have no usable route of its own. Resolve its
-    // track against the locomotive and the physical length of the consist.
-    for (auto candidate : network_.nativeTileSegments(rearRecord.current)) {
-        if (segments[candidate].way != RoadNetwork::Rail ||
-            rearRecord.distance > segments[candidate].length + 0.1f) continue;
-        // Consists entering from the start of a native route record the
-        // units outside the track as negative offsets from its first lane.
-        if (rearRecord.distance < 0 && (rearRecord.next || !(segments[candidate].flags & RoadNetwork::kPathStart))) continue;
-        auto route = network_.route(candidate, current, 0, nullptr, false, false);
-        if (route.empty()) continue;
-        if (path->at && route.size() > 1 && route[route.size() - 2] != path->segments[path->at - 1]) continue;
-        const float distance = std::min(rearRecord.distance, segments[candidate].length);
-        float span = path->distance - distance;
-        for (std::size_t i = 0; i + 1 < route.size(); ++i) span += segments[route[i]].length;
-        if (span < -0.1f) continue;
-        const float error = std::abs(span - expected);
-        if (error >= bestError) continue;
-        bestError = error;
-        rear = candidate;
-        rearDistance = distance;
-        behind = std::move(route);
-    }
-    if (behind.empty()) return false;
-    if (rearPath && rearPath->segments[rearPath->at] == rear && rearPath->at)
-        behind.insert(behind.begin(), rearPath->segments[rearPath->at - 1]);
-    float covered = path->distance;
-    for (std::size_t i = 0; i + 1 < behind.size(); ++i) covered += segments[behind[i]].length;
-    while (covered < v.length() && rearDistance >= 0) {
-        const auto& first = segments[behind.front()];
-        auto best = RoadNetwork::kNone;
-        float alignment = 0;
-        const auto recorded = network_.nativeTileSegments(rearRecord.next);
-        for (std::uint32_t i = 0; i < first.previousCount; ++i) {
-            const auto previous = network_.previous(first, i);
-            if (segments[previous].way != RoadNetwork::Rail ||
-                std::find(behind.begin(), behind.end(), previous) != behind.end()) continue;
-            float facing = dot(segments[previous].toTangent, first.fromTangent);
-            if (std::find(recorded.begin(), recorded.end(), previous) != recorded.end()) facing += 2;
-            if (facing > alignment) { best = previous; alignment = facing; }
+    const auto initialPath = network_.resolveNativePath(record, RoadNetwork::Rail);
+    if (!initialPath) return false;
+    const auto restore = [&](const RoadNetwork::NativePath* path, bool fullPath) {
+        const auto current = path->segments[path->at];
+        const auto& segments = network_.segments();
+        std::uint32_t tail = head;
+        for (std::size_t i = 1; i < units.size(); ++i) {
+            tail = map.nativeVehicles[tail - 1].nextUnit;
+            if (!tail || tail > map.nativeVehicles.size()) return false;
         }
-        if (best == RoadNetwork::kNone) break;
-        behind.insert(behind.begin(), best);
-        covered += segments[best].length;
-    }
-    const auto& ends = kind == Kind::PassengerTrain ? lists_.passengerEnds : lists_.cargoEnds;
-    std::vector<std::uint32_t> remaining;
-    float shortest = std::numeric_limits<float>::max();
-    for (auto end : ends) {
-        auto route = network_.route(path->segments.back(), end, 0, nullptr, false, false);
-        if (route.empty()) continue;
-        float distance = 0;
-        for (auto segment : route) distance += segments[segment].length;
-        if (distance < shortest) { shortest = distance; remaining = std::move(route); }
-    }
-    if (remaining.empty()) return false;
-    v.route = std::move(behind);
-    const auto front = v.route.size() - 1;
-    v.route.insert(v.route.end(), path->segments.begin() + static_cast<std::ptrdiff_t>(path->at + 1), path->segments.end());
-    v.route.insert(v.route.end(), remaining.begin() + 1, remaining.end());
-    prepare(v);
-    v.s = v.starts[front] + path->distance;
-    if (v.s + segments[rear].length < v.length() && rearDistance >= 0) return false;
-    const Vec3 recordedRear = rearDistance < 0
-        ? network_.position(rear, 0) + network_.direction(rear, 0) * rearDistance
-        : network_.position(rear, rearDistance);
-    const Vec3 restoredRear = pointAt(v, v.s - v.length() + v.units.back().front + v.units.back().rear);
-    if (ocim::length(recordedRear - restoredRear) > std::max(15.0f, segments[rear].length)) return false;
-    v.speed = record.speed * cell_;
-    if (kind == Kind::PassengerTrain)
-        for (std::size_t k = front + 1; k + 1 < v.route.size(); ++k)
-            if (segments[v.route[k]].flags & (RoadNetwork::kPathStop | RoadNetwork::kPathAlternative)) {
-                const float halt = std::min(v.starts[k] + v.length() / 2, v.total);
-                if (halt > v.s + 1 && (v.stops.empty() || halt > v.stops.back() + v.length())) v.stops.push_back(halt);
+        const auto& rearRecord = map.nativeVehicles[tail - 1];
+        const auto rearPath = network_.resolveNativePath(rearRecord, RoadNetwork::Rail);
+        Vehicle v;
+        v.kind = kind; v.units = units;
+        const float expected = v.length() - v.units.back().front - v.units.back().rear;
+        std::vector<std::uint32_t> behind;
+        std::uint32_t rear = RoadNetwork::kNone;
+        float rearDistance = 0;
+        float bestError = std::numeric_limits<float>::max();
+        // The trailing unit can have no usable route of its own. Resolve its
+        // track against the locomotive and the physical length of the consist.
+        for (auto candidate : network_.nativeTileSegments(rearRecord.current)) {
+            if (segments[candidate].way != RoadNetwork::Rail ||
+                rearRecord.distance > segments[candidate].length + 0.1f) continue;
+            // Consists entering from the start of a native route record the
+            // units outside the track as negative offsets from its first lane.
+            if (rearRecord.distance < 0 && (rearRecord.next || !(segments[candidate].flags & RoadNetwork::kPathStart))) continue;
+            auto route = network_.route(candidate, current, 0, nullptr, false, false);
+            if (path->at && candidate != current && (route.size() < 2 || route[route.size() - 2] != path->segments[path->at - 1])) {
+                // The chosen shortest route can approach the locomotive from
+                // another switch. Search to the recorded preceding lane.
+                route = network_.route(candidate, path->segments[path->at - 1], 0, nullptr, false, false);
+                if (!route.empty()) route.push_back(current);
             }
-    const bool out = segments[v.route.back()].endFlags & RoadNetwork::kPathExternal;
-    v.end = out ? v.total + v.length() : v.total;
-    v.standAtEnd = !out;
-    if (!clear(v)) return false;
-    v.id = nextId_++;
-    vehicles_.push_back(std::move(v));
-    return true;
+            if (route.empty()) continue;
+            const float distance = std::min(rearRecord.distance, segments[candidate].length);
+            float span = path->distance - distance;
+            for (std::size_t i = 0; i + 1 < route.size(); ++i) span += segments[route[i]].length;
+            if (span < -0.1f) continue;
+            const float error = std::abs(span - expected);
+            if (error >= bestError) continue;
+            bestError = error;
+            rear = candidate;
+            rearDistance = distance;
+            behind = std::move(route);
+        }
+        // A trailing car may retain a longer copy of the locomotive's route.
+        // The matching suffix identifies which branch of a junction it took.
+        if (behind.empty() && rearRecord.routeAhead.size() > record.routeAhead.size()) {
+            const auto offset = rearRecord.routeAhead.size() - record.routeAhead.size() - 1;
+            if (rearRecord.routeAhead[offset] == record.current &&
+                std::equal(record.routeAhead.begin(), record.routeAhead.end(), rearRecord.routeAhead.begin() + static_cast<std::ptrdiff_t>(offset + 1))) {
+                for (auto candidate : network_.nativeTileSegments(rearRecord.current)) {
+                    const auto original = network_.resolveNativePath(rearRecord, RoadNetwork::Rail, candidate, true);
+                    if (!original || original->segments.size() <= original->at + offset + 1) continue;
+                    const auto front = original->at + offset + 1;
+                    if (original->segments[front] != current) continue;
+                    float span = path->distance - original->distance;
+                    for (std::size_t i = original->at; i < front; ++i) span += segments[original->segments[i]].length;
+                    const float error = std::abs(span - expected);
+                    if (error >= bestError) continue;
+                    bestError = error;
+                    rear = candidate;
+                    rearDistance = original->distance;
+                    behind.assign(original->segments.begin() + static_cast<std::ptrdiff_t>(original->at), original->segments.begin() + static_cast<std::ptrdiff_t>(front + 1));
+                }
+            }
+        }
+        if (behind.empty()) return false;
+        if (rearPath && rearPath->segments[rearPath->at] == rear && rearPath->at)
+            behind.insert(behind.begin(), rearPath->segments[rearPath->at - 1]);
+        float covered = path->distance;
+        for (std::size_t i = 0; i + 1 < behind.size(); ++i) covered += segments[behind[i]].length;
+        while (covered < v.length() && rearDistance >= 0) {
+            const auto& first = segments[behind.front()];
+            auto best = RoadNetwork::kNone;
+            float alignment = 0;
+            const auto recorded = network_.nativeTileSegments(rearRecord.next);
+            for (std::uint32_t i = 0; i < first.previousCount; ++i) {
+                const auto previous = network_.previous(first, i);
+                if (segments[previous].way != RoadNetwork::Rail ||
+                    std::find(behind.begin(), behind.end(), previous) != behind.end()) continue;
+                float facing = dot(segments[previous].toTangent, first.fromTangent);
+                if (std::find(recorded.begin(), recorded.end(), previous) != recorded.end()) facing += 2;
+                if (facing > alignment) { best = previous; alignment = facing; }
+            }
+            if (best == RoadNetwork::kNone) break;
+            behind.insert(behind.begin(), best);
+            covered += segments[best].length;
+        }
+        const auto& ends = kind == Kind::PassengerTrain ? lists_.passengerEnds : lists_.cargoEnds;
+        std::vector<std::uint32_t> remaining;
+        const auto last = path->segments.back();
+        const auto& finalLane = segments[last];
+        const bool recordedEnd = fullPath &&
+            (finalLane.endFlags & RoadNetwork::kPathEnd ||
+             (finalLane.nextCount == 0 && (finalLane.flags & RoadNetwork::kPathEnd)));
+        if (recordedEnd) remaining.push_back(last);
+        float shortest = recordedEnd ? 0 : std::numeric_limits<float>::max();
+        for (auto end : ends) {
+            auto route = network_.route(path->segments.back(), end, 0, nullptr, false, false);
+            if (route.empty()) continue;
+            float distance = 0;
+            for (auto segment : route) distance += segments[segment].length;
+            if (distance < shortest) { shortest = distance; remaining = std::move(route); }
+        }
+        // The stored path can end on an ordinary section of track, with no
+        // reachable original terminus in the rebuilt network. Keep all of
+        // its recorded segments and let the train finish there.
+        if (remaining.empty() && fullPath) remaining.push_back(last);
+        if (remaining.empty()) return false;
+        v.route = std::move(behind);
+        const auto front = v.route.size() - 1;
+        v.route.insert(v.route.end(), path->segments.begin() + static_cast<std::ptrdiff_t>(path->at + 1), path->segments.end());
+        v.route.insert(v.route.end(), remaining.begin() + 1, remaining.end());
+        prepare(v);
+        v.s = v.starts[front] + path->distance;
+        if (v.s + segments[rear].length < v.length() && rearDistance >= 0 &&
+            (!(segments[v.route.front()].flags & RoadNetwork::kPathStart) || bestError >= 2)) return false;
+        const Vec3 recordedRear = rearDistance < 0
+            ? network_.position(rear, 0) + network_.direction(rear, 0) * rearDistance
+            : network_.position(rear, rearDistance);
+        const Vec3 restoredRear = pointAt(v, v.s - v.length() + v.units.back().front + v.units.back().rear);
+        if (ocim::length(recordedRear - restoredRear) > std::max(15.0f, segments[rear].length)) return false;
+        v.speed = record.speed * cell_;
+        if (kind == Kind::PassengerTrain)
+            for (std::size_t k = front + 1; k + 1 < v.route.size(); ++k)
+                if (segments[v.route[k]].flags & (RoadNetwork::kPathStop | RoadNetwork::kPathAlternative)) {
+                    const float halt = std::min(v.starts[k] + v.length() / 2, v.total);
+                    if (halt > v.s + 1 && (v.stops.empty() || halt > v.stops.back() + v.length())) v.stops.push_back(halt);
+                }
+        const auto& finish = segments[v.route.back()];
+        const bool markedStart = finish.nextCount == 0 && (finish.flags & RoadNetwork::kPathEnd) && !(finish.endFlags & RoadNetwork::kPathEnd);
+        const bool out = (markedStart ? finish.flags : finish.endFlags) & RoadNetwork::kPathExternal;
+        const float end = markedStart ? std::max(v.s, v.starts.back()) : v.total;
+        v.end = out ? end + v.length() : end;
+        v.standAtEnd = !out;
+        // An exact recorded path and closely matching consist can describe
+        // trains already close together. Preserve the saved positions and
+        // let ordinary braking manage their separation, as with boats.
+        if (!clear(v, 0) && (!fullPath || bestError >= 2)) return false;
+        v.id = nextId_++;
+        vehicles_.push_back(std::move(v));
+        return true;
+    };
+    const auto attempt = [&](const RoadNetwork::NativePath& prefix) {
+        // Once the locomotive direction is known, retain its entire original
+        // route when possible. A missing track later on may require rebuilding
+        // the remainder from the shorter verified prefix.
+        const auto complete = network_.resolveNativePath(record, RoadNetwork::Rail, prefix.segments[prefix.at], true);
+        if (complete) {
+            const std::size_t matched = complete->segments.size() - complete->at - 1;
+            if (matched < record.routeAhead.size()) {
+                const auto previous = matched ? record.routeAhead[matched - 1] : record.current;
+                const auto item = (previous >> 8) - 1;
+                // The native long station tracks can omit one or two of the
+                // mesh's six-metre segments at the exit. Use the actual
+                // connected rails to reach the next recorded tile, and keep
+                // its remaining route only when every reference matches.
+                if (item < map.items.size() && map.names[map.items[item].name] == "station-track") {
+                    GridMap::NativeVehicle rest = record;
+                    rest.current = record.routeAhead[matched];
+                    rest.next = 0;
+                    rest.distance = 0;
+                    rest.routeAhead.assign(record.routeAhead.begin() + static_cast<std::ptrdiff_t>(matched + 1), record.routeAhead.end());
+                    std::optional<RoadNetwork::NativePath> extended;
+                    float shortest = 12.5f;
+                    for (auto candidate : network_.nativeTileSegments(rest.current)) {
+                        const auto bridge = network_.route(complete->segments.back(), candidate, 0, nullptr, false, false);
+                        if (bridge.size() < 3 || bridge.size() > 4) continue;
+                        float gap = 0;
+                        for (std::size_t i = 1; i + 1 < bridge.size(); ++i) gap += network_.segments()[bridge[i]].length;
+                        if (gap >= shortest) continue;
+                        const auto suffix = network_.resolveNativePath(rest, RoadNetwork::Rail, candidate, true);
+                        if (!suffix || suffix->segments.size() - suffix->at - 1 != rest.routeAhead.size()) continue;
+                        shortest = gap;
+                        extended = *complete;
+                        extended->segments.insert(extended->segments.end(), bridge.begin() + 1, bridge.end() - 1);
+                        extended->segments.insert(extended->segments.end(), suffix->segments.begin() + static_cast<std::ptrdiff_t>(suffix->at), suffix->segments.end());
+                    }
+                    if (extended && restore(&*extended, true)) return true;
+                }
+            }
+            if (restore(&*complete, matched == record.routeAhead.size())) return true;
+        }
+        if (complete && complete->segments == prefix.segments) return false;
+        return restore(&prefix, prefix.segments.size() - prefix.at - 1 == record.routeAhead.size());
+    };
+    if (attempt(*initialPath)) return true;
+    // A station tile contains many parallel and branching rails. The first
+    // connected locomotive path may be incompatible with the recorded tail.
+    // Try other directions only if they explain at least the same number of
+    // forward references, and still pass the consist geometry and clearance checks.
+    const auto matched = initialPath->segments.size() - initialPath->at;
+    for (auto candidate : network_.nativeTileSegments(record.current)) {
+        if (candidate == initialPath->segments[initialPath->at]) continue;
+        const auto alternative = network_.resolveNativePath(record, RoadNetwork::Rail, candidate);
+        if (!alternative || alternative->segments.size() - alternative->at < matched) continue;
+        if (attempt(*alternative)) return true;
+        }
+    return false;
 }
 
 bool WorldVehicles::restoreNativeBoat(const GridMap& map, std::uint32_t head, Composition units) {
@@ -681,9 +856,11 @@ bool WorldVehicles::restoreNativeBoat(const GridMap& map, std::uint32_t head, Co
     if (behind.empty()) return false;
     Vehicle v;
     v.kind = Kind::Boat; v.units = std::move(units);
+    const float leadLength = v.units.front().front + v.units.front().rear;
+    const float trailingLength = v.length() - leadLength;
     float covered = path->distance;
     for (std::size_t i = 0; i + 1 < behind.size(); ++i) covered += segments[behind[i]].length;
-    while (covered < v.length()) {
+    while (covered < trailingLength) {
         const auto& first = segments[behind.front()];
         auto best = RoadNetwork::kNone;
         float alignment = 0;
@@ -697,7 +874,7 @@ bool WorldVehicles::restoreNativeBoat(const GridMap& map, std::uint32_t head, Co
         behind.insert(behind.begin(), best);
         covered += segments[best].length;
     }
-    if (covered < v.length() && !(segments[behind.front()].flags & RoadNetwork::kPathStart)) return false;
+    if (covered < trailingLength && !(segments[behind.front()].flags & RoadNetwork::kPathStart)) return false;
     std::vector<std::uint32_t> remaining;
     auto ends = lists_.boatEnds;
     const Vec3 last = segments[path->segments.back()].to;
@@ -710,7 +887,7 @@ bool WorldVehicles::restoreNativeBoat(const GridMap& map, std::uint32_t head, Co
     }
     if (remaining.empty()) return false;
     v.route = std::move(behind);
-    const auto front = v.route.size() - 1;
+    const auto stern = v.route.size() - 1;
     v.route.insert(v.route.end(), path->segments.begin() + static_cast<std::ptrdiff_t>(path->at + 1), path->segments.end());
     v.route.insert(v.route.end(), remaining.begin() + 1, remaining.end());
     if (v.units.front().height > 1)
@@ -720,10 +897,18 @@ bool WorldVehicles::restoreNativeBoat(const GridMap& map, std::uint32_t head, Co
                 if (x >= 0 && z >= 0 && lowCells_.contains(static_cast<std::uint32_t>(z) * width_ + static_cast<std::uint32_t>(x))) return false;
             }
     prepare(v);
-    v.s = v.starts[front] + path->distance;
+    // Watercraft store the stern of each unit. In a tug and barge pair
+    // the recorded separation is the length of the barge (35 or 38 m),
+    // while the tug is 24 m long. Our progress is measured at the bow.
+    v.s = v.starts[stern] + path->distance + leadLength;
     v.speed = record.speed * cell_;
     v.end = v.total + v.length();
-    if (!clear(v)) return false;
+    // A complete native route describes a vessel already in the water.
+    // Preserve its recorded position even if another hull is too close for
+    // a new spawn. The existing obstacle and braking logic separates them.
+    // An incomplete reconstruction must still pass the clearance check.
+    const bool recorded = path->segments.size() - path->at - 1 == record.routeAhead.size();
+    if (!recorded && !clear(v, 0)) return false;
     v.id = nextId_++;
     vehicles_.push_back(std::move(v));
     return true;
@@ -765,60 +950,113 @@ bool WorldVehicles::restoreNativePlane(const GridMap& map, std::uint32_t head, C
             if (network_.next(segments[a], i) == b) return true;
         return false;
     };
+    struct FlightPath {
+        std::vector<std::uint32_t> route;
+        std::size_t front = 0;
+        float error = 0;
+    };
+    const auto candidates = [&](std::uint32_t ref) {
+        std::vector<std::uint32_t> result;
+        if (ref >= 0x80000000u) {
+            const auto segment = dynamic(ref);
+            if (segment != RoadNetwork::kNone) result.push_back(segment);
+        } else {
+            for (auto segment : network_.nativeTileSegments(ref))
+                if (segments[segment].way == RoadNetwork::Runway) result.push_back(segment);
+        }
+        return result;
+    };
+    const auto error = [&](std::uint32_t ref, std::uint32_t segment) {
+        const auto original = network_.nativeSegment(ref);
+        if (original == RoadNetwork::kNone) return 0.0f;
+        const auto& a = segments[original];
+        const auto& b = segments[segment];
+        return ocim::length((a.from + a.to - b.from - b.to) * 0.5f);
+    };
+    const bool privateFlight = record.current >= 0x80000000u;
+    if (record.distance < 0) return false;
+    std::map<std::uint32_t, FlightPath> paths;
+    const auto rear = candidates(record.next);
+    for (auto current : candidates(record.current)) {
+        if (!privateFlight && record.distance > segments[current].length + 0.1f) continue;
+        FlightPath path;
+        path.error = error(record.current, current);
+        float best = std::numeric_limits<float>::max();
+        for (auto behind : rear) {
+            if (!connected(behind, current)) continue;
+            const float difference = error(record.next, behind);
+            if (difference >= best) continue;
+            best = difference;
+            path.route = {behind};
+        }
+        if (!rear.empty() && path.route.empty() && !privateFlight) continue;
+        if (!path.route.empty()) path.error += best;
+        path.front = path.route.size();
+        path.route.push_back(current);
+        paths.emplace(current, std::move(path));
+    }
+    // Airport tiles contain several taxiway and gate branches. Retain all
+    // connected possibilities until the subsequent native references identify
+    // the correct branch, including the transition from the private flight.
+    for (auto ref : record.routeAhead) {
+        std::map<std::uint32_t, FlightPath> extended;
+        for (auto segment : candidates(ref)) {
+            for (const auto& [last, path] : paths) {
+                if (!connected(last, segment)) continue;
+                const float score = path.error + error(ref, segment);
+                const auto found = extended.find(segment);
+                if (found != extended.end() && found->second.error <= score) continue;
+                auto nextPath = path;
+                nextPath.route.push_back(segment);
+                nextPath.error = score;
+                extended[segment] = std::move(nextPath);
+            }
+        }
+        if (extended.empty()) return false;
+        paths = std::move(extended);
+    }
+    const auto gateAtStart = [&](std::uint32_t segment) {
+        const auto& lane = segments[segment];
+        return lane.nextCount == 0 && (lane.flags & (RoadNetwork::kPathEnd | RoadNetwork::kPathStop)) ==
+            (RoadNetwork::kPathEnd | RoadNetwork::kPathStop);
+    };
+    std::optional<FlightPath> best;
+    for (auto& [last, path] : paths) {
+        if (!dynamicFlightSegments_.contains(last) && !(segments[last].endFlags & RoadNetwork::kPathEnd) && !gateAtStart(last)) {
+            std::vector<std::uint32_t> remaining;
+            float shortest = std::numeric_limits<float>::max();
+            auto ends = lists_.gateEnds;
+            ends.insert(ends.end(), lists_.runwayEnds.begin(), lists_.runwayEnds.end());
+            for (auto end : ends) {
+                auto route = network_.route(last, end, 0, nullptr, false, false);
+                if (route.empty()) continue;
+                float length = 0;
+                for (auto segment : route) length += segments[segment].length;
+                if (length < shortest) { shortest = length; remaining = std::move(route); }
+            }
+            if (remaining.empty()) continue;
+            path.route.insert(path.route.end(), remaining.begin() + 1, remaining.end());
+        }
+        if (!best || path.error < best->error) best = std::move(path);
+    }
+    if (!best) return false;
     Vehicle v;
     v.kind = Kind::Airplane; v.units = std::move(units);
-    std::size_t front = 0, consumed = 0;
-    float distance = record.distance;
-    const bool privateFlight = record.current >= 0x80000000u;
-    if (privateFlight) {
-        const auto current = dynamic(record.current), behind = dynamic(record.next);
-        if (current == RoadNetwork::kNone || distance < 0) return false;
-        if (connected(behind, current)) v.route.push_back(behind);
-        front = v.route.size();
-        v.route.push_back(current);
-    } else {
-        auto path = network_.resolveNativePath(record, RoadNetwork::Runway);
-        if (!path) return false;
-        front = path->at; distance = path->distance;
-        consumed = path->segments.size() - front - 1;
-        v.route = std::move(path->segments);
-    }
-    for (; consumed < record.routeAhead.size(); ++consumed) {
-        const auto ref = record.routeAhead[consumed];
-        auto step = dynamic(ref);
-        if (ref < 0x80000000u) {
-            const auto choices = network_.nativeTileSegments(ref);
-            for (const auto candidate : choices)
-                if (segments[candidate].way == RoadNetwork::Runway && connected(v.route.back(), candidate)) { step = candidate; break; }
-        }
-        if (!connected(v.route.back(), step)) break;
-        v.route.push_back(step);
-    }
-    if (consumed < record.routeAhead.size()) return false;
+    const auto front = best->front;
+    v.route = std::move(best->route);
     const bool inFlight = dynamicFlightSegments_.contains(v.route.back());
-    if (!inFlight && !(segments[v.route.back()].endFlags & RoadNetwork::kPathEnd)) {
-        std::vector<std::uint32_t> remaining;
-        float shortest = std::numeric_limits<float>::max();
-        auto ends = lists_.gateEnds;
-        ends.insert(ends.end(), lists_.runwayEnds.begin(), lists_.runwayEnds.end());
-        for (auto end : ends) {
-            auto route = network_.route(v.route.back(), end, 0, nullptr, false, false);
-            if (route.empty()) continue;
-            float length = 0;
-            for (auto segment : route) length += segments[segment].length;
-            if (length < shortest) { shortest = length; remaining = std::move(route); }
-        }
-        if (remaining.empty()) return false;
-        v.route.insert(v.route.end(), remaining.begin() + 1, remaining.end());
-    }
+    const float distance = record.distance;
     prepare(v);
     // Some in-flight records retain the first private segment reference even
     // once their stored progress has advanced into subsequent segments.
     v.s = v.starts[front] + (privateFlight ? distance : std::min(distance, segments[v.route[front]].length));
     if (v.s > v.total + 0.1f) return false;
     v.speed = record.speed * cell_;
-    v.end = v.total;
-    v.standAtEnd = !inFlight && (segments[v.route.back()].endFlags & RoadNetwork::kPathStop);
+    // A native landing route can include the short lane beyond the gate's
+    // END/STOP node. The stop is at the beginning of that final dead end.
+    const bool gateBeforeEnd = gateAtStart(v.route.back());
+    v.end = gateBeforeEnd ? std::max(v.s, v.starts.back()) : v.total;
+    v.standAtEnd = !inFlight && (gateBeforeEnd || (segments[v.route.back()].endFlags & RoadNetwork::kPathStop));
     if (!inFlight && !v.standAtEnd) { v.climbAfter = 175; v.end += kFlight; }
     if (!clear(v)) return false;
     v.id = nextId_++;

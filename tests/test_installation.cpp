@@ -19,6 +19,7 @@
 #include "ui/FreeCamera.h"
 #include "ui/Clock.h"
 #include "ui/Grid.h"
+#include "ui/Sound.h"
 #include "game/GraphicsSettings.h"
 #include "game/Weather.h"
 #include "game/VehicleAnimation.h"
@@ -74,6 +75,29 @@ double coveredRoadShare(const City& city) {
 } // namespace
 
 TEST_SUITE_BEGIN("installation");
+
+TEST_CASE("Paris terrain coverage follows the buildings and roads of its timeline") {
+    const Vfs* vfs = game();
+    if (!vfs || !vfs->exists("addons/paris/maps/paris.grid")) return;
+    const std::string path = "addons/paris/maps/paris.grid";
+    const GridMap original = GridMap::parse(vfs->read(path));
+    const City base = City::load(*vfs, path);
+    REQUIRE(base.map.cells.size() == original.cells.size());
+    std::size_t changed = 0;
+    for (std::size_t i = 0; i < original.cells.size(); ++i)
+        changed += base.map.cells[i].coverMask() != original.cells[i].coverMask();
+    CHECK(changed == 0);
+    const City modern = City::load(*vfs, path, 21915); // 1980
+    // The north-east district has demolished buildings next to the avenue.
+    CHECK(original.cell(752, 306).coverMask() == 15);
+    CHECK(modern.map.cell(752, 306).coverMask() == 0);
+    CHECK(original.cell(830, 18).coverMask() == 0);
+    CHECK(modern.map.cell(830, 18).coverMask() == 15);
+    // The repaired ground also survives a save and re-open.
+    const GridMap saved = GridMap::parse(modern.map.write());
+    CHECK(saved.cell(752, 306).coverMask() == 0);
+    CHECK(saved.cell(830, 18).coverMask() == 15);
+}
 
 TEST_CASE("amusement rides contain continuously animated geometry") {
     const Vfs* vfs = game();
@@ -416,12 +440,11 @@ TEST_CASE("native campaign citizen identities and idle schedules are loaded from
                 << " aboard, " << simulation.transit().stats().waiting << " waiting");
         REQUIRE_FALSE(saved.drivers.empty());
         REQUIRE_FALSE(saved.passengers.empty());
-        CHECK(saved.drivers.size() * 100 >= nativeDriving * 95);
+        CHECK(saved.drivers.size() * 100 >= nativeDriving * 99);
         REQUIRE(saved.world);
         CHECK(saved.world->vehicles.size() >= 10);
-        const auto trains = simulation.world().count(WorldVehicles::Kind::PassengerTrain) +
-                            simulation.world().count(WorldVehicles::Kind::CargoTrain);
-        CHECK(trains >= (std::string_view(path).starts_with("addons/london/") ? 24 : 12));
+        const auto trains = simulation.world().count(WorldVehicles::Kind::PassengerTrain);
+        CHECK(trains >= (std::string_view(path).starts_with("addons/london/") ? 27 : 13));
         CHECK(simulation.world().count(WorldVehicles::Kind::Boat) > 0);
         CHECK(simulation.world().count(WorldVehicles::Kind::Airplane) > 0);
         const auto roundTrip = GridMap::parse(saved.write());
@@ -435,7 +458,9 @@ TEST_CASE("native campaign citizen identities and idle schedules are loaded from
             if (walker.state == 6 || walker.state == 7) {
                 ++carWalks;
                 const auto& record = city.map.nativeCitizens[walker.trip.citizen];
-                CHECK((record.flags & 0x3f0) == (walker.state == 6 ? 0x120 : 0x220));
+                const auto nativeState = record.flags & 0x3f0;
+                CHECK((nativeState == (walker.state == 6 ? 0x120 : 0x220) ||
+                       (walker.state == 7 && nativeState == 0x20 && (record.flags & 0x100000))));
                 CHECK(roundTrip.citizenSchedules[walker.trip.citizen].state == walker.state);
             }
         }
@@ -457,7 +482,21 @@ TEST_CASE("native campaign citizen identities and idle schedules are loaded from
             CHECK(length(resumed.world().middle(*after) - simulation.world().middle(*before)) < 0.01f);
         }
         CHECK(flights > 0);
+        const auto resumedMap = resumed.saveMap();
+        REQUIRE(resumedMap.drivers.size() == saved.drivers.size());
+        std::unordered_map<std::uint32_t, const SavedDriver*> resumedDrivers;
+        for (const auto& driver : resumedMap.drivers) resumedDrivers.emplace(driver.trip.citizen, &driver);
         for (const auto& driver : saved.drivers) {
+            const auto restored = resumedDrivers.find(driver.trip.citizen);
+            REQUIRE(restored != resumedDrivers.end());
+            REQUIRE(restored->second->motion);
+            REQUIRE(driver.motion);
+            CHECK(restored->second->model == driver.model);
+            CHECK(restored->second->motion->path == driver.motion->path);
+            CHECK(restored->second->motion->route == driver.motion->route);
+            CHECK(restored->second->motion->at == driver.motion->at);
+            CHECK(restored->second->motion->s == doctest::Approx(driver.motion->s));
+            CHECK(restored->second->motion->speed == doctest::Approx(driver.motion->speed));
             const auto& record = city.map.nativeCitizens[driver.trip.citizen];
             REQUIRE(record.vehicle > 0);
             CHECK(driver.model == city.map.nativeVehicles[record.vehicle - 1].model);
@@ -473,7 +512,7 @@ TEST_CASE("native campaign citizen identities and idle schedules are loaded from
             if (!passenger.pendingArrival && passenger.vehicle == Transit::kNone) CHECK(passenger.since == record.waited);
         }
         CHECK(compared > 1000);
-        CHECK(restoredParked * 100 >= nativeParked * 95);
+        CHECK(restoredParked == nativeParked);
         CHECK(simulation.citizens().parked() == restoredParked);
     }
 }
@@ -1152,6 +1191,44 @@ $line.active = true;
     CHECK(seen("boarded") > 10);
     CHECK(seen("free") == 0); // no second bus line to change to
     CHECK(seen("arrived") > 10);
+    // The same positional call linepanel.script uses when a passenger pays.
+    ui::installSounds(engine);
+    engine.enableSounds(true);
+    const auto ticket = in.run(R"(
+$bus = $line.getVehicles()[0];
+$tone = new_sound(this);
+$tone.load("/metro/sounds/2. Menu button click positive1 (long).wav");
+$tone.volume = 0.6;
+$tone.minDistance = 50;
+$tone.maxDistance = 300;
+$bus.playSound($tone);
+$bus.playSound($tone);
+)", "ticket-sound.script");
+    for (const auto& e : in.errors()) MESSAGE(e);
+    REQUIRE(in.errors().empty());
+    const auto paidBus = std::dynamic_pointer_cast<ui::GridVehicle>(ticket->variables.at("bus").object());
+    REQUIRE(paidBus);
+    REQUIRE(paidBus->place());
+    auto sounds = grid->simulation()->takeScriptSounds();
+    REQUIRE(sounds.size() == 1);
+    CHECK(sounds.front().source == paidBus->soundSource());
+    CHECK(length(sounds.front().position - *paidBus->place()) < 0.01f);
+    CHECK(sounds.front().sound.volume == doctest::Approx(0.6f));
+    CHECK(sounds.front().sound.minDistance == 50);
+    CHECK(sounds.front().sound.maxDistance == 300);
+    CHECK_FALSE(sounds.front().focused);
+    paidBus->set(in, "forceSounds", script::Value(true));
+    CHECK(grid->focusedSoundVehicle() == paidBus->soundSource());
+    script::Value ignored;
+    REQUIRE(paidBus->call(in, "playSound", {ticket->variables.at("tone")}, ignored));
+    sounds = grid->simulation()->takeScriptSounds();
+    REQUIRE(sounds.size() == 1);
+    CHECK(sounds.front().focused);
+    paidBus->set(in, "forceSounds", script::Value(false));
+    CHECK(grid->focusedSoundVehicle() == Traffic::kNone);
+    engine.enableSounds(false);
+    REQUIRE(paidBus->call(in, "playSound", {ticket->variables.at("tone")}, ignored));
+    CHECK(grid->simulation()->takeScriptSounds().empty());
     const auto bus = in.run("$bus = $line.getVehicles()[0]; $bus.condition = 0.001;", "worn.script")->variables.at("bus");
     for (int i = 0; i < 120 && !seen("fixed"); ++i) grid->advance(1);
     CHECK(seen("broken") >= 1);
@@ -1389,14 +1466,26 @@ TEST_CASE("two new underground stations joined by a new track carry a metro line
     simulation.company().setMoney(100000000);
     const float cs = city.map.cellSize;
     const Vec3 middle = city.center();
-    // Two stations along x, 600 m apart, wherever both fit near the middle.
+    const auto end = [&](const MetroLayout::Plan& plan, bool east) {
+        Vec3 best{};
+        for (const auto& p : plan.pieces)
+            if (p.def->name == "metro_subway_deadend") {
+                const auto [nx, nz] = MetroLayout::nodeOf(*p.def, p.rotation, p.x, p.z);
+                const Vec3 v{(static_cast<float>(nx) + 2) * cs, 0, (static_cast<float>(nz) + 2) * cs};
+                if (best.x == 0 || (east ? v.x > best.x : v.x < best.x)) best = v;
+            }
+        return best;
+    };
+    // Two stations along x, 600 m apart, wherever both fit near the middle
+    // and the track between them stays under the ground (not under the river).
     MetroLayout::Plan first, second;
     Vec3 a;
     for (int tries = 0; tries < 400; ++tries) {
         a = middle + Vec3{static_cast<float>(tries % 20) * 36.0f - 360, 0, static_cast<float>(tries / 20) * 36.0f - 360};
         first = simulation.planStation("station_metrou0", a, 0);
         second = simulation.planStation("station_metrou0", a + Vec3{600, 0, 0}, 0);
-        if (first.refusal.empty() && second.refusal.empty()) break;
+        if (first.refusal.empty() && second.refusal.empty()
+            && simulation.planMetro(end(first, true), end(second, false), MetroLayout::Kind::Subway).refusal.empty()) break;
     }
     INFO(first.refusal << " / " << second.refusal);
     REQUIRE(first.refusal.empty());
@@ -1414,16 +1503,6 @@ TEST_CASE("two new underground stations joined by a new track carry a metro line
     CHECK(simulation.company().money() == before - price);
     REQUIRE(simulation.buildMetro(second));
     // The track from the east end of the first to the west end of the second.
-    const auto end = [&](const MetroLayout::Plan& plan, bool east) {
-        Vec3 best{};
-        for (const auto& p : plan.pieces)
-            if (p.def->name == "metro_subway_deadend") {
-                const auto [nx, nz] = MetroLayout::nodeOf(*p.def, p.rotation, p.x, p.z);
-                const Vec3 v{(static_cast<float>(nx) + 2) * cs, 0, (static_cast<float>(nz) + 2) * cs};
-                if (best.x == 0 || (east ? v.x > best.x : v.x < best.x)) best = v;
-            }
-        return best;
-    };
     const MetroLayout::Plan track = simulation.planMetro(end(first, true), end(second, false), MetroLayout::Kind::Subway);
     INFO(track.refusal);
     REQUIRE(track.refusal.empty());
@@ -1462,6 +1541,46 @@ TEST_CASE("two new underground stations joined by a new track carry a metro line
     REQUIRE(made->vehicles.size() == 1);
     CHECK(made->vehicles[0].metres > 1000);
     MESSAGE(simulation.metroPieces() << " items, " << made->carried << " passengers, " << made->vehicles[0].metres << " m");
+
+    // A newly built subway must survive a save during a moving train's
+    // journey, including its station connections and its active cab.
+    for (int i = 0; i < 100; ++i) {
+        const auto* car = simulation.traffic().find(made->vehicles.front().car);
+        if (car && car->speed > 1) break;
+        simulation.update(1);
+    }
+    const auto* moving = simulation.traffic().find(made->vehicles.front().car);
+    REQUIRE(moving);
+    REQUIRE(moving->speed > 1);
+    std::vector<Agent> beforeSave;
+    simulation.traffic().appendAgents(*moving, beforeSave);
+    const float speed = moving->speed;
+    const bool reversed = moving->reversed;
+    const City saved = City::fromMap(*vfs, GridMap::parse(simulation.saveMap().write()),
+                                    ObjectCatalog::forMap(*vfs, city.path), city.path);
+    Simulation resumed(*vfs, saved, Simulation::Options{1, 0, false});
+    REQUIRE(resumed.transit().lines().size() == 1);
+    const auto& restored = resumed.transit().lines().front();
+    REQUIRE(restored.vehicles.size() == 1);
+    for (const auto& hop : restored.hops) CHECK_FALSE(hop.route.empty());
+    const auto* train = resumed.traffic().find(restored.vehicles.front().car);
+    REQUIRE(train);
+    CHECK(train->speed == speed);
+    CHECK(train->reversed == reversed);
+    std::vector<Agent> afterLoad;
+    resumed.traffic().appendAgents(*train, afterLoad);
+    REQUIRE(beforeSave.size() == afterLoad.size());
+    for (std::size_t i = 0; i < beforeSave.size(); ++i)
+        CHECK(length(beforeSave[i].position - afterLoad[i].position) < 0.001f);
+    const double metres = restored.vehicles.front().metres;
+    bool turnedAfterLoad = false;
+    for (int i = 0; i < 240; ++i) {
+        resumed.update(1);
+        if (const auto* current = resumed.traffic().find(restored.vehicles.front().car))
+            turnedAfterLoad |= current->reversed != reversed;
+    }
+    CHECK(turnedAfterLoad);
+    CHECK(restored.vehicles.front().metres > metres + 600);
 }
 
 TEST_CASE("saved helicopter lines fly between their heliports") {
@@ -1830,6 +1949,11 @@ TEST_CASE("services traffic dispatches period-appropriate vehicles and brings th
         simulation.update(1);
         for (const Traffic::Car& car : simulation.traffic().cars()) {
             if (!car.emergencyService) continue;
+            const auto& sounds = simulation.vehicleSounds();
+            const auto sound = std::find_if(sounds.begin(), sounds.end(), [&](const auto& v) { return v.id == car.id; });
+            REQUIRE(sound != sounds.end());
+            if (car.emergency && !car.halted) CHECK(sound->siren != Visit::None);
+            else CHECK(sound->siren == Visit::None);
             const auto& model = simulation.traffic().models()[car.model];
             const std::string name = simulation.kinds()[model.units.front().kind].def->name;
             CHECK(name.starts_with("era3-"));
@@ -1966,6 +2090,10 @@ TEST_CASE("with services traffic the fire engines drive from the nearest station
             const Traffic::Car* car = simulation.traffic().find(e);
             REQUIRE(car);
             CHECK(car->emergency);
+            const auto& sounds = simulation.vehicleSounds();
+            const auto sound = std::find_if(sounds.begin(), sounds.end(), [&](const auto& v) { return v.id == e; });
+            REQUIRE(sound != sounds.end());
+            CHECK(sound->siren == (car->halted ? Visit::None : Visit::Fire));
             if (car->halted) {
                 if (arrived < 0) arrived = static_cast<float>(second);
                 if (const auto place = simulation.vehiclePlace(e)) nearest = std::min(nearest, length(place->first - at));
@@ -2047,6 +2175,12 @@ TEST_CASE("a fire in a sandbox game shows the script's flames and puts the news 
     REQUIRE(truck);
     CHECK(truck->model().ends_with("fire-engine"));
     CHECK(truck->place());
+    engine.interpreter().globals["soundTruck"] = script::Value(std::static_pointer_cast<script::Object>(truck));
+    eval("MAIN.$secondaryView.setCameraTarget($soundTruck)");
+    eval("MAIN.$secondaryView.showCamera()");
+    CHECK(engine.grid()->focusedSoundVehicle() == truck->id);
+    eval("MAIN.$secondaryView.showData()");
+    CHECK(engine.grid()->focusedSoundVehicle() == Traffic::kNone);
     script::Value citizen;
     REQUIRE(truck->call(engine.interpreter(), "getCitizen", {}, citizen));
     CHECK(citizen.isNull());
@@ -2319,6 +2453,20 @@ TEST_CASE("in a sandbox game a click selects a building and films it in the seco
         REQUIRE(engine.act("click:Play"));
         run(3);
         CHECK(eval("MAIN.$petitionbar.$ticker.$clipChildren").truthy());
+        const auto previousZoom = eval("MAIN.$gameUI.$cameraZoom").toFloat();
+        engine.mouseMove(730, 600);
+        for (int i = 0; i < 30; ++i) { engine.mouseWheel(1); engine.update(1.0 / 30); }
+        CHECK(eval("MAIN.$gameUI.$cameraZoom").toFloat() == doctest::Approx(12.0));
+        const auto camera = std::dynamic_pointer_cast<ui::Stub>(eval("MAIN.$camera").object());
+        REQUIRE(camera);
+        const auto view = engine.grid()->cameraView(*camera);
+        REQUIRE(view);
+        CHECK(view->distance == doctest::Approx(12.0));
+        engine.mouseWheel(-1);
+        run(0.2);
+        CHECK(eval("MAIN.$gameUI.$cameraZoom").toFloat() > 12.0);
+        REQUIRE(engine.act("run:MAIN.$gameUI.setCameraZoom(" + std::to_string(previousZoom) + ")"));
+        run(0.2);
         // The toolbar's default tool, before any button is pressed.
         CHECK(eval("MAIN.$player.editMode").toInt() == 1);
         CHECK(eval("MAIN.$grid.citizens.getCharacter(GRID_CITIZEN_BLUE_COLLAR).$portraitNames").truthy());
@@ -3062,9 +3210,10 @@ TEST_CASE("the map editor lays roads, alleys, railways, bridges and tunnels, and
     lay("GRIDMODE_LAY_TRACK, GRIDTRACK_DOUBLE", bx - 8, bz - 8, bx - 8, bz + 8);
     CHECK(nameAt(bx - 8, bz) == "track_double_cross_small");
     CHECK(nameAt(bx - 8, bz + 4) == "track_double_basic");
-    // Wide roads and an alley, the large road with its second look.
-    lay("GRIDMODE_LAY_ROAD, GRIDROAD_LARGE, 0, false, false, 1", bx, bz - 24, bx + 16, bz - 24);
-    CHECK(nameAt(bx + 8, bz - 24) == "road_large_basic");
+    // Wide roads and an alley, the large road with its second look (past the
+    // end of the avenue: its 8 cells across and the avenue's 10 would overlap).
+    lay("GRIDMODE_LAY_ROAD, GRIDROAD_LARGE, 0, false, false, 1", bx + 32, bz - 24, bx + 48, bz - 24);
+    CHECK(nameAt(bx + 40, bz - 24) == "road_large_basic");
     CHECK(count("road_large_") == 3);
     lay("GRIDMODE_LAY_ROAD, GRIDROAD_AVENUE, 0, false, false, 0", bx + 8, bz - 16, bx + 24, bz - 16);
     CHECK(nameAt(bx + 16, bz - 16) == "road_avenue_basic");
@@ -3961,10 +4110,19 @@ TEST_CASE("a Berlin campaign objective completes after building a working bus li
     REQUIRE(eval("defined $finalObjective").truthy());
     const auto initialArrivals = eval(R"($finalObjective["arrived"])").toInt();
     REQUIRE(engine.act("run:MAIN.$grid.timeSpeed = 10;"));
+    simulation.takeScriptSounds();
+    bool fareHeard = false;
     for (int i = 0; i < 720; ++i) {
         engine.update(0.25);
+        for (const auto& sound : simulation.takeScriptSounds())
+            if (sound.sound.path == "metro/sounds/2. Menu button click positive1 (long).wav") {
+                CHECK(sound.source != Traffic::kNone);
+                CHECK(sound.sound.maxDistance == 300);
+                fareHeard = true;
+            }
         if (i % 20 == 0 && eval(R"(defined MAIN.$score.$completedTasks["s01_task15"])").truthy()) break;
     }
+    CHECK(fareHeard);
     MESSAGE("Berlin final objective: " << eval(R"($finalObjective["arrived"])").toInt()
             << " passenger arrivals, money " << eval("MAIN.$playerData.$scenarioData.$money").toInt());
     CHECK(eval(R"($finalObjective["arrived"])").toInt() > initialArrivals);
@@ -4039,11 +4197,195 @@ TEST_CASE("a Berlin campaign objective completes after building a working bus li
     std::filesystem::remove_all(user);
 }
 
+TEST_CASE("native autonomous vehicles and private drivers resume across the installed campaign maps") {
+    const auto* vfs = game();
+    if (!vfs) return;
+    std::size_t maps = 0, drivers = 0, parked = 0, trains = 0, boats = 0, aircraft = 0, nativeBoats = 0, nativeDrivers = 0, parkedArrivals = 0, nativeTrains = 0, completeTrainRoutes = 0;
+    for (const auto& [key, entry] : vfs->files()) {
+        if (!key.ends_with("/map.grid") || !vfs->exists(entry.path.substr(0, entry.path.size() - 8) + "game.campaign")) continue;
+        const auto city = City::load(*vfs, entry.path);
+        Simulation simulation(*vfs, city, Simulation::Options{1, 0, false});
+        const auto checkpoint = simulation.saveMap();
+        ++maps;
+        drivers += checkpoint.drivers.size();
+        std::unordered_set<std::uint32_t> resumedDrivers, resumedArrivals;
+        for (const auto& driver : checkpoint.drivers) {
+            REQUIRE(driver.trip.citizen < city.map.nativeCitizens.size());
+            const auto& citizen = city.map.nativeCitizens[driver.trip.citizen];
+            REQUIRE(citizen.vehicle > 0);
+            REQUIRE(citizen.vehicle <= city.map.nativeVehicles.size());
+            CHECK(resumedDrivers.insert(driver.trip.citizen).second);
+            const auto& vehicle = city.map.nativeVehicles[citizen.vehicle - 1];
+            CHECK(driver.model == vehicle.model);
+            REQUIRE(driver.motion);
+            CHECK(driver.motion->speed == doctest::Approx(vehicle.speed * city.map.cellSize));
+            const auto& motion = *driver.motion;
+            REQUIRE(motion.at < motion.path.size());
+            const auto candidates = simulation.network().nativeTileSegments(vehicle.current);
+            const auto matches = [&](const auto& segmentKey) {
+                return std::any_of(candidates.begin(), candidates.end(), [&](auto segment) {
+                    return simulation.traffic().savedSegment(segment) == segmentKey;
+                });
+            };
+            float distance = motion.s;
+            std::size_t at = motion.at;
+            while (at > 0 && (!matches(motion.path[at]) || distance + 0.11f < vehicle.distance)) {
+                --at;
+                // Only records whose progress crossed a segment boundary
+                // require looking up the length of their preceding paths.
+                const auto& segments = simulation.network().segments();
+                const auto found = std::find_if(segments.begin(), segments.end(), [&](const auto& segment) {
+                    const auto i = static_cast<std::uint32_t>(&segment - segments.data());
+                    return simulation.traffic().savedSegment(i) == motion.path[at];
+                });
+                REQUIRE(found != segments.end());
+                distance += found->length;
+            }
+            CHECK(matches(motion.path[at]));
+            CHECK(std::abs(distance - vehicle.distance) < 0.11f);
+        }
+        for (const auto& walker : checkpoint.walkers)
+            if (walker.state == static_cast<std::uint8_t>(Citizens::State::FromCar)) resumedArrivals.insert(walker.trip.citizen);
+        for (std::uint32_t id = 0; id < city.map.nativeCitizens.size(); ++id) {
+            const auto& citizen = city.map.nativeCitizens[id];
+            if ((citizen.flags & 0x3f0) != 0x20 || !citizen.vehicle) continue;
+            CAPTURE(entry.path);
+            CAPTURE(id);
+            if (citizen.flags & 0x100000) {
+                ++parkedArrivals;
+                CHECK(resumedArrivals.contains(id));
+                CHECK(checkpoint.citizenSchedules[id].parking.has_value());
+            } else {
+                ++nativeDrivers;
+                CHECK(resumedDrivers.contains(id));
+            }
+        }
+        parked += simulation.citizens().parked();
+        trains += simulation.world().count(WorldVehicles::Kind::PassengerTrain);
+        boats += simulation.world().count(WorldVehicles::Kind::Boat);
+        aircraft += simulation.world().count(WorldVehicles::Kind::Airplane);
+        const auto& world = simulation.world();
+        const auto& graph = world.network();
+        std::unordered_set<std::uint32_t> trailing, matched, matchedTrains;
+        for (const auto& vehicle : city.map.nativeVehicles)
+            if (vehicle.nextUnit) trailing.insert(vehicle.nextUnit);
+        for (std::uint32_t head = 1; head <= city.map.nativeVehicles.size(); ++head) {
+            const auto& boat = city.map.nativeVehicles[head - 1];
+            if (trailing.contains(head) || boat.leader || (boat.current >> 24) != 0x7f ||
+                (boat.model != "tug-01-a" && !boat.model.starts_with("cargo-ship"))) continue;
+            ++nativeBoats;
+            CAPTURE(entry.path);
+            CAPTURE(head);
+            const auto composition = city.map.nativeComposition(head);
+            const auto current = graph.nativeSegment(boat.current);
+            const auto found = std::find_if(world.vehicles().begin(), world.vehicles().end(), [&](const auto& restored) {
+                if (restored.kind != WorldVehicles::Kind::Boat || matched.contains(restored.id) ||
+                    restored.units.size() != composition.size() || restored.units.empty() ||
+                    std::abs(restored.speed - boat.speed * city.map.cellSize) > 0.01f) return false;
+                for (std::size_t i = 0; i < composition.size(); ++i)
+                    if (simulation.kinds()[restored.units[i].kind].def->name != composition[i]) return false;
+                const float stern = restored.s - restored.units.front().front - restored.units.front().rear;
+                for (std::size_t i = 0; i < restored.route.size(); ++i) {
+                    if (restored.route[i] != current || std::abs(restored.starts[i] + boat.distance - stern) > 0.11f ||
+                        restored.route.size() - i - 1 < boat.routeAhead.size()) continue;
+                    bool matches = true;
+                    for (std::size_t j = 0; j < boat.routeAhead.size(); ++j)
+                        if (restored.route[i + j + 1] != graph.nativeSegment(boat.routeAhead[j])) { matches = false; break; }
+                    if (matches) return true;
+                }
+                return false;
+            });
+            REQUIRE(found != world.vehicles().end());
+            matched.insert(found->id);
+            float stern = found->s;
+            std::uint32_t unit = head;
+            for (const auto& part : found->units) {
+                REQUIRE(unit > 0);
+                REQUIRE(unit <= city.map.nativeVehicles.size());
+                const auto& saved = city.map.nativeVehicles[unit - 1];
+                stern -= part.front + part.rear;
+                const auto segment = graph.nativeSegment(saved.current);
+                float error = std::numeric_limits<float>::max();
+                for (std::size_t i = 0; i < found->route.size(); ++i)
+                    if (found->route[i] == segment)
+                        error = std::min(error, std::abs(found->starts[i] + saved.distance - stern));
+                CHECK(error < 2.0f);
+                unit = saved.nextUnit;
+            }
+            CHECK(unit == 0);
+        }
+        CHECK(matched.size() == world.count(WorldVehicles::Kind::Boat));
+        for (std::uint32_t head = 1; head <= city.map.nativeVehicles.size(); ++head) {
+            const auto& train = city.map.nativeVehicles[head - 1];
+            if (trailing.contains(head) || train.leader ||
+                (train.model != "diesel-locomotive" && train.model != "steam-locomotive" && train.model != "eltrain-engine")) continue;
+            ++nativeTrains;
+            CAPTURE(entry.path);
+            CAPTURE(head);
+            const auto composition = city.map.nativeComposition(head);
+            const auto current = graph.nativeTileSegments(train.current);
+            std::size_t progress = 0;
+            const auto found = std::find_if(world.vehicles().begin(), world.vehicles().end(), [&](const auto& restored) {
+                if ((restored.kind != WorldVehicles::Kind::PassengerTrain && restored.kind != WorldVehicles::Kind::CargoTrain) ||
+                    matchedTrains.contains(restored.id) || restored.units.size() != composition.size() ||
+                    std::abs(restored.speed - train.speed * city.map.cellSize) > 0.01f) return false;
+                for (std::size_t i = 0; i < composition.size(); ++i)
+                    if (simulation.kinds()[restored.units[i].kind].def->name != composition[i]) return false;
+                for (std::size_t i = 0; i < restored.route.size(); ++i) {
+                    if (std::find(current.begin(), current.end(), restored.route[i]) == current.end() ||
+                        std::abs(restored.starts[i] + train.distance - restored.s) > 0.11f) continue;
+                    progress = 0;
+                    std::size_t nextAt = i + 1;
+                    while (progress < train.routeAhead.size() && nextAt < restored.route.size()) {
+                        const auto next = graph.nativeTileSegments(train.routeAhead[progress]);
+                        if (std::find(next.begin(), next.end(), restored.route[nextAt]) == next.end()) {
+                            const auto previous = progress ? train.routeAhead[progress - 1] : train.current;
+                            const auto item = (previous >> 8) - 1;
+                            if (item >= city.map.items.size() || city.map.names[city.map.items[item].name] != "station-track") break;
+                            const auto limit = std::min(restored.route.size(), nextAt + 3);
+                            while (nextAt < limit && std::find(next.begin(), next.end(), restored.route[nextAt]) == next.end()) ++nextAt;
+                            if (nextAt == limit) break;
+                        }
+                        ++nextAt;
+                        ++progress;
+                    }
+                    if (train.routeAhead.empty() || progress) return true;
+                }
+                return false;
+            });
+            REQUIRE(found != world.vehicles().end());
+            matchedTrains.insert(found->id);
+            completeTrainRoutes += progress == train.routeAhead.size();
+            if (progress != train.routeAhead.size()) MESSAGE(entry.path << " train " << head << " matched " << progress << " of " << train.routeAhead.size() << " stored forward segments");
+            CHECK((progress > 0 || train.routeAhead.empty()));
+        }
+        CHECK(matchedTrains.size() == world.count(WorldVehicles::Kind::PassengerTrain));
+    }
+    MESSAGE(maps << " maps: " << drivers << " drivers, " << parked << " parked, " << trains
+            << " trains, " << boats << " boats, " << aircraft << " aircraft restored, " << parkedArrivals << " parked arrivals");
+    // The complete installed collection is the regression fixture; smaller
+    // installations are covered by the per-package loading checks below.
+    if (maps == 32) {
+        CHECK(drivers == 25631);
+        CHECK(parkedArrivals == 30);
+        CHECK(parked == 16411);
+        CHECK(trains == 407);
+        CHECK(boats == 301);
+        CHECK(aircraft == 51);
+    }
+    CHECK(drivers == nativeDrivers);
+    CHECK(boats == nativeBoats);
+    CHECK(trains == nativeTrains);
+    MESSAGE(completeTrainRoutes << " of " << nativeTrains << " trains matched every recorded forward segment");
+    CHECK(completeTrainRoutes == nativeTrains);
+    CHECK(maps >= 12);
+}
+
 TEST_CASE("original saved campaign packages resume through the load game menu") {
     Vfs* vfs = game();
     if (!vfs) return;
     const auto user = std::filesystem::temp_directory_path() / "opencim-test-original-packages";
-    std::size_t loadedPackages = 0;
+    std::size_t loadedPackages = 0, nativeAircraft = 0, restoredAircraft = 0;
     std::vector<std::string> bases;
     for (const auto& [key, entry] : vfs->files())
         if (key.ends_with("/game.campaign") && (key.starts_with("metro/maps/") || (key.starts_with("addons/") && key.find("/maps/") != std::string::npos)))
@@ -4100,6 +4442,40 @@ TEST_CASE("original saved campaign packages resume through the load game menu") 
         // Stored waterway indices are the reverse of the generated segment
         // list. Every consecutive native reference must be connected.
         const auto& waterGraph = simulation.world().network();
+        // Match each original plane to a distinct restored plane, including
+        // the geometry of private flight segments in saves taken in mid-air.
+        std::unordered_set<std::uint32_t> trailing, matchedPlanes;
+        for (const auto& vehicle : original.nativeVehicles)
+            if (vehicle.nextUnit) trailing.insert(vehicle.nextUnit);
+        const Vec3 origin{original.width * original.cellSize * 0.5f, 0, original.depth * original.cellSize * 0.5f};
+        for (std::uint32_t head = 1; head <= original.nativeVehicles.size(); ++head) {
+            const auto& aircraft = original.nativeVehicles[head - 1];
+            if (!aircraft.model.starts_with("aircraft") || aircraft.leader || trailing.contains(head)) continue;
+            ++nativeAircraft;
+            const auto found = std::find_if(simulation.world().vehicles().begin(), simulation.world().vehicles().end(), [&](const auto& restored) {
+                if (restored.kind != WorldVehicles::Kind::Airplane || restored.units.empty() ||
+                    matchedPlanes.contains(restored.id) ||
+                    simulation.kinds()[restored.units.front().kind].def->name != aircraft.model) return false;
+                if (aircraft.current >= 0x80000000u) {
+                    const auto index = aircraft.current & 0x7fffffffu;
+                    if (index >= aircraft.flight.size()) return false;
+                    const auto& segment = aircraft.flight[index];
+                    return std::any_of(restored.route.begin(), restored.route.end(), [&](auto id) {
+                        const auto& leg = waterGraph.segments()[id];
+                        return length(leg.from - (segment.from + origin)) < 0.01f &&
+                               length(leg.to - (segment.to + origin)) < 0.01f &&
+                               std::abs(leg.length - segment.length) < 0.01f;
+                    });
+                }
+                const auto candidates = waterGraph.nativeTileSegments(aircraft.current);
+                return std::any_of(restored.route.begin(), restored.route.end(), [&](auto id) {
+                    return std::find(candidates.begin(), candidates.end(), id) != candidates.end();
+                });
+            });
+            REQUIRE(found != simulation.world().vehicles().end());
+            matchedPlanes.insert(found->id);
+            ++restoredAircraft;
+        }
         for (const auto& vehicle : original.nativeVehicles) {
             if ((vehicle.current >> 24) != 0x7f) continue;
             auto previous = waterGraph.nativeSegment(vehicle.current);
@@ -4131,6 +4507,9 @@ TEST_CASE("original saved campaign packages resume through the load game menu") 
         ++loadedPackages;
     }
     MESSAGE(loadedPackages << " original saved packages reloaded through the game menu");
+    MESSAGE(restoredAircraft << " of " << nativeAircraft << " original autonomous aircraft matched to their recorded routes");
+    CHECK(nativeAircraft > 0);
+    CHECK(restoredAircraft == nativeAircraft);
     CHECK(loadedPackages >= 12);
     CHECK(loadedPackages == bases.size());
     std::filesystem::remove_all(user);
@@ -4143,7 +4522,7 @@ TEST_CASE("every task of the scenarios starts and is checked without a script er
     const char* names[] = {"Berlin Foundations", "A Relic of the Golden Age", "Modernizing Vienna", "A City Divided",
                            "The Heiress of Helsinki", "Vienna Goes Green", "Berlin Reunited", "High Living in Amsterdam",
                            "Financial Crisis", "Helsinki Olympic Games", "Part with Petrol", "The Fair City"};
-    std::size_t started = 0, running = 0, objectives = 0, routeObjectives = 0, lineCountObjectives = 0, cashObjectives = 0;
+    std::size_t started = 0, running = 0, objectives = 0, routeObjectives = 0, lineCountObjectives = 0, cashObjectives = 0, fleetObjectives = 0, additionalLineObjectives = 0;
     for (int n = 1; n <= 12; ++n) {
         char id[16];
         std::snprintf(id, sizeof id, "scenario%02d", n);
@@ -4372,12 +4751,195 @@ TEST_CASE("every task of the scenarios starts and is checked without a script er
             if (eval(completed).truthy()) ++cashObjectives;
             else MESSAGE(task << " still pending after available normal credit");
         }
+        // Other line-count petitions specify a mode even when no pure
+        // route petition exists in that scenario. Use the existing network
+        // and any available pair of stops, then buy and activate each line.
+        struct CountGoal { int transport; const char* mask; const char* baseline; const char* target; int number; };
+        const std::map<std::string, CountGoal> otherLineTasks{
+            {"s05_task05", {3, "BOAT", "originalNumber", "targetNumber", 0}},
+            {"s05_task12", {1, "TRAM", "originalNumber", "targetNumber", 0}},
+            {"s06_task04", {1, "TRAM", "originalNumber", "", 2}},
+            {"s06_task14", {3, "BOAT", "originalNumber", "", 1}},
+            {"s08_task12", {4, "HELICOPTER", "originalLineNumber", "number", 0}},
+            {"s08_task14", {3, "BOAT", "originalNumber", "targetNumber", 0}},
+            {"s08_task15", {1, "TRAM", "originalNumber", "targetNumber", 0}},
+            {"s11_task05", {2, "METRO", "originalNumber", "", 1}},
+            {"s12_task10", {0, "ALL", "originalLineNumber", "targetLineNumber", 0}}
+        };
+        const auto countGoals = eval("MAIN.$scenario.$scenario.$objectives").map();
+        REQUIRE(countGoals);
+        const auto countSnapshot = countGoals->items;
+        for (const auto& [key, value] : countSnapshot) {
+            (void)key;
+            const auto goal = value.map();
+            if (!goal || !goal->find("task")) continue;
+            const auto task = goal->at("task").toString();
+            const auto found = otherLineTasks.find(task);
+            if (found == otherLineTasks.end()) continue;
+            CAPTURE(task);
+            const auto completed = "defined MAIN.$score.$completedTasks[\"" + task + "\"]";
+            if (eval(completed).truthy()) { ++additionalLineObjectives; continue; }
+            const auto& spec = found->second;
+            const auto required = goal->at(spec.baseline).toInt() +
+                (spec.number ? spec.number : goal->at(spec.target).toInt());
+            const std::string expression = "MAIN.$grid.lines.countLines(TRANSPORTLINE_MASK_" + std::string(spec.mask) + ", true)";
+            const auto needed = required - eval(expression).toInt();
+            if (needed <= 0) continue;
+            auto& current = *grid->simulation();
+            auto& lines = current.transit();
+            std::optional<std::uint16_t> vehicleType;
+            for (std::uint16_t i = 0; i < lines.types().size(); ++i)
+                if (lines.types()[i].transport == spec.transport && current.onSale(i) &&
+                    (!vehicleType || lines.types()[i].price < lines.types()[*vehicleType].price)) vehicleType = i;
+            if (!vehicleType) continue;
+            const auto model = lines.types()[*vehicleType].name;
+            const auto object = "MAIN.$grid.getGridObject(\"" + model + "\")";
+            const auto price = eval("MAIN.$economy.getPrice(int(" + object + ".$price * MAIN.$gameData.$availableVehicles[\"" + model + "\"][\"priceMultiplier\"] / 100 * MAIN.$gameData.$vehiclePriceMultiplier[" + object + ".$type]))").toInt();
+            if (price * needed > eval("MAIN.$playerData.$scenarioData.$money").toInt()) continue;
+            std::vector<std::uint32_t> sites;
+            for (const auto& line : lines.lines())
+                if (line.transport == spec.transport && line.closed && line.stops.size() >= 2) {
+                    sites = line.stops;
+                    if (sites.front() == sites.back()) sites.pop_back();
+                    break;
+                }
+            if (sites.empty()) {
+                for (std::uint32_t i = 0; i < lines.sites().size(); ++i) {
+                    const auto& site = lines.sites()[i];
+                    if (site.removed || site.way != spec.transport || (spec.transport >= 2 && !lines.stops()[i].built)) continue;
+                    if (sites.empty()) { sites.push_back(i); continue; }
+                    const auto& first = lines.sites()[sites.front()];
+                    const auto distance = Transit::distance(site.position, first.position);
+                    if (distance < 100 || distance > 1600) continue;
+                    if (current.network().route(first.segment, site.segment).empty() ||
+                        current.network().route(site.segment, first.segment).empty()) continue;
+                    sites.push_back(i);
+                    break;
+                }
+            }
+            if (sites.size() < 2) { MESSAGE(task << " requires more connected stops"); continue; }
+            for (auto site : sites)
+                if (!lines.stops()[site].built) REQUIRE(grid->buildStop(site, 0, "Campaign connection"));
+            for (std::int64_t i = 0; i < needed; ++i) {
+                const auto line = std::dynamic_pointer_cast<ui::GridLine>(eval("MAIN.$linepanel.createLine(TRANSPORTLINE_" + std::string(transportNames[spec.transport]) + ")").object());
+                REQUIRE(line);
+                for (auto site : sites) REQUIRE(lines.extend(line->id, site));
+                REQUIRE(lines.extend(line->id, sites.front()));
+                engine.interpreter().globals["objectiveLine"] = script::Value(std::static_pointer_cast<script::Object>(line));
+                REQUIRE(engine.act("run:MAIN.$vehiclepanel.$selectedObject = \"" + model + "\"; $purchased = MAIN.$vehiclepanel.purchaseVehicle(); MAIN.$linepanel.createBus($objectiveLine, $purchased); MAIN.$linepanel.togglePauseLine($objectiveLine);"));
+                REQUIRE(lines.line(line->id)->active);
+            }
+            run(10);
+            CHECK(eval(completed).truthy());
+            if (eval(completed).truthy()) ++additionalLineObjectives;
+        }
+
+        if (n == 3) {
+            // Vienna's university objective counts actual students arriving
+            // between the university and four dormitories.
+            REQUIRE(engine.act(R"(run:foreach (values MAIN.$scenario.$scenario.$objectives) { if (defined current["task"] && current["task"] == "s03_task06") $studentGoal = current; })"));
+            REQUIRE(eval("defined $studentGoal").truthy());
+            const auto studentGoal = eval("$studentGoal").map();
+            REQUIRE(studentGoal);
+            std::vector<std::uint32_t> studentStops;
+            for (int i = 0; i < 5; ++i) {
+                const auto position = grid->toMap(ui::vectorOf(studentGoal->at("pos" + std::to_string(i))));
+                const auto site = transit.nearestSite(position, Transit::catchment(0), RoadNetwork::Road);
+                REQUIRE(site != Transit::kNone);
+                studentStops.push_back(site);
+                if (!transit.stops()[site].built) REQUIRE(grid->buildStop(site, 0, "University service"));
+            }
+            std::optional<std::uint16_t> bus;
+            for (std::uint16_t i = 0; i < transit.types().size(); ++i)
+                if (transit.types()[i].transport == 0 && sim.onSale(i) &&
+                    (!bus || transit.types()[i].price < transit.types()[*bus].price)) bus = i;
+            REQUIRE(bus);
+            const auto model = transit.types()[*bus].name;
+            for (std::size_t i = 1; i < studentStops.size(); ++i) {
+                if (studentStops[i] == studentStops.front()) continue;
+                const auto line = std::dynamic_pointer_cast<ui::GridLine>(eval("MAIN.$linepanel.createLine(TRANSPORTLINE_BUS)").object());
+                REQUIRE(line);
+                REQUIRE(transit.extend(line->id, studentStops[i]));
+                REQUIRE(transit.extend(line->id, studentStops.front()));
+                REQUIRE(transit.extend(line->id, studentStops[i]));
+                engine.interpreter().globals["objectiveLine"] = script::Value(std::static_pointer_cast<script::Object>(line));
+                REQUIRE(engine.act("run:MAIN.$vehiclepanel.$selectedObject = \"" + model + "\"; $purchased = MAIN.$vehiclepanel.purchaseVehicle(); MAIN.$linepanel.createBus($objectiveLine, $purchased); MAIN.$linepanel.togglePauseLine($objectiveLine);"));
+                REQUIRE(transit.line(line->id)->active);
+            }
+            REQUIRE(engine.act("run:MAIN.$grid.timeSpeed = 10; MAIN.$mainClock.speed = 10;"));
+            for (int i = 0; i < 4320; ++i) {
+                engine.update(0.25);
+                if (i % 20 == 0 && eval(R"(defined MAIN.$score.$completedTasks["s03_task06"])").truthy()) break;
+            }
+            REQUIRE(engine.act("run:MAIN.$grid.timeSpeed = 1; MAIN.$mainClock.speed = 1;"));
+            MESSAGE("Vienna university: " << eval(R"($studentGoal["arrived"])").toInt() << " student arrivals");
+            CHECK(eval(R"(defined MAIN.$score.$completedTasks["s03_task06"])").truthy());
+        }
+
+        // Fleet petitions specify particular models. Buy those vehicles from
+        // the normal shop when they are on sale, without assigning them to a
+        // line: the original predicates count depot vehicles as well.
+        const std::map<std::string, std::string> fleetTasks{
+            {"s03_task15", "bus08"}, {"s05_task09", "waterbus-03"}, {"s08_task16", "bus14"}
+        };
+        const auto activeObjectives = eval("MAIN.$scenario.$scenario.$objectives").map();
+        REQUIRE(activeObjectives);
+        const auto fleetGoals = activeObjectives->items;
+        for (const auto& [key, value] : fleetGoals) {
+            (void)key;
+            const auto goal = value.map();
+            if (!goal || !goal->find("task")) continue;
+            const auto task = goal->at("task").toString();
+            const auto found = fleetTasks.find(task);
+            if (found == fleetTasks.end()) continue;
+            CAPTURE(task);
+            const auto& model = found->second;
+            const auto completed = "defined MAIN.$score.$completedTasks[\"" + task + "\"]";
+            // These tasks are normally offered years into the scenario.
+            // Move the test clock to the original offer date's eve so the
+            // year-change events make the correct vehicles available.
+            const std::regex scheduled(R"(if\s*\(\$date\s*==\s*(mkdate\([^)]*\))\)\s*MAIN\.\$scenario\.addThread\(this,\s*"start_)" + task + R"("\))");
+            std::smatch scheduledDate;
+            REQUIRE(std::regex_search(text, scheduledDate, scheduled));
+            const std::string date = scheduledDate[1].str();
+            if (eval("MAIN.$mainClock.date < " + date).truthy()) {
+                REQUIRE(engine.act("run:MAIN.$mainClock.date = " + date + " - 1;"));
+                run(3);
+            }
+            const auto& actual = *grid->simulation();
+            const auto& types = actual.transit().types();
+            const auto type = std::find_if(types.begin(), types.end(), [&](const auto& vehicle) { return vehicle.name == model; });
+            REQUIRE(type != types.end());
+            REQUIRE(actual.onSale(static_cast<std::uint16_t>(type - types.begin())));
+            const auto target = goal->at("targetNumber").toInt() +
+                (goal->find("originalNumber") ? goal->at("originalNumber").toInt() : 0);
+            REQUIRE(engine.act("run:$fleetCount = 0; foreach (values MAIN.$gameData.$ownVehicles) { if (current[\"name\"] == \"" + model + "\") ++$fleetCount; }"));
+            const auto object = "MAIN.$grid.getGridObject(\"" + model + "\")";
+            const auto price = eval("MAIN.$economy.getPrice(int(" + object + ".$price * MAIN.$gameData.$availableVehicles[\"" + model + "\"][\"priceMultiplier\"] / 100 * MAIN.$gameData.$vehiclePriceMultiplier[" + object + ".$type]))").toInt();
+            const auto count = eval("$fleetCount").toInt();
+            if (target > count && price * (target - count) <= eval("MAIN.$playerData.$scenarioData.$money").toInt()) {
+                REQUIRE_FALSE(eval(completed).truthy());
+                for (auto i = count; i < target; ++i) {
+                    const auto owned = eval("#MAIN.$gameData.$ownVehicles").toInt();
+                    REQUIRE(engine.act("run:MAIN.$vehiclepanel.$selectedObject = \"" + model + "\"; MAIN.$vehiclepanel.purchaseVehicle();"));
+                    CHECK(eval("#MAIN.$gameData.$ownVehicles").toInt() == owned + 1);
+                }
+                run(10);
+                CHECK(eval(completed).truthy());
+            }
+            if (eval(completed).truthy()) ++fleetObjectives;
+            else MESSAGE(task << " fleet objective still pending");
+        }
         for (const std::string& e : engine.interpreter().errors()) FAIL_CHECK(e);
     }
     MESSAGE(started << " tasks started, " << objectives << " objectives checked, " << running << " threads still running");
     MESSAGE(routeObjectives << " route objectives fulfilled with newly built transport lines");
     MESSAGE(lineCountObjectives << " line-count objectives fulfilled by creating active lines");
     MESSAGE(cashObjectives << " cash-balance objectives fulfilled with ordinary company funds or loans");
+    MESSAGE(fleetObjectives << " specific vehicle-purchase objectives fulfilled");
+    MESSAGE(additionalLineObjectives << " additional mode-specific line-count objectives fulfilled");
+    CHECK(fleetObjectives == 3);
+    CHECK(additionalLineObjectives > 0);
     CHECK(cashObjectives == 10);
     CHECK(routeObjectives >= 40);
     CHECK(lineCountObjectives > 0);
@@ -5067,6 +5629,96 @@ std::size_t overlaps(const std::vector<Body>& bodies, float clearance) {
 }
 
 } // namespace
+
+TEST_CASE("native Helsinki boats remain on their recorded journeys after saving and loading") {
+    const auto* vfs = game();
+    if (!vfs) return;
+    for (const char* path : {"metro/maps/scenario05/map.grid", "metro/maps/scenario10/map.grid"}) {
+        CAPTURE(path);
+        const auto city = City::load(*vfs, path);
+        Simulation original(*vfs, city, Simulation::Options{1, 0, false});
+        REQUIRE(original.world().count(WorldVehicles::Kind::Boat) == 55);
+        const auto saved = GridMap::parse(original.saveMap().write());
+        const auto resumedCity = City::fromMap(*vfs, saved, ObjectCatalog::forMap(*vfs, path), path);
+        Simulation resumed(*vfs, resumedCity, Simulation::Options{1, 0, false});
+        auto& world = resumed.world();
+        REQUIRE(world.count(WorldVehicles::Kind::Boat) == 55);
+        for (const auto& before : original.world().vehicles()) {
+            if (before.kind != WorldVehicles::Kind::Boat) continue;
+            const auto* after = world.find(before.id);
+            REQUIRE(after);
+            CHECK(after->speed == doctest::Approx(before.speed));
+            CHECK(after->s == doctest::Approx(before.s));
+            CHECK(after->units.size() == before.units.size());
+            CHECK(length(world.middle(*after) - original.world().middle(before)) < 0.01f);
+        }
+        // Run only the existing vessels until their original journeys finish.
+        // In the Olympic scenario, two hull pairs initially touch in the
+        // saved traffic. The normal obstacle handling clears the congestion.
+        world.setEnabled(false);
+        for (int t = 1; t <= 240; ++t) {
+            world.step(1);
+            if (t < 60 || t % 30) continue;
+            std::vector<Agent> agents;
+            world.appendAgents(agents);
+            std::vector<Body> boats;
+            std::size_t first = 0;
+            for (const auto& vehicle : world.vehicles()) {
+                if (vehicle.kind == WorldVehicles::Kind::Boat)
+                    for (std::size_t i = 0; i < vehicle.units.size(); ++i)
+                        boats.push_back(bodyOf(agents[first + i], vehicle.id));
+                first += vehicle.units.size();
+            }
+            CHECK(overlaps(boats, 6.0f) == 0);
+        }
+        CHECK(world.count(WorldVehicles::Kind::Boat) == 0);
+    }
+}
+
+TEST_CASE("native autonomous trains finish their journeys after loading crowded railways") {
+    const auto* vfs = game();
+    if (!vfs) return;
+    for (const auto* path : {"addons/london/maps/london03/map.grid", "addons/paris/maps/paris03/map.grid",
+                            "addons/tokyo/maps/tokyo01/map.grid", "metro/maps/scenario01/map.grid", "metro/maps/scenario06/map.grid"}) {
+        if (!vfs->exists(path)) continue;
+        CAPTURE(path);
+        const auto city = City::load(*vfs, path);
+        Simulation original(*vfs, city, Simulation::Options{1, 0, false});
+        const auto count = original.world().count(WorldVehicles::Kind::PassengerTrain);
+        REQUIRE(count > 0);
+        const auto saved = GridMap::parse(original.saveMap().write());
+        const auto resumedCity = City::fromMap(*vfs, saved, ObjectCatalog::forMap(*vfs, path), path);
+        Simulation resumed(*vfs, resumedCity, Simulation::Options{1, 0, false});
+        auto& world = resumed.world();
+        REQUIRE(world.count(WorldVehicles::Kind::PassengerTrain) == count);
+        for (const auto& before : original.world().vehicles()) {
+            if (before.kind != WorldVehicles::Kind::PassengerTrain && before.kind != WorldVehicles::Kind::CargoTrain) continue;
+            const auto* after = world.find(before.id);
+            REQUIRE(after);
+            CHECK(after->s == doctest::Approx(before.s));
+            CHECK(after->speed == doctest::Approx(before.speed));
+            CHECK(after->units.size() == before.units.size());
+            CHECK(length(world.middle(*after) - original.world().middle(before)) < 0.01f);
+        }
+        world.setEnabled(false);
+        for (int t = 1; t <= 6000; ++t) {
+            world.step(0.1f);
+            if (t < 1800 || t % 600) continue;
+            std::vector<Agent> agents;
+            world.appendAgents(agents);
+            std::vector<Body> trains;
+            std::size_t first = 0;
+            for (const auto& vehicle : world.vehicles()) {
+                if (vehicle.kind == WorldVehicles::Kind::PassengerTrain || vehicle.kind == WorldVehicles::Kind::CargoTrain)
+                    for (std::size_t i = 0; i < vehicle.units.size(); ++i)
+                        trains.push_back(bodyOf(agents[first + i], vehicle.id));
+                first += vehicle.units.size();
+            }
+            CHECK(overlaps(trains, 2.0f) == 0);
+        }
+        CHECK(world.count(WorldVehicles::Kind::PassengerTrain) == 0);
+    }
+}
 
 TEST_CASE("vehicles do not run through each other") {
     const Vfs* vfs = game();

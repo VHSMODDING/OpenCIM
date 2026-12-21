@@ -98,6 +98,7 @@ public:
         float waiting = 0;     ///< seconds standing in the traffic, not at a stop
         bool tunnel = false;   ///< under the ground: moveTunnelSound instead of moveSound
         bool steady = false;   ///< not a vehicle (a fire): its engineSound as it is, whatever the speed
+        Visit siren = Visit::None; ///< emergency duty while responding, never on the return trip
     };
     const std::vector<VehicleSound>& vehicleSounds() const { return vehicleSounds_; }
     /// Something a vehicle's script has a sound for: its doors opening or
@@ -106,8 +107,20 @@ public:
         enum class Kind : std::uint8_t { DoorOpen, DoorClose, Bell } kind = Kind::DoorOpen;
         const ObjectDef* def = nullptr;
         Vec3 position;
+        std::uint32_t source = Traffic::kNone;
     };
     std::vector<SoundEvent> takeSoundEvents() { return std::exchange(soundEvents_, {}); }
+    /// A one-shot sound requested by a script on a grid object (e.g. a paid ticket).
+    struct ScriptSound {
+        ObjectDef::Sound sound;
+        Vec3 position;
+        std::uint32_t source = Traffic::kNone;
+        bool focused = false;
+        float pitch = 1;
+    };
+    void playSound(ScriptSound sound);
+    std::vector<ScriptSound> takeScriptSounds() { return std::exchange(scriptSounds_, {}); }
+    const std::string& region() const { return city_.location.region; }
     const RoadNetwork& network() const { return *network_; }
     /// The city's own trains and planes ($grid.vehicles).
     WorldVehicles& world() { return *world_; }
@@ -384,7 +397,7 @@ private:
     void restoreNativeDrivers(const std::vector<GridMap::NativeCitizen>& citizens);
     void restoreNativePassengers();
     void restoreNativeWalkers();
-    std::optional<VehicleMotion> nativeMotion(const GridMap::NativeVehicle& vehicle, std::uint32_t destination, float halt, RoadNetwork::Way way, std::uint32_t variety);
+    std::optional<VehicleMotion> nativeMotion(const GridMap::NativeVehicle& vehicle, std::uint32_t destination, float halt, RoadNetwork::Way way, std::uint32_t variety, bool recordedDestination = false);
     void restoreNativeLines();
     void restoreNativeWorld();
     bool nativeTrafficRestored_ = false;
@@ -496,6 +509,7 @@ private:
     std::vector<Agent> agents_;
     std::vector<VehicleSound> vehicleSounds_;
     std::vector<SoundEvent> soundEvents_;
+    std::vector<ScriptSound> scriptSounds_;
     std::unordered_set<std::uint32_t> belled_; ///< cars that rang coming in to their stop
     double clock_ = 0;                         ///< seconds simulated, for the loops of the vehicles' skeletons
     /// The skeletons' animations of the kinds that have one and none loaded yet.

@@ -75,8 +75,10 @@ Citizens::Citizens(const City& city, const CitizenRules& rules, const RoadNetwor
         b.placement = static_cast<std::uint32_t>(&p - city.placements.data());
         b.duties = p.def->places.duties;
         b.works = p.def->places.works;
+        b.homes = p.def->places.homes;
         b.barred = p.def->places.barred;
         const GridMap::Item& item = city.map.items[p.item];
+        b.timelineAdded = item.timelineAdded;
         b.cell = std::uint32_t(item.z) * city.map.width + item.x;
         b.open = p.def->places.open;
         b.period = p.def->places.period;
@@ -593,8 +595,48 @@ bool Citizens::restoreNativeCitizens(const std::vector<GridMap::NativeCitizen>& 
     return true;
 }
 
+void Citizens::populateTimelineHomes() {
+    if (std::none_of(buildings_.begin(), buildings_.end(), [](const Building& b) { return b.timelineAdded; })) return;
+    std::vector<std::array<std::size_t, kCitizenKinds>> occupancy(buildings_.size());
+    std::array<std::size_t, kCitizenKinds> population{}, capacity{};
+    std::array<std::vector<std::uint32_t>, kCitizenKinds> residents;
+    for (std::uint32_t id = 0; id < citizens_.size(); ++id) {
+        const auto& citizen = citizens_[id];
+        ++population[citizen.kind];
+        ++occupancy[citizen.home][citizen.kind];
+        if (!buildings_[citizen.home].timelineAdded) residents[citizen.kind].push_back(id);
+    }
+    for (const auto& building : buildings_)
+        for (std::size_t kind = 0; kind < kCitizenKinds; ++kind) capacity[kind] += building.homes[kind];
+
+    // At the beginning of a new scenario the timeline may have introduced
+    // residences absent from the older native population. Give the new
+    // buildings their proportional share of existing residents of each class.
+    // Identities, jobs and population stay intact; loading a saved game does
+    // not perform this redistribution.
+    for (std::uint32_t home = 0; home < buildings_.size(); ++home) {
+        if (!buildings_[home].timelineAdded) continue;
+        for (std::size_t kind = 0; kind < kCitizenKinds; ++kind) {
+            if (!capacity[kind]) continue;
+            const auto target = static_cast<std::size_t>(std::lround(
+                double(buildings_[home].homes[kind]) * population[kind] / capacity[kind]));
+            auto& pool = residents[kind];
+            while (occupancy[home][kind] < target && !pool.empty()) {
+                const auto at = random_.below(static_cast<std::uint32_t>(pool.size()));
+                auto& citizen = citizens_[pool[at]];
+                pool[at] = pool.back();
+                pool.pop_back();
+                --occupancy[citizen.home][kind];
+                citizen.home = home;
+                ++occupancy[home][kind];
+            }
+        }
+    }
+}
+
 void Citizens::resetNativeTraffic(bool redrawOwnership) {
     journeys_.clear(); used_.clear(); stopPoints_.clear();
+    if (redrawOwnership) populateTimelineHomes();
     const float previousShare = share_;
     if (redrawOwnership) owners_ = 0;
     for (auto& citizen : citizens_) {

@@ -44,6 +44,7 @@ struct GridMap {
         std::int16_t height = 0;
         std::uint32_t parent = 0;   ///< 1 + index of the item this one belongs to, 0 for none
         std::uint32_t flags = 0;
+        bool timelineAdded = false; ///< transient: introduced while advancing a map before a new scenario
 
         unsigned textureVariation() const { return flags & 3; }
         static constexpr std::uint32_t kPart = 0x2000000;

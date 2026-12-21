@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "app/Soundscape.h"
+#include "audio/Sirens.h"
+#include "audio/SpatialSound.h"
 
 #include "core/Log.h"
 
@@ -145,51 +147,100 @@ std::shared_ptr<const Mixer::Pcm> Soundscape::sound(const std::string& path) {
     return it->second;
 }
 
-void Soundscape::hearVehicles(Simulation* simulation, Vec3 eye, float yaw, float zoom, float simSeconds, bool underground) {
-    if (!stream_) return;
+void Soundscape::hearVehicles(Simulation* simulation, Vec3 eye, float yaw, float zoom, float simSeconds, bool underground,
+                              std::uint32_t focused, bool running) {
     const auto silence = [&] {
         for (auto& [id, h] : heard_)
             if (h.voice) mixer_.stop(h.voice);
         heard_.clear();
+        for (const ScriptVoice& voice : scriptVoices_) mixer_.stop(voice.voice);
+        scriptVoices_.clear();
     };
-    if (!simulation || !vehicles) {
+    if (!stream_ || !simulation || !vehicles || !running) {
         silence();
-        if (simulation) simulation->takeSoundEvents();
+        if (simulation) {
+            simulation->takeSoundEvents();
+            simulation->takeScriptSounds();
+        }
         return;
     }
     // FMOD as the engine sets it (set3DSettings 1, 1): full volume within the
     // sound's minDistance, then minDistance / distance; nothing past its
-    // maxDistance, where the engine does not start it (faded over the last
-    // tenth here, so that it does not stop short).
-    const Vec3 right{std::cos(yaw), 0, -std::sin(yaw)};
-    struct Gains { float left = 0, right = 0; };
-    const auto place = [&](const ObjectDef::Sound& snd, Vec3 at) -> std::optional<Gains> {
-        const Vec3 d = at - eye;
-        const float dist = length(d);
-        if (dist >= snd.maxDistance) return std::nullopt;
-        float g = snd.volume * std::min(1.0f, snd.minDistance / std::max(dist, 0.01f));
-        g *= std::clamp((snd.maxDistance - dist) / (snd.maxDistance * 0.1f), 0.0f, 1.0f);
-        const float flat = std::hypot(d.x, d.z);
-        const float side = flat > 0.01f ? std::clamp((d.x * right.x + d.z * right.z) / flat, -1.0f, 1.0f) : 0.0f;
-        const float angle = (side + 1) * kPi / 4;
-        return Gains{g * std::cos(angle) * 1.41421356f, g * std::sin(angle) * 1.41421356f};
+    // maxDistance, capped at 300 m (faded over the last tenth here, so
+    // that it does not stop short).
+    const auto place = [&](const ObjectDef::Sound& snd, Vec3 at, bool follow = false) {
+        return spatialGains(snd, at, eye, yaw, follow);
     };
+    const auto followed = [&](std::uint32_t id) { return id != Traffic::kNone && id == focused; };
+    const auto scriptPlace = [&](const Simulation::ScriptSound& event) {
+        const bool follow = followed(event.source) || (event.source == Traffic::kNone && event.focused);
+        return place(event.sound, event.position, follow);
+    };
+    // One payment cue per vehicle at a time, including at fast game speeds.
+    // Keep the most audible requests if many vehicles board simultaneously.
+    std::erase_if(scriptVoices_, [&](const ScriptVoice& voice) {
+        if (!mixer_.playing(voice.voice)) return true;
+        if (const auto g = scriptPlace(voice.event)) {
+            mixer_.set3d(voice.voice, g->left, g->right, voice.event.pitch);
+            return false;
+        }
+        mixer_.stop(voice.voice);
+        return true;
+    });
+    auto events = simulation->takeScriptSounds();
+    std::erase_if(events, [&](const auto& event) { return !scriptPlace(event); });
+    std::sort(events.begin(), events.end(), [&](const auto& a, const auto& b) {
+        if (followed(a.source) != followed(b.source)) return followed(a.source);
+        return length(a.position - eye) < length(b.position - eye);
+    });
+    constexpr std::size_t kScriptVoices = 8;
+    for (const auto& event : events) {
+        if (std::any_of(scriptVoices_.begin(), scriptVoices_.end(), [&](const ScriptVoice& voice) {
+            return event.source != Traffic::kNone && voice.event.source == event.source && voice.event.sound.path == event.sound.path;
+        })) continue;
+        if (scriptVoices_.size() >= kScriptVoices) {
+            if (!followed(event.source)) continue;
+            const auto other = std::find_if(scriptVoices_.begin(), scriptVoices_.end(), [&](const auto& voice) {
+                return !followed(voice.event.source);
+            });
+            if (other == scriptVoices_.end()) continue;
+            mixer_.stop(other->voice);
+            scriptVoices_.erase(other);
+        }
+        if (const auto g = scriptPlace(event)) {
+            const auto voice = mixer_.play3d(sound(event.sound.path), false, g->left, g->right, event.pitch);
+            if (voice) scriptVoices_.push_back({voice, event});
+        }
+    }
     for (const Simulation::SoundEvent& e : simulation->takeSoundEvents()) {
         const ObjectDef::Sound& snd = e.kind == Simulation::SoundEvent::Kind::DoorOpen ? e.def->doorOpenSound
                                       : e.kind == Simulation::SoundEvent::Kind::DoorClose ? e.def->doorCloseSound
                                                                                            : e.def->bellSound;
-        if (!snd.any() || zoom >= snd.maxDistance) continue;
-        if (const auto g = place(snd, e.position)) mixer_.play3d(sound(snd.path), false, g->left, g->right, 1);
+        const bool follow = followed(e.source);
+        if (!snd.any() || (!follow && zoom >= snd.maxDistance)) continue;
+        if (const auto g = place(snd, e.position, follow)) mixer_.play3d(sound(snd.path), false, g->left, g->right, 1);
     }
     for (auto& [id, h] : heard_) h.seen = false;
     // The loops of the nearest vehicles (FUN_1010e3f0): an engine, louder as
     // it accelerates and higher as it goes faster, or the wheels on rails,
     // which only sound when moving; under the ground their tunnel sound.
-    struct Wanted { const Simulation::VehicleSound* v; const ObjectDef::Sound* snd; Gains g; float pitch; };
+    struct Wanted {
+        std::uint64_t key;
+        const ObjectDef::Sound* snd;
+        SpatialGains g;
+        float pitch;
+        Visit siren = Visit::None;
+    };
     std::vector<Wanted> wanted;
+    static const ObjectDef::Sound sirenSound{"", 0.68f, 45, kWorldSoundDistance};
     for (const Simulation::VehicleSound& v : simulation->vehicleSounds()) {
-        if (underground && !v.tunnel) continue; // the underground view hears the tunnels only
+        const bool follow = followed(v.id);
+        if (underground && !v.tunnel && !follow) continue; // the underground view hears the tunnels only
         const ObjectDef& def = *v.def;
+        const std::uint64_t key = static_cast<std::uint64_t>(v.id) * 2;
+        if (v.siren != Visit::None)
+            if (const auto g = place(sirenSound, v.position, follow))
+                wanted.push_back({key + 1, &sirenSound, *g, 1, v.siren});
         const ObjectDef::Sound* snd = nullptr;
         float volume = 0, pitch = 1;
         if (v.steady) {
@@ -205,32 +256,43 @@ void Soundscape::hearVehicles(Simulation* simulation, Vec3 eye, float yaw, float
             pitch = std::min(1.0f, v.speed * 0.1f + 0.5f);
         }
         // The horn of someone stuck for more than 5 s, once in 50 s or so.
-        if (def.hornSound.any() && v.waiting > 5 && zoom < def.hornSound.maxDistance && random(0, 50) < simSeconds)
-            if (const auto g = place(def.hornSound, v.position)) mixer_.play3d(sound(def.hornSound.path), false, g->left, g->right, random(0.8f, 1.0f));
-        if (!snd || volume <= 0.001f || zoom >= snd->maxDistance) continue;
-        if (auto g = place(*snd, v.position)) {
+        if (def.hornSound.any() && v.waiting > 5 && (follow || zoom < def.hornSound.maxDistance) && random(0, 50) < simSeconds)
+            if (const auto g = place(def.hornSound, v.position, follow)) mixer_.play3d(sound(def.hornSound.path), false, g->left, g->right, random(0.8f, 1.0f));
+        if (!snd || volume <= 0.001f || (!follow && zoom >= snd->maxDistance)) continue;
+        if (auto g = place(*snd, v.position, follow)) {
             g->left *= volume;
             g->right *= volume;
-            wanted.push_back({&v, snd, *g, pitch});
+            wanted.push_back({key, snd, *g, pitch});
         }
     }
     constexpr std::size_t kLoops = 32; // the loudest
     if (wanted.size() > kLoops) {
         std::nth_element(wanted.begin(), wanted.begin() + kLoops, wanted.end(),
-                         [](const Wanted& a, const Wanted& b) { return a.g.left + a.g.right > b.g.left + b.g.right; });
+                         [&](const Wanted& a, const Wanted& b) {
+                             const bool aFollowed = followed(static_cast<std::uint32_t>(a.key / 2));
+                             const bool bFollowed = followed(static_cast<std::uint32_t>(b.key / 2));
+                             if (aFollowed != bFollowed) return aFollowed;
+                             return a.g.left + a.g.right > b.g.left + b.g.right;
+                         });
         wanted.resize(kLoops);
     }
     for (const Wanted& w : wanted) {
-        Heard& h = heard_[w.v->id];
+        std::shared_ptr<const Mixer::Pcm> pcm;
+        if (w.siren != Visit::None) {
+            const auto [it, added] = sirens_.try_emplace(std::make_pair(simulation->region(), w.siren));
+            if (added) it->second = emergencySiren(simulation->region(), w.siren);
+            pcm = it->second;
+        } else pcm = sound(w.snd->path);
+        Heard& h = heard_[w.key];
         h.seen = true;
         h.fading = false;
-        if (h.voice && h.playing != w.snd) {
+        if (h.voice && h.playing != pcm) {
             mixer_.stop(h.voice);
             h.voice = 0;
         }
         if (!h.voice) {
-            h.voice = mixer_.play3d(sound(w.snd->path), true, w.g.left, w.g.right, w.pitch);
-            h.playing = w.snd;
+            h.voice = mixer_.play3d(pcm, true, w.g.left, w.g.right, w.pitch);
+            h.playing = pcm;
         } else {
             mixer_.set3d(h.voice, w.g.left, w.g.right, w.pitch);
         }

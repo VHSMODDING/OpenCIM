@@ -122,6 +122,8 @@ In the game's interface, the controls are the original's (*Settings > Controls*)
 | Turn and tilt the free camera (option) | Right drag |
 | Toggle full screen | F11 |
 
+The game camera can zoom to 12 m from its target, allowing closer inspection of vehicles and streets.
+
 In OpenCiM's own viewer:
 
 | Action | Input |
@@ -160,10 +162,10 @@ Trams can use the map's rails, and rails can be laid along roads. Metro tracks c
 | Company finances | Calendar, ticket income, purchases, operating costs, loans, repairs and vehicle wear; partial implementation, with interface checks still needed |
 | Scenarios and campaign | Started from the game's menus with their briefing; cities grow with their timeline; every task starts and its condition is checked without a script error; 45 route objectives, seven line-count objectives, ten cash-balance objectives and additional fleet, modernization, wage, vehicle sale and Berlin final passenger-and-balance objectives have been completed in integration tests |
 | Map editor | New maps, buildings, props and markers, bulldozer, names, terrain, water, trees, roads, alleys, the railway, bridges, tunnels, the timeline and undo, saving, loading and playing a map |
-| Audio | Music and background ambience; no vehicle or building sounds yet |
+| Audio | Music, district and weather ambience, positional vehicle sounds, ticket payments and regional emergency sirens |
 | OpenCiM options | Off by default: free camera, day and night, seasons and weather, realistic capacities, boarding by every door, services traffic, realistic city and realistic time |
 | Original saved games | Partial import of native citizen identities, drivers, walkers, line vehicles and passengers; native autonomous trains, boats and aircraft are partially restored; unresolved motion remains |
-| Not yet implemented | Traffic lights, vehicle and building sounds, and full mod support |
+| Not yet implemented | Traffic lights, complete building sound support, and full mod support |
 
 OpenCiM's own saves retain the company, lines, operating hours, citizen identities and schedules, ongoing trips, parked vehicles, autonomous traffic, and service state through versioned extensions.
 

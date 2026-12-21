@@ -133,7 +133,7 @@ add_executable(opencim-cli src/cli/main.cpp)
 target_link_libraries(opencim-cli PRIVATE opencim_engine opencim_warnings)
 
 if(OPENCIM_BUILD_APP OR OPENCIM_BUILD_TESTS)
-  add_library(opencim_audio STATIC src/audio/Mixer.cpp)
+  add_library(opencim_audio STATIC src/audio/Mixer.cpp src/audio/Sirens.cpp)
   target_include_directories(opencim_audio SYSTEM PRIVATE ${miniaudio_SOURCE_DIR})
   target_link_libraries(opencim_audio PUBLIC opencim_engine PRIVATE opencim_warnings ${CMAKE_DL_LIBS})
   if(UNIX)

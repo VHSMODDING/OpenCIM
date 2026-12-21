@@ -126,6 +126,7 @@ public:
         item.height = ref.height;
         item.parent = parent ? *parent + 1 : 0;
         item.flags = ref.flags;
+        item.timelineAdded = true;
         const auto index = static_cast<std::uint32_t>(map_.items.size());
         map_.items.push_back(item);
         map_.labels.emplace_back();

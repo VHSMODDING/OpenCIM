@@ -95,7 +95,7 @@ Simulation::Simulation(const Vfs& vfs, const City& city, const Options& options)
         kinds_.push_back({def, {}, true});
     }
     // Everything the metro tools can build, with what it brings.
-    metro_ = std::make_unique<MetroLayout>(city);
+    metro_ = std::make_unique<MetroLayout>(city, &vfs);
     const auto addMetroKind = [&](const ObjectDef* def) {
         if (def && metroKinds_.try_emplace(def, static_cast<std::uint16_t>(kinds_.size())).second) kinds_.push_back({def, {}, true});
     };
@@ -633,7 +633,7 @@ void Simulation::restoreNativePassengers() {
 
 void Simulation::restoreNativeWalkers() {
     const auto& map = city_.map;
-    if (map.nativeWalkers.empty()) return;
+    if (map.nativeCitizens.empty() && map.nativeWalkers.empty()) return;
     std::unordered_map<std::string, std::uint16_t> models;
     for (std::size_t i = 0; i < pedestrians_->models().size(); ++i)
         models.try_emplace(walkerModel(static_cast<std::uint16_t>(i)), static_cast<std::uint16_t>(i));
@@ -643,6 +643,26 @@ void Simulation::restoreNativeWalkers() {
     std::size_t walking = 0, strollers = 0;
     for (std::uint32_t id = 0; id < map.nativeCitizens.size(); ++id) {
         auto record = map.nativeCitizens[id];
+        // A saved driver can already have parked, while still carrying the
+        // driving bit until the trip's final walk is initiated.
+        if ((record.flags & 0x3f0) == 0x20 && (record.flags & 0x100000)) {
+            const auto parked = citizens_->parkingPosition(id);
+            if (!parked || record.start == Citizens::kNowhere || record.target == Citizens::kNowhere) continue;
+            record.start = placement[record.start]; record.target = placement[record.target];
+            const auto trip = Citizens::nativeTrip(id, record);
+            if (!trip || record.start == Citizens::kNowhere || record.target == Citizens::kNowhere) continue;
+            SavedWalker saved; saved.trip = *trip; saved.kind = static_cast<std::uint8_t>(record.flags & 7);
+            saved.state = static_cast<std::uint8_t>(Citizens::State::FromCar);
+            if (!citizens_->restoreWalking(saved, false)) continue;
+            if (!pedestrians_->departSoon(id, saved.kind, *parked, city_.placements[record.target].position)) {
+                Pedestrians::Person arrival; arrival.citizen = id;
+                if (!pedestrians_->restoreWalk(arrival, 2)) continue;
+            }
+            citizens_->restoreWalking(saved);
+            ++walking;
+            if (record.walker && record.walker <= map.nativeWalkers.size()) referenced.insert(record.walker);
+            continue;
+        }
         if (!record.walker || record.walker > map.nativeWalkers.size() || !referenced.insert(record.walker).second) continue;
         const auto state = record.flags & 0x3f0;
         if ((state != 0x10 && state != 0x120 && state != 0x220) || record.start == Citizens::kNowhere || record.target == Citizens::kNowhere) continue;
@@ -752,26 +772,82 @@ void Simulation::resetNativeTraffic() {
 }
 
 std::optional<VehicleMotion> Simulation::nativeMotion(const GridMap::NativeVehicle& vehicle, std::uint32_t destination, float halt,
-                                                       RoadNetwork::Way way, std::uint32_t variety) {
-    if (destination == RoadNetwork::kNone) return std::nullopt;
+                                                       RoadNetwork::Way way, std::uint32_t variety, bool recordedDestination) {
+    if (destination == RoadNetwork::kNone && !recordedDestination) return std::nullopt;
     auto path = network_->resolveNativePath(vehicle, way);
+    std::optional<RoadNetwork::NativePath> continued;
+    if (!path && recordedDestination && std::isfinite(vehicle.distance) && vehicle.distance >= 0) {
+        // Native motion can be saved between crossing a segment boundary
+        // and advancing the route cursor. Resolve its recorded direction
+        // first, then carry the excess distance along the connected path.
+        auto record = vehicle;
+        record.distance = 0;
+        auto candidate = network_->resolveNativePath(record, way, RoadNetwork::kNone, true);
+        // Garage junctions may insert a short intermediate road segment
+        // between the saved rear reference and the original entrance.
+        if (!candidate && record.next) {
+            record.next = 0;
+            auto entrance = network_->resolveNativePath(record, way, RoadNetwork::kNone, true);
+            if (entrance) {
+                for (auto rear : network_->nativeTileSegments(vehicle.next)) {
+                    const auto bridge = network_->route(rear, entrance->segments[entrance->at], 0);
+                    if (bridge.size() < 2 || bridge.size() > 4) continue;
+                    float distance = 0;
+                    for (std::size_t i = 0; i + 1 < bridge.size(); ++i) distance += network_->segments()[bridge[i]].length;
+                    if (distance > 18) continue;
+                    entrance->segments.insert(entrance->segments.begin(), bridge.begin(), bridge.end() - 1);
+                    entrance->at += bridge.size() - 1;
+                    candidate = std::move(entrance);
+                    break;
+                }
+            }
+        }
+        if (candidate && candidate->segments.size() - candidate->at - 1 == vehicle.routeAhead.size()) {
+            float distance = vehicle.distance;
+            while (candidate->at + 1 < candidate->segments.size() && distance > network_->segments()[candidate->segments[candidate->at]].length) {
+                distance -= network_->segments()[candidate->segments[candidate->at]].length;
+                ++candidate->at;
+            }
+            if (distance <= network_->segments()[candidate->segments[candidate->at]].length + 0.1f) {
+                candidate->distance = std::min(distance, network_->segments()[candidate->segments[candidate->at]].length);
+                continued = std::move(candidate);
+                path = continued;
+            }
+        }
+    }
     if (!path && way == RoadNetwork::Air) {
         const auto& map = city_.map;
         path = network_->resolveNativeHelicopter(vehicle,
             {map.width * map.cellSize * 0.5f, 0, map.depth * map.cellSize * 0.5f}, destination);
     }
     if (!path) return std::nullopt;
-    auto route = network_->route(path->segments.back(), destination, variety);
-    while (route.empty() && path->segments.size() > path->at + 1) {
-        path->segments.pop_back();
+    std::vector<std::uint32_t> route;
+    bool usingRecorded = false;
+    if (destination != RoadNetwork::kNone) {
         route = network_->route(path->segments.back(), destination, variety);
+        while (route.empty() && path->segments.size() > path->at + 1) {
+            path->segments.pop_back();
+            route = network_->route(path->segments.back(), destination, variety);
+        }
+    }
+    if (route.empty() && recordedDestination) {
+        // A native private driver can be on a valid road route even when
+        // OpenCiM has no nearby road-access node for the destination building.
+        // Resume the entire saved forward path if no continuation can be found.
+        auto original = continued ? continued : network_->resolveNativePath(vehicle, way, RoadNetwork::kNone, true);
+        if (original && (continued || original->segments.size() - original->at - 1 == vehicle.routeAhead.size())) {
+            path = std::move(original);
+            route.push_back(path->segments.back());
+            usingRecorded = true;
+        }
     }
     if (route.empty()) return std::nullopt;
     VehicleMotion state;
-    for (auto segment : path->segments) state.path.push_back(traffic_->savedSegment(segment));
+    const auto planned = usingRecorded ? std::min(path->segments.size(), path->at + 13) : path->segments.size();
+    for (std::size_t i = 0; i < planned; ++i) state.path.push_back(traffic_->savedSegment(path->segments[i]));
     state.at = static_cast<std::uint32_t>(path->at);
     for (std::size_t i = path->at; i < path->segments.size(); ++i) state.route.push_back(traffic_->savedSegment(path->segments[i]));
-    state.planned = static_cast<std::uint32_t>(state.route.size());
+    state.planned = static_cast<std::uint32_t>(planned - path->at);
     for (std::size_t i = 1; i < route.size(); ++i) state.route.push_back(traffic_->savedSegment(route[i]));
     state.s = path->distance;
     state.speed = vehicle.speed * city_.map.cellSize;
@@ -864,14 +940,14 @@ void Simulation::restoreNativeDrivers(const std::vector<GridMap::NativeCitizen>&
     std::size_t driving = 0;
     for (std::uint32_t id = 0; id < citizens.size(); ++id) {
         const auto& record = citizens[id];
-        if ((record.flags & 0x3f0) != 0x20 || !record.vehicle || record.vehicle > vehicles.size()) continue;
+        if ((record.flags & 0x3f0) != 0x20 || (record.flags & 0x100000) || !record.vehicle || record.vehicle > vehicles.size()) continue;
         ++driving;
         if (used.contains(record.vehicle)) continue;
         const auto& vehicle = vehicles[record.vehicle - 1];
         const auto model = compositions.find(city_.map.nativeComposition(record.vehicle));
         const auto trip = Citizens::nativeTrip(id, record);
         if (model == compositions.end() || !trip || !citizens_->restoreDriving(*trip, model->second, -1, false)) continue;
-        const auto state = nativeMotion(vehicle, citizens_->roadAccess(record.target), 0, RoadNetwork::Road, record.id);
+        const auto state = nativeMotion(vehicle, citizens_->roadAccess(record.target), 0, RoadNetwork::Road, record.id, true);
         if (!state) continue;
         const auto& def = *kinds_[traffic_->models()[model->second].units.front().kind].def;
         const Vec3 tint = def.colorMap.empty() ? Vec3{1, 1, 1} : palettes_.pick(def.colorMap, id, 77);
@@ -1157,7 +1233,7 @@ void Simulation::dropStop(std::uint32_t site) {
 void Simulation::hideItem(std::uint32_t item) {
     if (itemGone_.size() < city_.map.items.size()) itemGone_.resize(city_.map.items.size());
     if (item >= itemGone_.size() || itemGone_[item]) return;
-    if (const auto place = standing(item); place && place->def->covers && !isTramTrack(*place->def)) groundChanges_.push_back({*place, false});
+    if (const auto place = standing(item); place && (place->def->covers || place->def->paved)) groundChanges_.push_back({*place, false});
     itemGone_[item] = true;
     removedItems_.push_back(item);
     if (const std::uint32_t at = itemPlacement_[item]; at != kNoItem) citizens_->removeBuilding(at);
@@ -1410,7 +1486,7 @@ void Simulation::build(const MetroLayout::Plan& plan) {
             LaidMetro& m = metroLaid_[id & ~MetroLayout::kLaid];
             if (m.laneCount) network_->removeLanes(m.firstLane, m.laneCount);
             m.removed = true;
-            if (m.place.def && m.place.def->covers) groundChanges_.push_back({m.place, false});
+            if (m.place.def && (m.place.def->covers || m.place.def->paved)) groundChanges_.push_back({m.place, false});
         } else {
             const auto [first, count] = network_->itemLanes(id);
             if (count) network_->removeLanes(first, count);
@@ -1434,7 +1510,7 @@ void Simulation::build(const MetroLayout::Plan& plan) {
             std::tie(m.firstLane, m.laneCount) = network_->addObject(*piece.def, metroLanes(*piece.def), m.place.position, m.place.yaw, city_.map.cellSize);
             if (piece.def->stop) platforms.push_back(ids[i] & ~MetroLayout::kLaid);
         }
-        if (piece.def->covers) groundChanges_.push_back({m.place, true});
+        if (piece.def->covers || piece.def->paved) groundChanges_.push_back({m.place, true});
         const std::uint32_t index = ids[i] & ~MetroLayout::kLaid;
         if (metroLaid_.size() <= index) metroLaid_.resize(index + 1);
         metroLaid_[index] = m;
@@ -2020,8 +2096,13 @@ void Simulation::step(float seconds) {
         if (!paying_ || b.alreadyPaid) continue;
         const Transit::Line* l = transit_->line(b.line);
         if (!l || b.vehicle >= l->vehicles.size()) continue;
-        const int transport = transit_->types()[l->vehicles[b.vehicle].type].transport;
-        transit_->credit(b, company_.board(static_cast<Citizen>(std::min<std::uint8_t>(b.kind, kCitizenKinds - 1)), transport));
+        const Transit::Vehicle& vehicle = l->vehicles[b.vehicle];
+        const int transport = transit_->types()[vehicle.type].transport;
+        const Money paid = company_.board(static_cast<Citizen>(std::min<std::uint8_t>(b.kind, kCitizenKinds - 1)), transport);
+        transit_->credit(b, paid);
+        if (paid > 0)
+            if (const auto at = vehiclePlace(vehicle.car))
+                playSound({{"metro/sounds/2. Menu button click positive1 (long).wav", 0.6f, 50, 300}, at->first, vehicle.car});
     }
     for (const Transit::Breakdown& b : transit_->takeBreakdowns()) {
         const Transit::Line* l = transit_->line(b.line);
@@ -2092,7 +2173,7 @@ void Simulation::hearVehicles() {
         if (!(v.id & 0x80000000u)) byCar.emplace(v.id, &v);
     for (const Transit::DoorEvent& e : transit_->takeDoorEvents())
         if (const auto it = byCar.find(e.car); it != byCar.end())
-            soundEvents_.push_back({e.closing ? SoundEvent::Kind::DoorClose : SoundEvent::Kind::DoorOpen, it->second->def, it->second->position});
+            soundEvents_.push_back({e.closing ? SoundEvent::Kind::DoorClose : SoundEvent::Kind::DoorOpen, it->second->def, it->second->position, e.car});
     // The bell rings as a vehicle comes in to its stop: the engine rings it
     // 8 path nodes before (FUN_101152a0), taken here as 8 cells.
     const float bellAt = 8 * city_.map.cellSize;
@@ -2109,10 +2190,24 @@ void Simulation::hearVehicles() {
             if (!car || it == byCar.end() || !it->second->def->bellSound.any() || car->planned < car->route.size() || car->path.empty()) continue;
             float left = car->halt - car->s;
             for (std::size_t i = car->at; i + 1 < car->path.size(); ++i) left += network_->segments()[car->path[i]].length;
-            if (left < bellAt && belled_.insert(v.car).second) soundEvents_.push_back({SoundEvent::Kind::Bell, it->second->def, it->second->position});
+            if (left < bellAt && belled_.insert(v.car).second) soundEvents_.push_back({SoundEvent::Kind::Bell, it->second->def, it->second->position, v.car});
         }
     // Keep only the last few seconds of a long pause.
     if (soundEvents_.size() > 256) soundEvents_.erase(soundEvents_.begin(), soundEvents_.end() - 256);
+}
+
+void Simulation::playSound(ScriptSound sound) {
+    if (!sound.sound.any() || sound.sound.volume <= 0 || sound.sound.maxDistance <= 0) return;
+    // Several passengers can pay the same vehicle during one simulation step.
+    if (sound.source != Traffic::kNone) {
+        const auto same = [&](const ScriptSound& s) { return s.source == sound.source && s.sound.path == sound.sound.path; };
+        if (auto it = std::find_if(scriptSounds_.begin(), scriptSounds_.end(), same); it != scriptSounds_.end()) {
+            *it = std::move(sound);
+            return;
+        }
+    }
+    if (scriptSounds_.size() >= 256) scriptSounds_.erase(scriptSounds_.begin());
+    scriptSounds_.push_back(std::move(sound));
 }
 
 Simulation::Happened Simulation::takeHappened() { return std::exchange(happened_, {}); }
@@ -2243,7 +2338,7 @@ void Simulation::collectAgents() {
             lineCars.insert(v.car);
             if (const auto d = Transit::doors(v)) standing.emplace(v.car, Standing{*d, v.stop});
         }
-    const auto sound = [&](std::uint32_t id, std::size_t first, float speed, float load, float waiting) {
+    const auto sound = [&](std::uint32_t id, std::size_t first, float speed, float load, float waiting, Visit siren) {
         if (first >= agents_.size()) return;
         const ObjectDef* def = kinds_[agents_[first].kind].def;
         if (!def) return;
@@ -2251,7 +2346,7 @@ void Simulation::collectAgents() {
         for (std::size_t i = first; i < agents_.size(); ++i) middle = middle + agents_[i].position;
         middle = middle * (1.0f / static_cast<float>(agents_.size() - first));
         const bool tunnel = middle.y < city_.groundHeight(middle.x, middle.z) - 3; // the engine reads its lane's tunnel flag
-        vehicleSounds_.push_back({id, def, middle, speed, load, waiting, tunnel});
+        vehicleSounds_.push_back({id, def, middle, speed, load, waiting, tunnel, false, siren});
     };
     for (const auto& c : traffic_->cars()) {
         const std::size_t first = agents_.size();
@@ -2275,7 +2370,21 @@ void Simulation::collectAgents() {
             const int set = openSet(c, a, motion);
             a.frame = VehicleAnimation::doorFrame(set, it->second.doors.closing, it->second.doors.fraction);
         }
-        sound(c.id, first, c.speed, c.load, lineCars.count(c.id) && c.halted ? 0 : c.waiting);
+        Visit siren = Visit::None;
+        if (c.emergencyService && c.emergency) {
+            if (!c.halted) {
+                const auto service = std::find_if(serviceModels_.begin(), serviceModels_.end(),
+                    [&](const ServiceModel& m) { return m.model == c.model; });
+                if (service != serviceModels_.end()) siren = service->duty;
+                else if (std::any_of(fireEngines_.begin(), fireEngines_.end(),
+                    [&](const auto& model) { return model.first == c.model; })) siren = Visit::Fire;
+            } else if (std::any_of(fires_.begin(), fires_.end(), [&](const Fire& fire) {
+                // The original fire mode spawns engines at the scene.
+                return !fire.dispatched && fire.age < 4 &&
+                    std::find(fire.engines.begin(), fire.engines.end(), c.id) != fire.engines.end();
+            })) siren = Visit::Fire;
+        }
+        sound(c.id, first, c.speed, c.load, lineCars.count(c.id) && c.halted ? 0 : c.waiting, siren);
     }
     {
         const std::size_t before = agents_.size();

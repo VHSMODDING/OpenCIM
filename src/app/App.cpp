@@ -381,7 +381,7 @@ void App::clampCamera() {
     camera_.pitch = std::clamp(camera_.pitch, kMinPitch, kMaxPitch);
     if (city_) {
         const bool classic = mode_ == Mode::Classic; // limits from the game's engine.script
-        camera_.distance = std::clamp(camera_.distance, classic ? 30.0f : 8.0f, classic ? 310.0f : 3000.0f);
+        camera_.distance = std::clamp(camera_.distance, classic ? 12.0f : 4.0f, classic ? 310.0f : 3000.0f);
         camera_.farPlane = classic ? 600.0f : std::max(4000.0f, camera_.distance * 3);
         if (!classic && camera_.distance > 300.0f) {
             const float diagonal = std::hypot(static_cast<float>(city_->map.width), static_cast<float>(city_->map.depth)) * city_->map.cellSize;
@@ -719,8 +719,9 @@ bool App::drawUiScene(int pixelsW, int pixelsH, float seconds) {
     render_.underground = false;
     uiCityDrawn_ = true;
     if (sound_) {
-        sound_->hearVehicles(grid->timeSpeed() > 0 ? grid->simulation() : nullptr, camera.eye(), camera.yaw, camera.distance,
-                             sinceLast * static_cast<float>(grid->timeSpeed()), grid->underground());
+        sound_->hearVehicles(grid->simulation(), camera.eye(), camera.yaw, camera.distance,
+                             sinceLast * static_cast<float>(grid->timeSpeed()), grid->underground(),
+                             grid->focusedSoundVehicle(), grid->timeSpeed() > 0 && ui_->soundsEnabled());
         const bool weather = remastered_.weather != RemasteredSettings::WeatherOff && !grid->underground();
         sound_->weather(weather ? &weather_.sky() : nullptr, weather_.takeStrike(), sinceLast);
     }
@@ -1298,6 +1299,10 @@ int App::takeScreenshot() {
             else log::info("rails: " + std::to_string(simulation_->railPieces()) + " pieces");
         }
         for (const std::string& order : options_.metro) buildMetro(order);
+        // What was just built may bring models the renderer has not had yet.
+        std::vector<CityRenderer::AgentKind> kinds;
+        for (const Simulation::Kind& k : simulation_->kinds()) kinds.push_back({k.def, k.walk ? &*k.walk : nullptr, k.fixed, k.motion.get()});
+        renderer_->setAgentKinds(kinds);
         for (int i = 0; i < options_.simulate; ++i) simulation_->update(1);
         showAgents();
         if (options_.hour >= 0) {
@@ -1390,6 +1395,7 @@ int App::run() {
             SDL_GetWindowSizeInPixels(window_, &pw, &ph);
             adjustRenderScale(elapsed, uiCityDrawn_);
             const bool scene = drawUiScene(pw, ph, static_cast<float>(now % 1'000'000'000'000ull) * 1e-9f);
+            if (!scene && sound_) sound_->hearVehicles(nullptr, {}, 0, 0, 0, false);
             drawSceneShots();
             uiRenderer_->draw(*ui_, ui_->width(), ui_->height(), pw, ph, !scene);
             SDL_GL_SwapWindow(window_);
@@ -1420,7 +1426,8 @@ int App::run() {
         updateLight(elapsed);
         if (sound_) {
             sound_->update(city_ ? &*city_ : nullptr, speed_ > 0 ? simulation_.get() : nullptr, camera_.target, camera_.yaw, camera_.distance);
-            sound_->hearVehicles(speed_ > 0 ? simulation_.get() : nullptr, camera_.eye(), camera_.yaw, camera_.distance, elapsed * static_cast<float>(speed_), render_.underground);
+            sound_->hearVehicles(simulation_.get(), camera_.eye(), camera_.yaw, camera_.distance,
+                                 elapsed * static_cast<float>(speed_), render_.underground, Traffic::kNone, speed_ > 0);
             const bool weather = city_ && remastered_.weather != RemasteredSettings::WeatherOff && !render_.underground;
             sound_->weather(weather ? &weather_.sky() : nullptr, weather_.takeStrike(), static_cast<float>(elapsed));
         }

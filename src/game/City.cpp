@@ -4,58 +4,47 @@
 #include "core/Log.h"
 #include "core/Text.h"
 #include "game/Palettes.h"
+#include "sim/Metro.h"
 
 #include <set>
 
 namespace ocim {
 namespace {
 
-/// Visits the triangles of the cells under an object: cell x, z, triangle.
-/// Returns the cells looked at: first x and z, then those after the last.
+/// Visits the exact grid quarters covered by an object's placement. The same
+/// rotated shape is used for the construction tool's collision checks.
 std::array<std::uint32_t, 4> under(const GridMap& map, const Placement& p, auto&& visit) {
     const ObjectDef& def = *p.def;
-    const float step = def.generatedDiagonal ? 1.41421356f : 1.0f;
-    const float halfW = static_cast<float>(def.width) * step / 2, halfL = static_cast<float>(def.length) * step / 2;
-    const float cx = p.position.x / map.cellSize, cz = p.position.z / map.cellSize;
-    const float radius = std::sqrt(halfW * halfW + halfL * halfL);
-    const float c = std::cos(p.yaw), s = std::sin(p.yaw);
-    const auto clampTo = [](float v, std::uint32_t n) { return static_cast<std::uint32_t>(std::clamp(v, 0.0f, static_cast<float>(n))); };
-    constexpr float kCentroid[4][2] = {{0.5f, 0.17f}, {0.83f, 0.5f}, {0.5f, 0.83f}, {0.17f, 0.5f}};
-
-    const std::array<std::uint32_t, 4> cells{clampTo(cx - radius, map.width), clampTo(cz - radius, map.depth), clampTo(cx + radius + 1, map.width),
-                                             clampTo(cz + radius + 1, map.depth)};
+    const GridMap::Item item = itemOf(p, map.cellSize);
+    const bool swap = item.rotation & 1;
+    const int w = swap ? def.gridLength : def.gridWidth;
+    const int l = swap ? def.gridWidth : def.gridLength;
+    const std::uint32_t shape = turnDiagonals(def.diagonals, item.rotation);
+    const std::array<std::uint32_t, 4> cells{std::min<std::uint32_t>(item.x, map.width), std::min<std::uint32_t>(item.z, map.depth),
+        std::min<std::uint32_t>(item.x + w, map.width), std::min<std::uint32_t>(item.z + l, map.depth)};
     for (std::uint32_t z = cells[1]; z < cells[3]; ++z)
-        for (std::uint32_t x = cells[0]; x < cells[2]; ++x)
-            for (unsigned q = 0; q < 4; ++q) {
-                const float dx = static_cast<float>(x) + kCentroid[q][0] - cx, dz = static_cast<float>(z) + kCentroid[q][1] - cz;
-                const float u = std::abs(dx * c - dz * s), v = std::abs(dx * s + dz * c);
-                if (u < halfW && v < halfL && (!def.hasDiagonalShape || def.generatedDiagonal || u + v < std::max(halfW, halfL))) visit(x, z, q);
-            }
+        for (std::uint32_t x = cells[0]; x < cells[2]; ++x) {
+            const unsigned mask = cellShape(shape, def.concave, w, l, static_cast<int>(x) - item.x, static_cast<int>(z) - item.z) >> 8;
+            for (unsigned q = 0; q < 4; ++q)
+                if (mask & (1u << q)) visit(x, z, q);
+        }
     return cells;
 }
 
-/// Marks the covered triangles under a paved building.
-void pave(const GridMap& map, std::vector<std::uint8_t>& mask, const Placement& p) {
+/// A paved object can have holes in its mesh, notably the metro stairs.
+bool pavesAt(const GridMap& map, const Placement& p, std::uint32_t x, std::uint32_t z, unsigned q) {
     const ObjectDef& def = *p.def;
-    const bool masked = !def.groundMask.empty() && !def.generatedDiagonal;
+    if (!def.paved) return false;
+    if (def.groundMask.empty() || def.generatedDiagonal) return true;
     const float c = std::cos(p.yaw), s = std::sin(p.yaw);
     constexpr float kCentroid[4][2] = {{0.5f, 0.17f}, {0.83f, 0.5f}, {0.5f, 0.83f}, {0.17f, 0.5f}};
-    under(map, p, [&](std::uint32_t x, std::uint32_t z, unsigned q) {
-        if (!(map.cell(x, z).coverMask() >> q & 1)) return;
-        if (masked) {
-            // Where the item's mask leaves the ground open, no pavement: the
-            // stairs' well shows (the mesh's own steps).
-            const float dx = static_cast<float>(x) + kCentroid[q][0] - p.position.x / map.cellSize;
-            const float dz = static_cast<float>(z) + kCentroid[q][1] - p.position.z / map.cellSize;
-            const float u = dx * c - dz * s, v = dx * s + dz * c; // the model's x and z, in cells
-            const int px = static_cast<int>((static_cast<float>(def.width) / 2 - u) / static_cast<float>(def.width) * static_cast<float>(def.groundMaskWidth));
-            const int pz = static_cast<int>((v + static_cast<float>(def.length) / 2) / static_cast<float>(def.length) * static_cast<float>(def.groundMaskHeight));
-            if (px >= 0 && pz >= 0 && px < def.groundMaskWidth && pz < def.groundMaskHeight &&
-                def.groundMask[static_cast<std::size_t>(pz * def.groundMaskWidth + px)] == 0)
-                return;
-        }
-        mask[std::size_t(z) * map.width + x] |= static_cast<std::uint8_t>(1u << q);
-    });
+    const float dx = static_cast<float>(x) + kCentroid[q][0] - p.position.x / map.cellSize;
+    const float dz = static_cast<float>(z) + kCentroid[q][1] - p.position.z / map.cellSize;
+    const float u = dx * c - dz * s, v = dx * s + dz * c;
+    const int px = static_cast<int>((static_cast<float>(def.width) / 2 - u) / static_cast<float>(def.width) * static_cast<float>(def.groundMaskWidth));
+    const int pz = static_cast<int>((v + static_cast<float>(def.length) / 2) / static_cast<float>(def.length) * static_cast<float>(def.groundMaskHeight));
+    return px < 0 || pz < 0 || px >= def.groundMaskWidth || pz >= def.groundMaskHeight ||
+           def.groundMask[static_cast<std::size_t>(pz * def.groundMaskWidth + px)] != 0;
 }
 
 } // namespace
@@ -166,6 +155,12 @@ City City::build(GridMap gridMap, ObjectCatalog objects, const Vfs& vfs, std::st
     static std::uint64_t loaded = 0;
     city.serial = ++loaded;
     city.pavedMask.assign(city.map.cells.size(), 0);
+    city.coverCounts_.resize(city.map.cells.size());
+    city.pavementCounts_.resize(city.map.cells.size());
+    // A timeline can change the items of a saved map without updating its
+    // original cover bits. Rebuild those bits from the actual objects so
+    // demolished buildings cannot leave sky-coloured holes in the ground.
+    for (auto& cell : city.map.cells) cell.attributes &= static_cast<std::uint16_t>(~0xF00u);
 
     city.location = Location::load(vfs, mapPath, city.catalog.location());
 
@@ -186,10 +181,11 @@ City City::build(GridMap gridMap, ObjectCatalog objects, const Vfs& vfs, std::st
         if (def->type == "GRID_ITEM_MARKER") continue; // editor aid
         Placement p = placeItem(item, *def, city.map.cellSize);
         if (!def->colorMap.empty()) p.tint = palettes.pick(def->colorMap, item.x, item.z);
-        if (def->paved) pave(city.map, city.pavedMask, p);
         p.item = itemIndex;
+        city.cover(p, true);
         city.placements.push_back(p);
     }
+    city.changedCells.clear(); // the complete terrain is uploaded at load
     if (city.unresolved) {
         std::string list;
         for (const std::string& name : missing) list += " " + name;
@@ -201,14 +197,26 @@ City City::build(GridMap gridMap, ObjectCatalog objects, const Vfs& vfs, std::st
 }
 
 void City::cover(const Placement& p, bool covered) {
-    if (!p.def->covers) return;
+    if (!p.def->covers && !p.def->paved) return;
     changedCells.push_back(under(map, p, [&](std::uint32_t x, std::uint32_t z, unsigned q) {
         const std::size_t i = std::size_t(z) * map.width + x;
+        const auto adjust = [covered](std::uint16_t& count) {
+            if (covered) ++count;
+            else if (count) --count;
+        };
+        if (p.def->covers) adjust(coverCounts_[i][q]);
+        if (pavesAt(map, p, x, z, q)) adjust(pavementCounts_[i][q]);
         const auto bit = static_cast<std::uint16_t>(0x100u << q);
-        map.cells[i].attributes = static_cast<std::uint16_t>(covered ? map.cells[i].attributes | bit : map.cells[i].attributes & ~bit);
-        pavedMask[i] &= static_cast<std::uint8_t>(~(1u << q));
+        const auto pavementBit = static_cast<std::uint8_t>(1u << q);
+        if (coverCounts_[i][q]) {
+            map.cells[i].attributes |= bit;
+            if (pavementCounts_[i][q]) pavedMask[i] |= pavementBit;
+            else pavedMask[i] &= static_cast<std::uint8_t>(~pavementBit);
+        } else {
+            map.cells[i].attributes &= static_cast<std::uint16_t>(~bit);
+            pavedMask[i] &= static_cast<std::uint8_t>(~pavementBit);
+        }
     }));
-    if (covered && p.def->paved) pave(map, pavedMask, p);
 }
 
 float City::groundHeight(float x, float z) const {

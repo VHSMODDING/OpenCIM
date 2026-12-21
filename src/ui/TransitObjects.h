@@ -26,6 +26,9 @@ public:
     Value get(script::Interpreter& in, const std::string& name) override;
     /// Where it is, in OpenCiM's coordinates; none when it is not on the map.
     virtual std::optional<Vec3> place() const { return std::nullopt; }
+    /// The sound source in Simulation::vehicleSounds(), if this is a vehicle.
+    virtual std::uint32_t soundSource() const { return Traffic::kNone; }
+    bool forceSounds() const;
     /// Name of its type (getModel), or "".
     virtual std::string model() const { return {}; }
     /// Is this a member of its own, besides those of every object?
@@ -70,6 +73,7 @@ public:
     bool call(script::Interpreter& in, const std::string& name, const std::vector<Value>& args, Value& result) override;
     void destroy() override;
     std::optional<Vec3> place() const override;
+    std::uint32_t soundSource() const override;
     std::string model() const override;
     bool has(const std::string& member) const override;
     /// Tells the scripts what changed since the last time: on the road or
@@ -142,6 +146,7 @@ public:
     Value get(script::Interpreter& in, const std::string& name) override;
     bool call(script::Interpreter& in, const std::string& name, const std::vector<Value>& args, Value& result) override;
     std::optional<Vec3> place() const override;
+    std::uint32_t soundSource() const override { return id; }
     std::string model() const override;
     bool has(const std::string& member) const override { return member == "isVehicle" || GridThing::has(member); }
     std::uint32_t id, driver;
@@ -158,6 +163,7 @@ public:
     Value get(script::Interpreter& in, const std::string& name) override;
     bool call(script::Interpreter& in, const std::string& name, const std::vector<Value>& args, Value& result) override;
     std::optional<Vec3> place() const override;
+    std::uint32_t soundSource() const override { return 0x80000000u | id; }
     std::string model() const override;
     bool has(const std::string& member) const override { return member == "isVehicle" || GridThing::has(member); }
     std::uint32_t id;

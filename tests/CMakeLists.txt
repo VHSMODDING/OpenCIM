@@ -10,7 +10,8 @@ add_executable(opencim-tests
   test_simulation.cpp
   test_steam.cpp
   test_transit.cpp
-  test_ui.cpp)
+  test_ui.cpp
+  test_conflicts.cpp)
 target_link_libraries(opencim-tests PRIVATE opencim_engine opencim_audio opencim_warnings doctest::doctest)
 
 # Synthetic data only: runs anywhere.

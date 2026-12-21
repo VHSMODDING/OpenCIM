@@ -6,6 +6,7 @@
 #include "core/Paths.h"
 #include "core/Text.h"
 #include "game/Weather.h"
+#include "game/VehicleAvailability.h"
 #include "script/Library.h"
 #include "script/StateMachine.h"
 #include "ui/Clock.h"
@@ -306,7 +307,7 @@ function opencim_bindObjectivePin($pin) {
         }
         return script;
     }
-    return vfs_.readText(path);
+    return correctVehicleAvailability(path, vfs_.readText(path));
 }
 
 bool UiEngine::writeFile(const std::string& pathIn, const std::string& text, bool append) {

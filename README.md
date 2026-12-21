@@ -54,7 +54,7 @@ The [development journal](port-project.md) records the work as it progresses.
 | macOS 15 Sequoia or later, Intel | `OpenCiM-0.9.5-macOS-Intel.zip` | x86-64 build, tests and rendering verified under Rosetta |
 | Linux, SteamOS, Steam Deck | `OpenCiM-0.9.5-Linux-x64.tar.gz` | Linux build workflow configured; runtime verification pending |
 
-Version **0.9.5** is being prepared. The 24-tram throughput regression still blocks publication (see [release validation](docs/RELEASE-0.9.5.md)). The download link points to the latest published release. Package names above describe the planned release. See [COMPATIBILITY.md](COMPATIBILITY.md) for tested features and known differences from the original.
+Version **0.9.5** includes a known limitation with tram throughput at heavily loaded junctions. See [release validation](docs/RELEASE-0.9.5.md) and [COMPATIBILITY.md](COMPATIBILITY.md) for validation results and known differences from the original.
 
 ## Requirements
 

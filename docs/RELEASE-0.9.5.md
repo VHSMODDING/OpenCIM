@@ -1,9 +1,9 @@
-# Validation de la préparation 0.9.5
+# Validation 0.9.5
 
-État : **publication bloquée par le débit des tramways**. Les archives locales
-sont des paquets de validation ; elles ne constituent pas une version stable
-publiée. Le lien de téléchargement du README reste celui de la dernière
-version effectivement publiée.
+État : **version 0.9.5 avec une limitation connue du débit des
+tramways**, signalée dans les notes de version. Ce défaut n'est pas résolu.
+Les résultats ci-dessous distinguent les contrôles réussis et les limites
+encore présentes.
 
 ## Tramways
 
@@ -22,10 +22,12 @@ distances minimale et maximale pour faciliter la reproduction.
 ## Vérifications
 
 - Compilation macOS Apple Silicon et Intel avec `OPENCIM_WERROR=ON` : réussie.
-- Tests unitaires Apple Silicon : 165 cas, 133 274 assertions, sans échec.
-- Tests unitaires Intel sous Rosetta : 165 cas, 133 274 assertions, sans échec.
-- Suite complète avec les fichiers installés : quatre lots disjoints de tests
-  d’installation sur le même exécutable final ; validation en cours.
+- Tests unitaires Apple Silicon du 22 décembre : 173 cas, 158 119 assertions, sans échec.
+- Dernière préparation Intel sous Rosetta : 165 cas, 133 274 assertions, sans échec ; la nouvelle révision est à valider par le workflow.
+- Tests ciblés avec les fichiers installés : disponibilité du TTS au
+  1er janvier 1980 et exécution dans l’interface, 2 cas et 93 assertions réussis.
+  La suite complète d’installation ne passe pas encore : le test de débit
+  des tramways conserve les deux échecs décrits ci-dessous.
 - Paquets macOS extraits : signature ad hoc vérifiée, CLI et rendu de Berlin
   testés sur Apple Silicon et Intel sous Rosetta ; contenu chargé depuis les
   ressources du paquet, avec les fichiers originaux de l’installation Steam.
@@ -51,13 +53,14 @@ OpenCiM et la matrice de compatibilité sont inclus.
 
 Les paquets officiels macOS, Windows et Linux sont produits par
 `.github/workflows/release.yml`, qui inclut également la matrice de
-compatibilité. Aucun tag ni aucune publication n'est déclenché par cette
-préparation locale.
+compatibilité. Le workflow est déclenché par le tag publié pour la release.
 
-## Conditions de publication
+## Contrôles restant à terminer
 
 - Corriger le débit des vingt-quatre trams sans diminuer les seuils existants.
+  La reproduction du 21 décembre confirme encore deux trams sous 2 500 m
+  (2 028,49 m et 2 109,44 m), zéro contact et 13,37 m/s de moyenne automobile.
 - Passer la suite complète sur le même état du code que les exécutables.
 - Vérifier les archives finales et les installations sur les plateformes
   annoncées ; signer et notariser les paquets macOS officiels.
-- Mettre à jour ce relevé et les notes avant de publier le tag 0.9.5.
+- Compléter ce relevé avec les résultats des plateformes de publication.

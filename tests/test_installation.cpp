@@ -4387,6 +4387,7 @@ TEST_CASE("clicking a blinking objective icon opens the current objectives") {
         run(40);
         REQUIRE(engine.act("click:Play"));
         run(3);
+        CHECK(eval("MAIN.$level.getPlayerVehicles()[\"xparis-tram02\"][\"startDate\"]").toInt() == ui::dayOfDate(1980, 1, 1));
         engine.setDisplayCutout({630, 810, 38});
         run(0.1);
         CHECK(eval("MAIN.$moneybar.$bg.left + MAIN.$moneybar.$bg.width").toFloat() <= 630);
@@ -6704,6 +6705,32 @@ TEST_CASE("the steam cabin glass maps to the cab and its rear opens onto the bac
     CHECK(backhead>1.1f);
     CHECK(backhead<1.3f);
     CHECK(model.boundsMax.z-backhead>1.3f);
+}
+
+TEST_CASE("the Paris TTS tram goes on sale in 1980 rather than 1920") {
+    Vfs* vfs = game();
+    if (!vfs || !vfs->exists("addons/paris/scripts/environment.script")) return;
+    const City city = City::load(*vfs, "metro/maps/berlin.grid");
+    const auto& vehicles = city.catalog.playerVehicles();
+    const auto tts = std::find_if(vehicles.begin(), vehicles.end(), [](const auto& v) { return v.name == "xparis-tram02"; });
+    const auto other = std::find_if(vehicles.begin(), vehicles.end(), [](const auto& v) { return v.name == "xparis-tram01"; });
+    REQUIRE(tts != vehicles.end());
+    REQUIRE(other != vehicles.end());
+    CHECK(tts->from == 1980);
+    CHECK(other->from == 1920);
+    REQUIRE(city.catalog.find(tts->name));
+    CHECK(city.catalog.find(tts->name)->displayName == "$vehicle_parisTram01");
+    Simulation simulation(*vfs, city);
+    const auto& types = simulation.transit().types();
+    const auto type = std::find_if(types.begin(), types.end(), [](const auto& t) { return t.name == "xparis-tram02"; });
+    REQUIRE(type != types.end());
+    const auto index = static_cast<std::uint16_t>(type - types.begin());
+    for (const int year : {1920, 1979}) {
+        simulation.company().setDay(ui::dayOfDate(year, 12, 31));
+        CHECK_FALSE(simulation.onSale(index));
+    }
+    simulation.company().setDay(ui::dayOfDate(1980, 1, 1));
+    CHECK(simulation.onSale(index));
 }
 
 TEST_SUITE_END();

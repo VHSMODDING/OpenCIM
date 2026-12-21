@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "game/ObjectCatalog.h"
+#include "game/VehicleAvailability.h"
 
 #include "core/Log.h"
 #include "core/Text.h"
@@ -608,7 +609,7 @@ void ObjectCatalog::addAllLocations(const Vfs& vfs) {
 }
 
 void ObjectCatalog::loadEnvironment(const Vfs& vfs, const std::string& scriptPath) {
-    for (const ScriptCall& call : scanCalls(vfs.readText(scriptPath))) {
+    for (const ScriptCall& call : scanCalls(correctVehicleAvailability(scriptPath, vfs.readText(scriptPath)))) {
         if (call.function == "loadGridObject") {
             const std::string name = stringArg(call, 0), mesh = stringArg(call, 1);
             if (name.empty() || mesh.empty()) continue;

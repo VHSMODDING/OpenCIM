@@ -1,5 +1,7 @@
 ## OpenCiM 0.9.5
 
+Preparation only: publication is blocked by the Berlin 24-tram throughput regression. See `docs/RELEASE-0.9.5.md` for validation results and remaining platform checks.
+
 Stabilisation of traffic, save continuity and compatibility with the original game.
 
 - Shared water-path reservations for city ships and passenger boats, including busy docks, bends and continuation after saving and loading.

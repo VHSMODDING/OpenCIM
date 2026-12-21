@@ -95,3 +95,12 @@ ctest --test-dir build --output-on-failure
   or to the placement of objects.
 
 Add a test with each fix. Build once with `-DOPENCIM_WERROR=ON` before you open a pull request.
+
+### Local macOS packages
+
+After building, run `bash scripts/package-macos.sh build` (or pass the Intel
+build directory and an output directory). The script checks the configured
+version, architecture, executables and dependency notices, creates the app
+bundle and verifies its ad hoc signature. Archives are named `*-local.zip`;
+they are not notarised. Use the release workflow for official signed packages.
+The current release gate is documented in [0.9.5 validation](docs/RELEASE-0.9.5.md).

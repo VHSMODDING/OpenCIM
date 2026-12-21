@@ -552,10 +552,22 @@ Timeline::ItemRef MetroLayout::refOf(std::uint32_t id) const {
 std::uint32_t MetroLayout::tramRoad(const Held& h) const {
     if (h.parent != kNone && h.parent < kPlanned) return h.parent;
     // The rails tool makes the road under a piece its parent (FUN_100f5520).
+    // A bridge or tunnel piece does not cover the ground: its second connections tell it.
+    const auto carries = [&](const RoadNode& r) { return r.type >= 2 && r.type <= 6 && r.height == h.height && ((defs_.at(r.id)->flags & 4) || r.connections2); };
     const auto [nx, nz] = wayNodeOf(*h.def, h.rotation, h.x, h.z);
     if (const auto it = roadNodes_.find(nodeKey(nx, nz)); it != roadNodes_.end())
         for (const RoadNode& r : it->second)
-            if (r.type >= 2 && r.type <= 6 && r.height == h.height && (defs_.at(r.id)->flags & 4)) return r.id;
+            if (carries(r)) return r.id;
+    // A long span stands for several nodes: the one over the middle of this node.
+    if (nx < 0 || nz < 0 || nx + 2 >= static_cast<int>(city_.map.width) || nz + 2 >= static_cast<int>(city_.map.depth)) return kNone;
+    const auto it = blocks_.find(static_cast<std::uint32_t>(nz + 2) * city_.map.width + static_cast<std::uint32_t>(nx + 2));
+    if (it == blocks_.end()) return kNone;
+    for (const Block& block : it->second) {
+        const auto k = roadNodeOfId_.find(block.id);
+        if (k == roadNodeOfId_.end()) continue;
+        for (const RoadNode& r : roadNodes_.at(k->second))
+            if (r.id == block.id && r.connections2 && carries(r)) return r.id;
+    }
     return kNone;
 }
 
@@ -723,6 +735,10 @@ bool MetroLayout::clash(const Held& a, const Held& b, const Vfs* vfs, const Road
         // side by side meet at their corners.
         if (!((tram(ta) && tb == 1) || (tram(tb) && ta == 1)) && overlap()) return true;
         if (!(a.flags & kLock) || !(b.flags & kLock)) return false;
+        // Rails on a bridge's end: the end is a ramp down to the ground, which meets
+        // the road passing beside it; the rails, flat on its deck, are no more in
+        // the way than the bridge itself (OpenCiM's choice, the engine's is not known).
+        if ((roadA && (*roadA & kBridge)) || (roadB && (*roadB & kBridge))) return false;
         if ((a.flags & kBase) && (b.flags & kBase)) return false;
         for (int z = z0; z <= z1; ++z)
             for (int x = x0; x <= x1; ++x) {

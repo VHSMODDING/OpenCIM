@@ -156,11 +156,18 @@ jobs:
             codesign --force --deep --sign - "$app"
           fi
           codesign --verify --deep --strict "$app"
-          cp README.md LICENSE THIRD_PARTY.md dist/
+          cp README.md LICENSE THIRD_PARTY.md COMPATIBILITY.md dist/
+          if [[ -f "docs/RELEASE-$version.md" ]]; then
+            mkdir -p dist/docs
+            cp "docs/RELEASE-$version.md" dist/docs/
+          fi
           cd dist
           ditto -c -k --sequesterRsrc --keepParent OpenCiM.app "../OpenCiM-${version}-macOS-${MAC_PACKAGE}.zip"
           cd ..
-          zip -j "OpenCiM-${version}-macOS-${MAC_PACKAGE}.zip" dist/README.md dist/LICENSE dist/THIRD_PARTY.md
+          zip -j "OpenCiM-${version}-macOS-${MAC_PACKAGE}.zip" dist/README.md dist/LICENSE dist/THIRD_PARTY.md dist/COMPATIBILITY.md
+          if [[ -d dist/docs ]]; then
+            (cd dist && zip -r "../OpenCiM-${version}-macOS-${MAC_PACKAGE}.zip" docs)
+          fi
           if [[ -d dist/third-party-licenses ]]; then
             (cd dist && zip -r "../OpenCiM-${version}-macOS-${MAC_PACKAGE}.zip" third-party-licenses)
           fi
@@ -195,7 +202,11 @@ jobs:
           New-Item -ItemType Directory -Force $dir | Out-Null
           Copy-Item build/Release/opencim.exe, build/Release/opencim-cli.exe $dir
           Copy-Item -Recurse content "$dir/content"
-          Copy-Item README.md, LICENSE, THIRD_PARTY.md $dir
+          Copy-Item README.md, LICENSE, THIRD_PARTY.md, COMPATIBILITY.md $dir
+          if (Test-Path "docs/RELEASE-$version.md") {
+            New-Item -ItemType Directory -Force "$dir/docs" | Out-Null
+            Copy-Item "docs/RELEASE-$version.md" "$dir/docs/"
+          }
           Copy-Item -Recurse build/third-party-licenses $dir
           Compress-Archive -Path $dir -DestinationPath "OpenCiM-$version-Windows-x64.zip"
       - uses: actions/upload-artifact@v4
@@ -230,8 +241,12 @@ jobs:
           dir="dist/OpenCiM-$version"
           for notice in SDL DearImGui miniaudio zlib; do test -s "build/third-party-licenses/$notice.txt"; done
           mkdir -p "$dir"
-          cp build/opencim build/opencim-cli README.md LICENSE THIRD_PARTY.md "$dir/"
+          cp build/opencim build/opencim-cli README.md LICENSE THIRD_PARTY.md COMPATIBILITY.md "$dir/"
           cp -R content "$dir/content"
+          if [[ -f "docs/RELEASE-$version.md" ]]; then
+            mkdir -p "$dir/docs"
+            cp "docs/RELEASE-$version.md" "$dir/docs/"
+          fi
           cp -R build/third-party-licenses "$dir/"
           tar -czf "OpenCiM-$version-Linux-x64.tar.gz" -C dist "OpenCiM-$version"
           tar -tzf "OpenCiM-$version-Linux-x64.tar.gz" >/dev/null

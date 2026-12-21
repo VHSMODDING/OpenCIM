@@ -13,9 +13,12 @@
 
 #include <doctest/doctest.h>
 
+#include <algorithm>
 #include <cstdio>
 #include <map>
 #include <memory>
+#include <string>
+#include <tuple>
 
 using namespace ocim;
 
@@ -150,6 +153,106 @@ TEST_CASE("a subway ramp can be rebuilt when its end is clear of overlapping tra
     REQUIRE(plan.refusal.empty());
     CHECK(plan.pieces.size() == 3);
     CHECK(plan.removed.size() == 2);
+}
+
+TEST_CASE("tram rails cross the bridges of the cities") {
+    // The spans stand over water and do not cover the ground: the rails hang
+    // on them all the same, at every node, on the short and the long spans.
+    const Vfs* vfs = gameWithContent();
+    if (!vfs) return;
+    for (const char* map : {"metro/maps/amsterdam.grid", "addons/london/maps/london.grid", "addons/paris/maps/paris.grid", "addons/usa/maps/newyork.grid"}) {
+    CAPTURE(map);
+    const City city = City::load(*vfs, map);
+    const MetroLayout layout(city, vfs);
+    MetroLayout::RoadTool tool;
+    tool.road = MetroLayout::Road::Tram;
+    const float cs = city.map.cellSize;
+    std::map<std::tuple<bool, int, int, int>, std::vector<std::pair<int, int>>> lines; // axis, line, type, height: starts and ends
+    for (const auto& item : city.map.items) {
+        const ObjectDef* def = city.catalog.find(city.map.names[item.name]);
+        if (!def || !def->bridge || def->disableTram || def->typeCode < 2 || def->typeCode > 6) continue;
+        const bool alongX = ((def->connections2 & 0x44) != 0) != ((item.rotation & 1) != 0);
+        const auto [x, z] = MetroLayout::wayNodeOf(*def, item.rotation, item.x, item.z);
+        const int from = alongX ? item.x : item.z, length = def->width;
+        lines[{alongX, alongX ? z : x, def->typeCode, item.height}].push_back({from, from + length});
+    }
+    int bridges = 0, crossed = 0;
+    for (auto& [key, spans] : lines) {
+        std::sort(spans.begin(), spans.end());
+        const auto [alongX, fixed, type, height] = key;
+        for (std::size_t first = 0; first < spans.size();) {
+            std::size_t last = first;
+            while (last + 1 < spans.size() && spans[last + 1].first <= spans[last].second) ++last;
+            const int low = spans[first].first, high = spans[last].second;
+            const auto at = [&](int along) {
+                const float a = static_cast<float>(along) * cs, b = static_cast<float>(fixed + 2) * cs;
+                return alongX ? Vec3{a, 0, b} : Vec3{b, 0, a};
+            };
+            ++bridges;
+            std::string refusals;
+            bool ok = false;
+            // From the road just before to the one just after, both ways.
+            for (const int margin : {2, 6, 10, 18}) {
+                const auto there = layout.planRoad(at(low - margin), at(high + margin), tool), back = layout.planRoad(at(high + margin), at(low - margin), tool);
+                refusals += " " + std::to_string(margin) + ": '" + there.refusal + "' '" + back.refusal + "'";
+                ok = ok || (there.refusal.empty() && back.refusal.empty() && there.pieces.size() > 2 && back.pieces.size() > 2);
+            }
+            crossed += ok;
+            if (!ok) MESSAGE("type " << type << " along " << (alongX ? "x" : "z") << " line " << fixed << " from " << low << " to " << high << " height " << height << refusals);
+            first = last + 1;
+        }
+    }
+    MESSAGE(map << ": " << crossed << " bridges of " << bridges << " take rails");
+    CHECK(bridges >= 20);
+    CHECK(crossed == bridges);
+    }
+}
+
+TEST_CASE("a tram runs over an Amsterdam canal bridge") {
+    // The small bridge at z = 1122, x = 804 to 900: rails across it, a stop on each bank.
+    const Vfs* vfs = gameWithContent();
+    if (!vfs) return;
+    const City city = City::load(*vfs, "metro/maps/amsterdam.grid");
+    Simulation simulation(*vfs, city);
+    simulation.company().setMoney(100000000);
+    const Vec3 west{786, 0, 1122}, east{918, 0, 1122};
+    REQUIRE(simulation.layRails(west, east));
+    const Transit& transit = simulation.transit();
+    const std::uint32_t a = transit.nearestSite(west, 25, true), b = transit.nearestSite(east, 25, true);
+    REQUIRE(a != Transit::kNone);
+    REQUIRE(b != Transit::kNone);
+    REQUIRE(a != b);
+    const std::uint32_t line = simulation.createLine(1);
+    REQUIRE(simulation.addStop(line, a, 0));
+    REQUIRE(simulation.addStop(line, b, 0));
+    for (const auto& hop : transit.line(line)->hops) CHECK_FALSE(hop.route.empty());
+    std::uint16_t type = 0;
+    while (type < transit.types().size() && (transit.types()[type].transport != 1 || !simulation.onSale(type))) ++type;
+    REQUIRE(type < transit.types().size());
+    REQUIRE(simulation.addVehicle(line, type));
+    const Transit::Line* made = transit.line(line);
+    float low = 1e9f, high = -1e9f;
+    for (int i = 0; i < 600; ++i) {
+        simulation.update(1);
+        if (const auto* car = simulation.traffic().find(made->vehicles[0].car)) {
+            const float x = simulation.network().position(car->path[car->at], car->s).x;
+            low = std::min(low, x);
+            high = std::max(high, x);
+        }
+    }
+    CHECK(made->vehicles[0].metres > 300);
+    CHECK(low < 804);
+    CHECK(high > 900);
+    // Saved with the bridge under them as parent, as rails on any road.
+    const GridMap saved = simulation.saveMap();
+    int onBridge = 0;
+    for (const auto& item : saved.items) {
+        const ObjectDef* def = city.catalog.find(saved.names[item.name]);
+        if (!def || !isTramTrack(*def) || !item.parent) continue;
+        const ObjectDef* road = city.catalog.find(saved.names[saved.items[item.parent - 1].name]);
+        onBridge += road && road->bridge;
+    }
+    CHECK(onBridge >= 6);
 }
 
 TEST_CASE("rails along a large road's two slope pieces lie on both, as the engine's walk steps over them") {
@@ -357,22 +460,6 @@ TEST_CASE("trams and cars that cross each other's way take turns") {
                     }
                 }
         }
-        if (i == 600 || i == 1199) for (const auto id : lines) for (const auto& v : transit.line(id)->vehicles)
-            if (const auto* c = simulation.traffic().find(v.car); c && c->waiting > 20) {
-                const auto p = simulation.network().position(c->path[c->at], c->s);
-                std::fprintf(stderr, "BLOCK t=%d line=%u car=%u metres=%.1f at=%.1f,%.1f lane=%u s=%.1f wait=%.1f held=", i, id, c->id, v.metres, p.x,p.z,simulation.network().segments()[c->path[c->at]].lane,c->s,c->waiting);
-                for (auto h:c->held) std::fprintf(stderr,"%u,",h);
-                std::fprintf(stderr," clear="); for(auto h:c->clearing) std::fprintf(stderr,"%u,",h);
-                std::fprintf(stderr,"\n");
-                for(const auto& o:simulation.traffic().cars()) {
-                    const auto q=simulation.network().position(o.path[o.at],o.s);
-                    if(o.id==c->id || Transit::distance(p,q)>45) continue;
-                    std::fprintf(stderr,"  neighbour %u way=%d at=%.1f,%.1f speed=%.1f wait=%.1f held=",o.id,int(network_way(simulation,o)),q.x,q.z,o.speed,o.waiting);
-                    for(auto h:o.held) std::fprintf(stderr,"%u,",h);
-                    std::fprintf(stderr," clear="); for(auto h:o.clearing) std::fprintf(stderr,"%u,",h);
-                    std::fprintf(stderr,"\n");
-                }
-            }
         seconds += hit;
     }
     MESSAGE(near << " car and tram units near, going other ways, " << inside << " inside each other, in " << seconds << " s");
@@ -383,14 +470,18 @@ TEST_CASE("trams and cars that cross each other's way take turns") {
     MESSAGE("Road mean speed: " << roadSpeed / static_cast<float>(roadSamples) << " m/s, stuck: " << 100.0 * roadStuck / roadSamples << "%");
     CHECK(roadStuck * 20 < roadSamples);
     CHECK(roadSpeed / static_cast<float>(roadSamples) > 10);
+    double least = 1e30, most = 0;
     for (const auto id : lines) {
         CAPTURE(id);
         const auto& d = delays[id];
         MESSAGE("line " << id << " halted " << d.halted << " queued " << d.queued << " clearing " << d.clearing << " moving " << d.moving << " speed " << d.speed / 2400);
         for (const auto& vehicle : transit.line(id)->vehicles) {
+            least = std::min(least, vehicle.metres);
+            most = std::max(most, vehicle.metres);
             CHECK(vehicle.metres > 2500);
         }
     }
+    MESSAGE("Tram distance range: " << least << " to " << most << " m");
 }
 
 TEST_CASE("boats share waterways and docks without touching") {

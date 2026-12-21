@@ -8,6 +8,7 @@ output="${2:-$root/build/packages}"
 mkdir -p "$output"
 output="$(cd "$output" && pwd)"
 version="$(sed -n 's/^project(OpenCiM VERSION \([^ ]*\).*/\1/p' "$root/CMakeLists.txt")"
+test "$(sed -n 's/^CMAKE_PROJECT_VERSION:STATIC=//p' "$build/CMakeCache.txt")" = "$version"
 arch="$(lipo -archs "$build/opencim")"
 case "$arch" in
   arm64) platform=AppleSilicon ;;
@@ -16,6 +17,7 @@ case "$arch" in
 esac
 for executable in opencim opencim-cli; do
   test "$(lipo -archs "$build/$executable")" = "$arch"
+  otool -l "$build/$executable" | awk '/LC_BUILD_VERSION/{found=1} found && /minos/{if ($2 != "15.0") exit 1; ok=1; exit} END {if (!ok) exit 1}'
   "$build/$executable" --help >/dev/null
 done
 stage="$(mktemp -d "$output/package.XXXXXX")"
@@ -30,6 +32,12 @@ for notice in SDL DearImGui miniaudio zlib; do
   cp "$build/third-party-licenses/$notice.txt" "$stage/third-party-licenses/"
 done
 cp "$root/README.md" "$root/LICENSE" "$root/THIRD_PARTY.md" "$root/COMPATIBILITY.md" "$stage/"
+extras=(README.md LICENSE THIRD_PARTY.md COMPATIBILITY.md third-party-licenses)
+if [[ -f "$root/docs/RELEASE-$version.md" ]]; then
+  mkdir -p "$stage/docs"
+  cp "$root/docs/RELEASE-$version.md" "$stage/docs/"
+  extras+=(docs)
+fi
 cat > "$app/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -53,5 +61,5 @@ codesign --verify --deep --strict "$app"
 archive="$output/OpenCiM-$version-macOS-$platform-local.zip"
 # ditto preserves bundle metadata. Add notices beside the application.
 ditto -c -k --sequesterRsrc --keepParent "$app" "$archive"
-(cd "$stage" && zip -q -r "$archive" README.md LICENSE THIRD_PARTY.md COMPATIBILITY.md third-party-licenses)
+(cd "$stage" && zip -q -r "$archive" "${extras[@]}")
 printf '%s\n' "$archive"

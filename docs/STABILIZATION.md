@@ -632,3 +632,17 @@ ses calculs ont été vérifiés dans le moteur ; les largeurs de coque, marges 
 sécurité, priorités d'attente et coûts d'itinéraire restent des choix OpenCiM.
 Cela ne prouve pas une équivalence exacte avec vanilla. Détails et fonctions :
 `docs/formats/grid.md`, section « Water traffic reservations ».
+
+
+### Préparation de la version 0.9.5
+
+Le [relevé de validation](RELEASE-0.9.5.md) distingue les paquets locaux des
+paquets officiels. La version, le README et les notes sont synchronisés sur
+0.9.5 en préparation. La compilation stricte et les tests unitaires passent
+sur Apple Silicon et sur Intel sous Rosetta. Le workflow inclut désormais
+`COMPATIBILITY.md` dans les trois familles de paquets.
+
+Le défaut de débit du test intensif à vingt-quatre trams reste ouvert. Les
+seuils ne sont pas abaissés et aucun correctif expérimental de circulation
+n'est conservé. La préparation des archives ne vaut pas validation d'une
+publication ; les résultats de la suite complète sont consignés dans le relevé.

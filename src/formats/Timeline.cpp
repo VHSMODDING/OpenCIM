@@ -139,7 +139,7 @@ public:
     }
 
     /// Removes an item with what belongs to it (*assumed*: rails on a road go with it).
-    /// `taken`: something new takes its place.
+    /// `replaced`: something new takes its place.
     void remove(std::uint32_t i, bool replaced = false) {
         if (!alive_[i]) return;
         alive_[i] = false;

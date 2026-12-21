@@ -13,7 +13,7 @@ OpenCiM reimplements the game engine and loads the cities, vehicles, textures an
 </p>
 
 <p align="center">
-  <strong>OpenCiM 0.9.5 for macOS, Windows and Linux</strong><br>
+  <strong>OpenCiM 0.9.5 — in preparation</strong><br>
   <a href="https://github.com/VHSMODDING/OpenCIM/releases/latest"><strong>Download</strong></a> · <a href="#download-and-install">Install</a> · <a href="COMPATIBILITY.md">Compatibility notes</a>
 </p>
 
@@ -54,7 +54,7 @@ The [development journal](port-project.md) records the work as it progresses.
 | macOS 15 Sequoia or later, Intel | `OpenCiM-0.9.5-macOS-Intel.zip` | x86-64 build, tests and rendering verified under Rosetta |
 | Linux, SteamOS, Steam Deck | `OpenCiM-0.9.5-Linux-x64.tar.gz` | Linux build workflow configured; runtime verification pending |
 
-Version **0.9.5** is being prepared; the download link points to the latest published release. Package names above describe the planned release. See [COMPATIBILITY.md](COMPATIBILITY.md) for tested features and known differences from the original.
+Version **0.9.5** is being prepared. The 24-tram throughput regression still blocks publication (see [release validation](docs/RELEASE-0.9.5.md)). The download link points to the latest published release. Package names above describe the planned release. See [COMPATIBILITY.md](COMPATIBILITY.md) for tested features and known differences from the original.
 
 ## Requirements
 

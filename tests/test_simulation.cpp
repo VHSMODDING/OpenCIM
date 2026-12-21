@@ -952,12 +952,12 @@ TEST_CASE("the city's boats come in at the map's edges and sail out over another
     ship.length = 4;
     world.setCompositions(WorldVehicles::Kind::Boat, {{ship}});
     world.setEnabled(true);
-    // FUN_1010f1e0: gone as many nodes before the end as its first unit is long.
+    // Keep the full hull until the stern has left the map.
     for (int i = 0; i < 100 && world.vehicles().empty(); ++i) world.spawnBoat(); // some draws are too short a way
     REQUIRE_FALSE(world.vehicles().empty());
     {
         const auto& v = world.vehicles().front();
-        CHECK(v.end == doctest::Approx(v.starts[v.route.size() - 1 - 4]));
+        CHECK(v.end == doctest::Approx(v.total + v.length()));
     }
     // At most the square root of the starts: 5.
     std::size_t most = 0;
@@ -1164,7 +1164,7 @@ TEST_CASE("boats cannot appear or turn into an occupied berth") {
     CHECK(positionOf(n, *traffic.find(first)).x == doctest::Approx(200));
 }
 
-TEST_CASE("a boat waits for a line's boat across its way, and is taken away after a minute") {
+TEST_CASE("a blocked boat waits without disappearing and resumes when the way clears") {
     using RN = RoadNetwork;
     RoadNetwork network;
     std::vector<std::pair<Vec3, std::uint16_t>> way;
@@ -1187,11 +1187,10 @@ TEST_CASE("a boat waits for a line's boat across its way, and is taken away afte
         CHECK(world.vehicles()[0].s < 197.5f);
         if (world.vehicles()[0].speed < 0.01f && world.vehicles()[0].s > 100) stood += 0.1f;
     }
-    CHECK(world.vehicles().empty());
-    CHECK(stood == doctest::Approx(WorldVehicles::kLongestStand).epsilon(0.05));
+    REQUIRE(world.vehicles().size() == 1);
+    CHECK(stood > WorldVehicles::kLongestStand);
     // With the way free it sails on.
     world.setLineBoats({});
-    REQUIRE(world.spawnBoat());
     bool passed = false;
     for (int i = 0; i < 2000 && !world.vehicles().empty(); ++i) {
         world.step(0.1f);

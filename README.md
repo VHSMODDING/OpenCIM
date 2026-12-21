@@ -90,6 +90,8 @@ The enhanced sky has drifting low clouds and high wisps, a clear sky, partly clo
 
 The building catalogue has **All** country and category filters, with search beside the category selector. Search is limited to the selected country and category; **All** removes the corresponding filter. The German locations are grouped under Germany, and New York and California under United States.
 
+Water has a deforming surface and persistent boat disturbances, using the game's own water material. In the map editor's water tool, select **River**, **Lake** or **Sea**, then click a connected body of water to set its profile. **Add / remove** retains the original flooding tool. Profiles are saved by OpenCiM and can be undone; see [water rendering](docs/WATER.md) for the current limits.
+
 Installed **Line Statistics Plus** can be enabled in *Settings > General*. It is disabled by default; the choice applies to the next city loaded. With it disabled, the original line panel and OpenCiM's line operating hours remain available.
 
 Line service profiles are selected from a compact dropdown in the brown margin beside the stop list: 24-hour service (default), extended urban (05:00–01:00), daytime (06:00–22:00), workday (06:00–19:00) and night (22:00–06:00). With a 24-minute day at normal speed, they provide 24, 20, 16, 13 and 8 minutes of service respectively. At closing time vehicles unload at the next stop before disappearing, and return at reopening. The dropdown shows only the time ranges; vehicles finishing their trips may remain visible after closing time.

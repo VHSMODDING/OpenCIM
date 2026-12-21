@@ -24,5 +24,7 @@ void extendMainStates(script::MachineDef& def);
 /// Adds the menu's button to the settings of metro/scripts/main.script.
 /// Returned unchanged when it is not the script expected.
 std::string extendMainScript(std::string script);
+/// Adds the river/lake/sea panel to the map editor's native water tool.
+std::string extendWaterEditor(std::string script);
 
 } // namespace ocim::ui

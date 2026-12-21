@@ -7,6 +7,7 @@
 #include "game/Lighting.h"
 #include "game/VehicleAnimation.h"
 #include "game/WalkCycle.h"
+#include "game/WaterSurface.h"
 #include "render/Bloom.h"
 #include "render/Camera.h"
 #include "render/Shader.h"
@@ -69,6 +70,7 @@ struct RenderOptions {
     /// shaders do, in a floating point picture finished by Bloom.
     bool hdr = false;
     bool waterReflections = false; ///< the city mirrored in the water (OpenCiM's)
+    bool waterDisturbances = true; ///< moving hulls inject waves; off while the simulation is paused
     BloomParams bloom;
 };
 
@@ -220,6 +222,9 @@ private:
         bool roadVehicle = false;
         bool emergencyVehicle = false;
         bool rotatingBeacon = false;
+        bool vintageFireEngine = false;
+        std::array<float, 4> classicHeadlamps{}; ///< actual lens faces, independent of chrome/specular textures
+        bool steamLocomotive = false;
         std::array<BeaconSource, 2> beacons;
         int cabinKind = 0; ///< 0 land, 1 aircraft, 2 boat
         bool publicVehicle = false; ///< passenger cabin can be lit in Remastered
@@ -275,6 +280,7 @@ private:
     std::vector<Part> loadParts(const GpuMesh& mesh, const std::string& meshPath, const ObjectDef* def, unsigned variation, bool tint = false);
     void drawTerrain(const Camera& camera, const Frustum& frustum, RenderStats& stats, bool fillGaps = false);
     void drawWater(float seconds, bool underground, const Camera& camera, RenderStats& stats);
+    void updateWaterTerrain(const GridMap& map);
     /// Blocks dug out for the underground view, from the tunnels there are now.
     void updateDug();
     void drawEarth(RenderStats& stats);
@@ -343,6 +349,9 @@ private:
     GLuint pathVao_ = 0, pathBuffer_ = 0;
     Shader surfaceShader_, surfaceBakeShader_, sprayShader_, objectShader_, terrainShader_, waterShader_, shadowShader_, earthShader_, skyShader_, fallShader_, lampHaloShader_, sparkleShader_, beaconShader_, fireworksShader_, particleShader_, landmarkGlowShader_, projectorShadowShader_;
     std::vector<std::array<float, 4>> boatWakes_;
+    WaterSurface waterSurface_;
+    GLuint waterStateTexture_ = 0, waterKindTexture_ = 0;
+    std::vector<std::uint8_t> waterKinds_;
     struct Projector {
         Vec3 position, colour, festive;
         float range = 0;

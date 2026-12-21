@@ -160,51 +160,51 @@ TEST_CASE("tram rails cross the bridges of the cities") {
     // on them all the same, at every node, on the short and the long spans.
     const Vfs* vfs = gameWithContent();
     if (!vfs) return;
-    for (const char* map : {"metro/maps/amsterdam.grid", "addons/london/maps/london.grid", "addons/paris/maps/paris.grid", "addons/usa/maps/newyork.grid"}) {
-    CAPTURE(map);
-    const City city = City::load(*vfs, map);
-    const MetroLayout layout(city, vfs);
-    MetroLayout::RoadTool tool;
-    tool.road = MetroLayout::Road::Tram;
-    const float cs = city.map.cellSize;
-    std::map<std::tuple<bool, int, int, int>, std::vector<std::pair<int, int>>> lines; // axis, line, type, height: starts and ends
-    for (const auto& item : city.map.items) {
-        const ObjectDef* def = city.catalog.find(city.map.names[item.name]);
-        if (!def || !def->bridge || def->disableTram || def->typeCode < 2 || def->typeCode > 6) continue;
-        const bool alongX = ((def->connections2 & 0x44) != 0) != ((item.rotation & 1) != 0);
-        const auto [x, z] = MetroLayout::wayNodeOf(*def, item.rotation, item.x, item.z);
-        const int from = alongX ? item.x : item.z, length = def->width;
-        lines[{alongX, alongX ? z : x, def->typeCode, item.height}].push_back({from, from + length});
-    }
-    int bridges = 0, crossed = 0;
-    for (auto& [key, spans] : lines) {
-        std::sort(spans.begin(), spans.end());
-        const auto [alongX, fixed, type, height] = key;
-        for (std::size_t first = 0; first < spans.size();) {
-            std::size_t last = first;
-            while (last + 1 < spans.size() && spans[last + 1].first <= spans[last].second) ++last;
-            const int low = spans[first].first, high = spans[last].second;
-            const auto at = [&](int along) {
-                const float a = static_cast<float>(along) * cs, b = static_cast<float>(fixed + 2) * cs;
-                return alongX ? Vec3{a, 0, b} : Vec3{b, 0, a};
-            };
-            ++bridges;
-            std::string refusals;
-            bool ok = false;
-            // From the road just before to the one just after, both ways.
-            for (const int margin : {2, 6, 10, 18}) {
-                const auto there = layout.planRoad(at(low - margin), at(high + margin), tool), back = layout.planRoad(at(high + margin), at(low - margin), tool);
-                refusals += " " + std::to_string(margin) + ": '" + there.refusal + "' '" + back.refusal + "'";
-                ok = ok || (there.refusal.empty() && back.refusal.empty() && there.pieces.size() > 2 && back.pieces.size() > 2);
-            }
-            crossed += ok;
-            if (!ok) MESSAGE("type " << type << " along " << (alongX ? "x" : "z") << " line " << fixed << " from " << low << " to " << high << " height " << height << refusals);
-            first = last + 1;
+    for (const std::string map : {"metro/maps/amsterdam.grid", "metro/maps/berlin.grid", "addons/london/maps/london.grid", "addons/paris/maps/paris.grid", "addons/usa/maps/newyork.grid"}) {
+        CAPTURE(map);
+        const City city = City::load(*vfs, map);
+        const MetroLayout layout(city, vfs);
+        MetroLayout::RoadTool tool;
+        tool.road = MetroLayout::Road::Tram;
+        const float cs = city.map.cellSize;
+        std::map<std::tuple<bool, int, int, int>, std::vector<std::pair<int, int>>> lines; // axis, line, type, height: starts and ends
+        for (const auto& item : city.map.items) {
+            const ObjectDef* def = city.catalog.find(city.map.names[item.name]);
+            if (!def || !def->bridge || def->disableTram || def->typeCode < 2 || def->typeCode > 6) continue;
+            const bool alongX = ((def->connections2 & 0x44) != 0) != ((item.rotation & 1) != 0);
+            const auto [x, z] = MetroLayout::wayNodeOf(*def, item.rotation, item.x, item.z);
+            const int from = alongX ? item.x : item.z, length = def->width;
+            lines[{alongX, alongX ? z : x, def->typeCode, item.height}].push_back({from, from + length});
         }
-    }
-    MESSAGE(map << ": " << crossed << " bridges of " << bridges << " take rails");
-    CHECK(bridges >= 20);
-    CHECK(crossed == bridges);
+        int bridges = 0, crossed = 0;
+        for (auto& [key, spans] : lines) {
+            std::sort(spans.begin(), spans.end());
+            const auto [alongX, fixed, type, height] = key;
+            for (std::size_t first = 0; first < spans.size();) {
+                std::size_t last = first;
+                while (last + 1 < spans.size() && spans[last + 1].first <= spans[last].second) ++last;
+                const int low = spans[first].first, high = spans[last].second;
+                const auto at = [&](int along) {
+                    const float a = static_cast<float>(along) * cs, b = static_cast<float>(fixed + 2) * cs;
+                    return alongX ? Vec3{a, 0, b} : Vec3{b, 0, a};
+                };
+                ++bridges;
+                std::string refusals;
+                bool ok = false;
+                // From the road just before to the one just after, both ways.
+                for (const int margin : {2, 6, 10, 18}) {
+                    const auto there = layout.planRoad(at(low - margin), at(high + margin), tool), back = layout.planRoad(at(high + margin), at(low - margin), tool);
+                    refusals += " " + std::to_string(margin) + ": '" + there.refusal + "' '" + back.refusal + "'";
+                    ok = ok || (there.refusal.empty() && back.refusal.empty() && there.pieces.size() > 2 && back.pieces.size() > 2);
+                }
+                crossed += ok;
+                if (!ok) MESSAGE("type " << type << " along " << (alongX ? "x" : "z") << " line " << fixed << " from " << low << " to " << high << " height " << height << refusals);
+                first = last + 1;
+            }
+        }
+        MESSAGE(map << ": " << crossed << " bridges of " << bridges << " take rails");
+        CHECK(bridges >= 20);
+        CHECK(crossed == bridges);
     }
 }
 
@@ -573,6 +573,10 @@ TEST_CASE("boats share waterways and docks without touching") {
     }
     // Rebuild the shared ownership from saved vehicle motion, then continue
     // through the same busy docks without new contacts or lost boats.
+    for (const auto& vessel : simulation.world().vehicles()) if (vessel.kind == WorldVehicles::Kind::Boat) {
+        const auto p = simulation.world().middle(vessel);
+        MESSAGE("city boat before load " << vessel.id << " at " << p.x << "," << p.z << " s " << vessel.s << " wait " << vessel.wait << " route " << vessel.total);
+    }
     const auto saved = GridMap::parse(simulation.saveMap().write());
     const auto loadedCity = City::fromMap(*vfs, saved, ObjectCatalog::forMap(*vfs, "metro/maps/amsterdam.grid"), "metro/maps/amsterdam.grid");
     Simulation resumed(*vfs, loadedCity);
@@ -593,6 +597,10 @@ TEST_CASE("boats share waterways and docks without touching") {
     for (int i = 0; i < 1200; ++i) {
         resumed.update(0.5f);
         sampleContacts(resumed);
+    }
+    for (const auto& vessel : resumed.world().vehicles()) if (vessel.kind == WorldVehicles::Kind::Boat) {
+        const auto p = resumed.world().middle(vessel);
+        MESSAGE("city boat after load " << vessel.id << " at " << p.x << "," << p.z << " s " << vessel.s << " wait " << vessel.wait << " route " << vessel.total);
     }
     CHECK(cityHits == 0);
     CHECK(lineHits == 0);

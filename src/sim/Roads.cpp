@@ -750,7 +750,8 @@ MetroLayout::Plan MetroLayout::planRoad(Vec3 from, Vec3 to, const RoadTool& tool
         const std::uint32_t original = conn;
         std::uint32_t conn2 = 0, flags = tool.road == Road::ElevatedRamp ? 0x4000u : 0u;
         // On the map's edge: the port pieces (GRID_ITEM_SPECIAL0, and SPECIAL1 beyond it).
-        if (!alley) {
+        // Rails have none and end there as anywhere (FUN_100f5520 asks FUN_100f1270 for no edge flags).
+        if (!alley && !tram) {
             if (s.x == W - 4) flags |= 0x40000, conn2 |= 0x04;
             else if (s.x == W) flags |= 0x80000, conn2 |= 0x04;
             if (s.x == 0) flags |= 0x40000, conn2 |= 0x40;

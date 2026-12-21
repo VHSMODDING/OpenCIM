@@ -737,7 +737,8 @@ bool MetroLayout::clash(const Held& a, const Held& b, const Vfs* vfs, const Road
         if (!(a.flags & kLock) || !(b.flags & kLock)) return false;
         // Rails on a bridge's end: the end is a ramp down to the ground, which meets
         // the road passing beside it; the rails, flat on its deck, are no more in
-        // the way than the bridge itself (OpenCiM's choice, the engine's is not known).
+        // the way than the bridge itself. OpenCiM's choice: the engine compares
+        // their corners at the rails' height (FUN_100e90e0) and refuses them.
         if ((roadA && (*roadA & kBridge)) || (roadB && (*roadB & kBridge))) return false;
         if ((a.flags & kBase) && (b.flags & kBase)) return false;
         for (int z = z0; z <= z1; ++z)

@@ -1875,8 +1875,18 @@ bool GridTimeline::call(Interpreter& in, const std::string& name, const Args& a,
     } else if (name == "getActions") {
         // FUN_10103040: the titles of the day's actions, the newest first.
         auto list = std::make_shared<script::List>();
-        if (const Timeline::Day* d = today(false))
-            for (const Timeline::Changes& g : d->groups) list->items.emplace_back(g.lone && !g.actions.empty() ? actionTitle(g.actions.front()) : g.name);
+        if (const Timeline::Day* d = today(false)) {
+            for (const Timeline::Changes& g : d->groups) {
+                if (g.lone && !g.actions.empty() && g.actions.front().type == Timeline::WaterProfile) {
+                    const auto kind = std::min(g.actions.front().value, 2u);
+                    const auto language = in.evaluate("return MAIN.$language;", "opencim#water-language", nullptr).toString();
+                    const std::array<const char*, 3> names = language == "fr" ? std::array{"Rivière", "Lac", "Mer"} :
+                        language == "de" ? std::array{"Fluss", "See", "Meer"} :
+                        language == "es" ? std::array{"Río", "Lago", "Mar"} : std::array{"River", "Lake", "Sea"};
+                    list->items.emplace_back(names[kind]);
+                } else list->items.emplace_back(g.lone && !g.actions.empty() ? actionTitle(g.actions.front()) : g.name);
+            }
+        }
         result = Value(list);
     } else if (name == "removeDay" || name == "removeLastAction" || name == "removeAction") {
         // FUN_10101330, FUN_101013a0, FUN_10101400: all of the day, its newest

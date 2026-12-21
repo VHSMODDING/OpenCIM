@@ -447,6 +447,7 @@ private:
 /// `new_tracerControl` and `new_pinControl`: a control that follows a thing
 /// of the city (targetModule) in the view, at targetPosition from it. anchorX
 /// and anchorY are the point of the control put there, 0.5 its middle.
+/// With no targetModule, targetPosition is a fixed script position on the map.
 class TracerControl : public Control {
 public:
     TracerControl(UiEngine& engine, std::string name) : Control(engine, std::move(name)) {}

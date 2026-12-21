@@ -15,6 +15,9 @@
 #include "script/Parser.h"
 #include "script/StateMachine.h"
 #include "sim/Simulation.h"
+#include "sim/MapPicture.h"
+#include "game/FirefighterModel.h"
+#include "render/ClassicHeadlamps.h"
 #include "steam/SteamLocator.h"
 #include "ui/FreeCamera.h"
 #include "ui/Clock.h"
@@ -3437,6 +3440,17 @@ TEST_CASE("the map editor's ground tools raise, level, soften, pave, sow, wear, 
     const auto fx = static_cast<std::uint32_t>(flooded->x / map.cellSize), fz = static_cast<std::uint32_t>(flooded->z / map.cellSize);
     CHECK((map.cell(fx, fz).attributes & terrain::kWater) != 0);
 
+    // Native water-tool panel: profile selection classifies without draining.
+    REQUIRE(engine.act("click:Lake"));
+    hover(1000, 650);
+    engine.mouseButton(0, true); run(0.1); engine.mouseButton(0, false); run(0.3);
+    CHECK(map.cell(fx, fz).water());
+    CHECK(map.waterKind(std::size_t(fz) * map.width + fx) == GridMap::WaterKind::Lake);
+    REQUIRE(engine.act("click:Sea"));
+    hover(1000, 650);
+    engine.mouseButton(0, true); run(0.1); engine.mouseButton(0, false); run(0.3);
+    CHECK(map.waterKind(std::size_t(fz) * map.width + fx) == GridMap::WaterKind::Sea);
+
     // Trees of the location, planted by dragging up.
     const std::string tree = eval("MAIN.$level.$trees[0]").toString();
     REQUIRE_FALSE(tree.empty());
@@ -3454,6 +3468,7 @@ TEST_CASE("the map editor's ground tools raise, level, soften, pave, sow, wear, 
     const std::string bytes((std::istreambuf_iterator<char>(in)), {});
     const GridMap saved = GridMap::parse(ByteView(reinterpret_cast<const std::uint8_t*>(bytes.data()), bytes.size()));
     CHECK(saved.cell(fx, fz).water());
+    CHECK(saved.waterKind(std::size_t(fz) * saved.width + fx) == GridMap::WaterKind::Sea);
     CHECK(saved.cell(px, pz).height < terrain::kWaterDepth);
     CHECK(std::none_of(saved.cells.begin(), saved.cells.end(), [](const GridMap::Cell& c) { return c.attributes & terrain::kBrush; }));
     CHECK(std::none_of(map.cells.begin(), map.cells.end(), [](const GridMap::Cell& c) { return c.attributes & terrain::kBrush; }));
@@ -3779,6 +3794,18 @@ TEST_CASE("the map editor's time bar records what the tools do, and undo takes i
     CHECK(!roadAt(bx + 4, bz + 16));
     CHECK(height(hx, hz) == raised);
     CHECK(water(wx, wz));
+    CHECK(eval("#MAIN.$timeline.getActions()").toInt() == 4);
+    // A profile change is one undoable action, including after reloading the
+    // base grid and replaying the other actions.
+    eval("MAIN.$toolbar.selectTool(GRIDMODE_TOGGLE_WATER)");
+    REQUIRE(engine.act("click:Sea"));
+    move({dug.first + 2, dug.second}); move(dug);
+    engine.mouseButton(0, true); run(0.1); engine.mouseButton(0, false); run(0.3);
+    CHECK(grid->city()->map.waterKind(std::size_t(wz) * grid->city()->map.width + wx) == GridMap::WaterKind::Sea);
+    CHECK(eval("#MAIN.$timeline.getActions()").toInt() == 5);
+    undo();
+    CHECK(water(wx, wz));
+    CHECK(grid->city()->map.waterKind(std::size_t(wz) * grid->city()->map.width + wx) == GridMap::WaterKind::River);
     CHECK(eval("#MAIN.$timeline.getActions()").toInt() == 4);
     // Saving on the first day makes what was done part of the base.
     eval("MAIN.$main.saveMapData(\"opencim-timeline\")");
@@ -4330,6 +4357,127 @@ TEST_CASE("in a sandbox game the build menu's dock and heliport are placed with 
     std::filesystem::remove_all(user);
 }
 
+
+TEST_CASE("clicking a blinking objective icon opens the current objectives") {
+    Vfs* vfs = game();
+    if (!vfs) return;
+    const auto user = std::filesystem::temp_directory_path() / "opencim-test-objective-click";
+    std::filesystem::remove_all(user);
+    std::filesystem::create_directories(user);
+    std::string settings = GraphicsSettings{}.writeTo(vfs->readText("metro/defaults/settings.script"));
+    settings.replace(settings.find(R"($language = "")"), 14, R"($language = "en_US")");
+    std::ofstream(user / "settings.script") << settings;
+    {
+        ui::UiEngine engine(*vfs, user);
+        engine.start(1440, 900);
+        const auto run = [&](double seconds) {
+            for (double t = 0; t < seconds; t += 1.0 / 30) engine.update(1.0 / 30);
+        };
+        int serial = 0;
+        const auto eval = [&](const std::string& expression) {
+            return engine.interpreter().evaluate("return (" + expression + ");", "objective-click#" + std::to_string(++serial), nullptr);
+        };
+        run(12);
+        REQUIRE(engine.act("click:New game"));
+        run(2);
+        REQUIRE(engine.act("click:Sandbox"));
+        run(3);
+        REQUIRE(engine.act("click:Helsinki"));
+        REQUIRE(engine.act("click:START"));
+        run(40);
+        REQUIRE(engine.act("click:Play"));
+        run(3);
+        engine.setDisplayCutout({630, 810, 38});
+        run(0.1);
+        CHECK(eval("MAIN.$moneybar.$bg.left + MAIN.$moneybar.$bg.width").toFloat() <= 630);
+        CHECK(eval("MAIN.$toolbar.$toolbar.top").toFloat() == 0);
+        REQUIRE(engine.act("click:#toolbar/build.dds"));
+        run(0.3);
+        CHECK(eval("MAIN.$buildMenu.$hidden").truthy() == false);
+        CHECK(eval("MAIN.$buildMenu.$bg.top").toFloat() >= 38);
+        CHECK(eval("MAIN.$buildMenu.$bg.left + MAIN.$buildMenu.$bg.width").toFloat() <= 1440);
+        REQUIRE(engine.act("run:MAIN.$toolbar.closeSubMenu();"));
+        // Opening the right-hand lines panel must reflow the tools, rather
+        // than covering its transport tabs as in the MacBook screenshot.
+        for (int i = 0; i < 5; ++i)
+            REQUIRE(engine.act("run:MAIN.$toolbar.addButton(\"query\", macro :: 0);"));
+        REQUIRE(engine.act("run:MAIN.$linepanel.show();"));
+        run(0.3);
+        CHECK(eval("MAIN.$toolbar.$toolbar.height").toFloat() == 60);
+        CHECK(eval("MAIN.$toolbar.$toolbar.top").toFloat() == 0);
+        const auto toolContent = std::dynamic_pointer_cast<ui::Control>(eval("MAIN.$toolbar.$content").object());
+        REQUIRE(toolContent);
+        for (const auto& child : toolContent->children) {
+            const auto tool = std::dynamic_pointer_cast<ui::Control>(child);
+            REQUIRE(tool);
+            CHECK(tool->screenTop() == 3);
+            CHECK((tool->screenLeft() + tool->width <= 622 || tool->screenLeft() >= 818));
+            CHECK(tool->screenLeft() + tool->width <= eval("MAIN.$linepanel.$linepanel.left").toFloat() - 8);
+        }
+        REQUIRE(engine.act("click:#toolbar/build")); // includes the hovered image
+        run(0.3);
+        CHECK(eval("MAIN.$buildMenu.$closeButton.left + MAIN.$buildMenu.$closeButton.width").toFloat() <=
+              eval("MAIN.$linepanel.$linepanel.left").toFloat() - 8);
+        const auto lineClose = std::dynamic_pointer_cast<ui::Control>(eval("MAIN.$linepanel.$closeButton").object());
+        REQUIRE(lineClose);
+        engine.mouseMove(static_cast<float>(lineClose->screenLeft() + lineClose->width * 0.5),
+                         static_cast<float>(lineClose->screenTop() + lineClose->height * 0.5));
+        engine.mouseButton(0, true);
+        engine.mouseButton(0, false);
+        run(0.3);
+        CHECK(eval("MAIN.$linepanel.$hidden").truthy());
+        CHECK(eval("MAIN.$toolbar.$toolbar.height").toFloat() == 60);
+        REQUIRE(engine.act("run:MAIN.$toolbar.closeSubMenu();"));
+        engine.setDisplayCutout({});
+        run(0.3);
+        CHECK(eval("MAIN.$moneybar.$bg.left").toFloat() == 59);
+        REQUIRE(engine.act(R"(run:MAIN.$scenario.$scenario.$objectives[98765] = map ["title", "Population objective", "text", "Transport inhabitants", "status", 0, "currentNumber", 3, "rewardCash", 0, "rewardReputation", 0]; MAIN.$petitionbar.addPetition(98765, map ["type", "objective", "blinking", true, "id", 98765]); MAIN.$scenariopanel.hide();)"));
+        run(0.5);
+        const auto icons = eval("MAIN.$petitionbar.$petitions").list();
+        REQUIRE(icons);
+        REQUIRE_FALSE(icons->items.empty());
+        const auto icon = std::dynamic_pointer_cast<ui::Control>(icons->items.back().object());
+        REQUIRE(icon);
+        engine.mouseMove(static_cast<float>(icon->screenLeft() + icon->width * 0.5),
+                         static_cast<float>(icon->screenTop() + icon->height * 0.5));
+        engine.mouseButton(0, true);
+        run(0.1);
+        engine.mouseButton(0, false);
+        run(0.3);
+        CHECK_FALSE(eval("MAIN.$scenariopanel.$hidden").truthy());
+        CHECK(eval("MAIN.$scenariopanel.$expanded").toInt() == 98765);
+        CHECK(eval("#MAIN.$scenariopanel.$objectives").toInt() > 0);
+        // The pulsing circles on the city and the minimap should reopen the
+        // objective too, after its details panel has been closed.
+        REQUIRE(engine.act(R"(run:MAIN.$scenario.$scenario.$objectives[98765]["pos0"] = vector(MAIN.$gameUI.$cameraX, 0.0, MAIN.$gameUI.$cameraZ); MAIN.$scenariopanel.showObjective(98765); MAIN.$scenariopanel.hide();)"));
+        for (const int index : {1, 0}) {
+            run(0.3);
+            const auto pins = eval("MAIN.$scenariopanel.$pins").list();
+            REQUIRE(pins);
+            REQUIRE(pins->items.size() == 2);
+            const auto pin = std::dynamic_pointer_cast<ui::Control>(pins->items[static_cast<std::size_t>(index)].object());
+            REQUIRE(pin);
+            if (index == 1) {
+                const auto grid = engine.grid();
+                REQUIRE(grid);
+                const auto expected = grid->project(grid->toMap(ui::vectorOf(eval("MAIN.$scenario.$scenario.$objectives[98765][\"pos0\"]"))));
+                REQUIRE(expected);
+                CHECK(pin->screenLeft() == doctest::Approx(std::round(expected->first - pin->width * 0.5)));
+                CHECK(pin->screenTop() == doctest::Approx(std::round(expected->second - pin->height * 0.5)));
+            }
+            engine.mouseMove(static_cast<float>(pin->screenLeft() + pin->width * 0.5),
+                             static_cast<float>(pin->screenTop() + pin->height * 0.5));
+            engine.mouseButton(0, true);
+            engine.mouseButton(0, false);
+            run(0.2);
+            CAPTURE(index);
+            CHECK_FALSE(eval("MAIN.$scenariopanel.$hidden").truthy());
+            REQUIRE(engine.act("run:MAIN.$scenariopanel.hide();"));
+        }
+        for (const auto& error : engine.interpreter().errors()) FAIL_CHECK(error);
+    }
+    std::filesystem::remove_all(user);
+}
 
 TEST_CASE("a Berlin campaign objective completes after building a working bus line") {
     Vfs* vfs = game();
@@ -6274,6 +6422,288 @@ TEST_CASE("vehicles open their doors at stops, make their sounds and keep their 
     MESSAGE(stairs << " people at most on the stairs of the entrances");
     CHECK(stairs > 0);
     CHECK(turned > trains * 9 / 10);
+}
+
+TEST_CASE("San Francisco fires have an engine at every reachable incident") {
+    Vfs* vfs = game();
+    if (!vfs || !vfs->exists("addons/usa/maps/sanfrancisco.grid")) return;
+    City city = City::load(*vfs, "addons/usa/maps/sanfrancisco.grid");
+    city.map.citizens = 20;
+    Simulation simulation(*vfs, city, Simulation::Options{4, 4, false});
+    simulation.setDrivers(0);
+    for (int i = 0; i < 12; ++i) {
+        simulation.startFire();
+        simulation.update(1);
+    }
+    REQUIRE_FALSE(simulation.fires().empty());
+    for (const auto& fire : simulation.fires()) {
+        INFO("placement " << fire.placement);
+        CHECK((!fire.engines.empty() || !fire.waiting.empty()));
+    }
+}
+
+TEST_CASE("San Francisco fire crews deploy three people and stop spraying when the fire ends") {
+    Vfs* vfs = game();
+    if (!vfs || !vfs->exists("addons/usa/maps/sanfrancisco.grid")) return;
+    City city = City::load(*vfs, "addons/usa/maps/sanfrancisco.grid");
+    city.map.citizens = 20;
+    Simulation simulation(*vfs, city, Simulation::Options{4, 4, false});
+    simulation.setDrivers(0);
+    simulation.startFire();
+    simulation.update(1);
+    REQUIRE(simulation.fires().size() == 1);
+    simulation.setFires(false);
+    simulation.update(8);
+    REQUIRE(simulation.firefighters().size() == 3);
+    for (const auto& crew : simulation.firefighters()) {
+        CHECK(crew.spraying);
+        CHECK(crew.agent.lights == 32);
+        CHECK(simulation.kinds()[crew.agent.kind].def->name == "firefighter");
+        CHECK(crew.agent.frame >= FirefighterModel::kWalkFrames + FirefighterModel::kDeployFrames);
+        CHECK(length(crew.nozzle - crew.agent.position) < 1.6f);
+        CHECK(crew.nozzle.y > crew.agent.position.y + 1.1f);
+        CHECK(crew.hoseOrigin.y > crew.agent.position.y);
+        CHECK(std::isfinite(crew.agent.position.x));
+    }
+    const Vec3 nozzle = simulation.firefighters().front().nozzle;
+    simulation.update(0.25f);
+    CHECK(length(simulation.firefighters().front().nozzle - nozzle) > 0.001f);
+    simulation.update(125);
+    CHECK(simulation.fires().empty());
+    CHECK(simulation.firefighters().empty());
+}
+
+TEST_CASE("San Francisco autonomous ships leave only after their stern reaches the map edge") {
+    Vfs* vfs = game();
+    if (!vfs || !vfs->exists("addons/usa/maps/sanfrancisco.grid")) return;
+    City city = City::load(*vfs, "addons/usa/maps/sanfrancisco.grid");
+    WorldVehicles world(*vfs, city, 42);
+    auto unit = WorldVehicles::Unit{};
+    unit.front = unit.rear = 35;
+    world.setCompositions(WorldVehicles::Kind::Boat, {{unit}});
+    bool spawned = false;
+    for (int attempt = 0; attempt < 100 && !spawned; ++attempt) spawned = world.spawnBoat();
+    REQUIRE(spawned);
+    const auto& boat = world.vehicles().front();
+    CHECK(boat.end >= boat.total + boat.length());
+    WaterReservations reservations;
+    world.setWaterReservations(&reservations);
+    world.setEnabled(true);
+    float longestWait = 0;
+    std::set<std::uint32_t> seenShips;
+    for (int tick = 0; tick < 6000; ++tick) {
+        world.step(0.1f);
+        for (const auto& vessel : world.vehicles())
+            if (vessel.kind == WorldVehicles::Kind::Boat) {
+                seenShips.insert(vessel.id);
+                longestWait = std::max(longestWait, vessel.wait);
+            }
+    }
+    CHECK(longestWait < 120);
+    CHECK(seenShips.size() > world.count(WorldVehicles::Kind::Boat) + 5);
+}
+
+TEST_CASE("San Francisco retries a fire engine when its arrival lane was occupied") {
+    Vfs* vfs = game();
+    if (!vfs || !vfs->exists("addons/usa/maps/sanfrancisco.grid")) return;
+    City city = City::load(*vfs, "addons/usa/maps/sanfrancisco.grid");
+    city.map.citizens = 20;
+    Simulation reference(*vfs, city, Simulation::Options{4, 4, false});
+    reference.setDrivers(0);
+    reference.startFire();
+    reference.update(1);
+    REQUIRE(reference.fires().size() == 1);
+    REQUIRE_FALSE(reference.fires().front().engines.empty());
+    Simulation blocked(*vfs, city, Simulation::Options{4, 4, false});
+    blocked.setDrivers(0);
+    std::vector<std::uint32_t> blockers;
+    for (auto id : reference.fires().front().engines) {
+        const auto* car = reference.traffic().find(id);
+        REQUIRE(car);
+        const auto blocker = blocked.traffic().launch(car->model, car->path[car->at], car->s, {1, 1, 1}, true);
+        REQUIRE(blocker != Traffic::kNone);
+        blockers.push_back(blocker);
+    }
+    blocked.startFire();
+    blocked.update(1);
+    REQUIRE(blocked.fires().size() == 1);
+    CHECK_FALSE(blocked.fires().front().waiting.empty());
+    for (auto id : blockers) blocked.traffic().remove(id);
+    blocked.update(1);
+    CHECK_FALSE(blocked.fires().front().engines.empty());
+}
+
+TEST_CASE("Amsterdam fire crews stand in front of the building instead of several blocks away") {
+    Vfs* vfs = game();
+    if (!vfs) return;
+    City city = City::load(*vfs, "metro/maps/amsterdam.grid");
+    city.location.year = 1920;
+    city.map.citizens = 20;
+    Simulation simulation(*vfs, city, Simulation::Options{4, 0, false});
+    simulation.setDrivers(0);
+    simulation.startFire();
+    simulation.update(1);
+    simulation.setFires(false);
+    simulation.update(8);
+    REQUIRE(simulation.fires().size() == 1);
+    const auto& fire = simulation.fires().front();
+    const auto& building = city.placements[fire.placement];
+
+    REQUIRE_FALSE(fire.engines.empty());
+    for (auto id : fire.engines) {
+        const auto* car = simulation.traffic().find(id);
+        REQUIRE(car);
+        std::vector<Agent> units;
+        simulation.traffic().appendAgents(*car, units);
+        REQUIRE_FALSE(units.empty());
+        const auto& a = units.front();
+        const auto& kind = simulation.kinds()[a.kind];
+        const auto mesh = ObjectMesh::parse(vfs->read(kind.def->meshPath));
+        CHECK(kind.def->name == "era1-fire-engine");
+        CHECK(mesh.boundsMax.y - mesh.boundsMin.y > 1.5f);
+        CHECK(std::abs(a.position.y - city.groundHeight(a.position.x, a.position.z)) < 1);
+        CHECK(length(a.position - fire.position) < 60);
+        CHECK(std::any_of(simulation.agents().begin(), simulation.agents().end(), [&](const Agent& rendered) {
+            return rendered.kind == a.kind && length(rendered.position - a.position) < 0.01f;
+        }));
+    }
+    REQUIRE(simulation.firefighters().size() == 3);
+    const auto f = mappicture::footprint(building, city.map.cellSize);
+    const auto access = simulation.citizens().roadAccess(fire.placement);
+    REQUIRE(access != RoadNetwork::kNone);
+    Vec3 outward = simulation.network().segments()[access].to - building.position;
+    outward.y = 0;
+    for (const auto& crew : simulation.firefighters()) {
+        const Vec3 p = crew.agent.position;
+        const auto& kind = simulation.kinds()[crew.agent.kind];
+        REQUIRE(kind.walk);
+        CHECK_FALSE(kind.walk->frames.empty());
+        CHECK(crew.spraying);
+        CHECK(length(crew.target - p) < 30);
+        CHECK(dot(p - building.position, outward) > 0);
+        CHECK((crew.target.x == doctest::Approx(f.x * city.map.cellSize) ||
+               crew.target.x == doctest::Approx((f.x + f.width) * city.map.cellSize) ||
+               crew.target.z == doctest::Approx(f.z * city.map.cellSize) ||
+               crew.target.z == doctest::Approx((f.z + f.length) * city.map.cellSize)));
+        CHECK(p.y == doctest::Approx(city.groundHeight(p.x, p.z)));
+        CHECK((p.x < f.x * city.map.cellSize || p.x > (f.x + f.width) * city.map.cellSize ||
+               p.z < f.z * city.map.cellSize || p.z > (f.z + f.length) * city.map.cellSize));
+    }
+}
+
+TEST_CASE("classic headlights match the actual glass faces in both native detail levels") {
+    Vfs* vfs = game();
+    if (!vfs) return;
+    for (const auto& profile : kClassicHeadlamps) {
+        const std::string path = "metro/objects/vehicles/era1/" + std::string(profile.model);
+        INFO(path);
+        const auto model = ObjectMesh::parse(vfs->read(path));
+        const auto lens = classicHeadlampProfile(path);
+        REQUIRE(lens[3] > 0);
+        for (const Mesh* mesh : {&model.mesh, &model.secondary}) {
+            REQUIRE_FALSE(mesh->vertices.empty());
+            for (float side : {-1.0f, 1.0f}) {
+                Vec3 low{1e9f, 1e9f, 1e9f}, high{-1e9f, -1e9f, -1e9f};
+                unsigned faces = 0;
+                for (std::size_t i = 0; i + 2 < mesh->indices.size(); i += 3) {
+                    const auto& a = mesh->vertices[mesh->indices[i]];
+                    const auto& b = mesh->vertices[mesh->indices[i + 1]];
+                    const auto& c = mesh->vertices[mesh->indices[i + 2]];
+                    const Vec3 centre = (a.position + b.position + c.position) * (1.0f / 3);
+                    if (a.normal.z > -0.98f || b.normal.z > -0.98f || c.normal.z > -0.98f ||
+                        std::abs(centre.z - lens[2]) > 0.005f ||
+                        std::hypot(centre.x - side * lens[0], centre.y - lens[1]) > lens[3]) continue;
+                    ++faces;
+                    for (Vec3 point : {a.position, b.position, c.position}) {
+                        low = {std::min(low.x, point.x), std::min(low.y, point.y), std::min(low.z, point.z)};
+                        high = {std::max(high.x, point.x), std::max(high.y, point.y), std::max(high.z, point.z)};
+                    }
+                }
+                REQUIRE(faces >= 2);
+                CHECK((low.x + high.x) / 2 == doctest::Approx(side * lens[0]).epsilon(0.005));
+                CHECK((low.y + high.y) / 2 == doctest::Approx(lens[1]).epsilon(0.005));
+                CHECK((high.x - low.x) / 2 == doctest::Approx(lens[3]).epsilon(0.01));
+                CHECK(high.z - low.z < 0.005f);
+            }
+        }
+    }
+    // The upper red warning lamps use their separate mask, as do newer cars.
+    CHECK(classicHeadlampProfile("metro/objects/vehicles/era2/sedan-01/sedan01.object")[3] == 0);
+}
+
+TEST_CASE("the steam locomotive lantern profile matches the actual faces above its buffers") {
+    Vfs* vfs = game();
+    if (!vfs) return;
+    const std::string path = "metro/objects/vehicles/era1/steam-locomotive/steam-locomotive.object";
+    const auto model = ObjectMesh::parse(vfs->read(path));
+    const auto lens = classicHeadlampProfile(path);
+    REQUIRE(lens[3] > 0);
+    CHECK(lens[2] > model.boundsMin.z + 0.4f); // the buffers are farther forward
+    for (float side : {-1.0f, 1.0f}) {
+        unsigned faces = 0;
+        for (std::size_t i = 0; i + 2 < model.mesh.indices.size(); i += 3) {
+            const auto& a = model.mesh.vertices[model.mesh.indices[i]];
+            const auto& b = model.mesh.vertices[model.mesh.indices[i + 1]];
+            const auto& c = model.mesh.vertices[model.mesh.indices[i + 2]];
+            const Vec3 centre = (a.position + b.position + c.position) * (1.0f / 3);
+            if (a.normal.z > -0.98f || b.normal.z > -0.98f || c.normal.z > -0.98f ||
+                std::abs(centre.z - lens[2]) > 0.005f ||
+                std::hypot(centre.x - side * lens[0], centre.y - lens[1]) > lens[3]) continue;
+            ++faces;
+            for (const Vec3 p : {a.position, b.position, c.position}) {
+                CHECK(std::abs(p.z - lens[2]) < 0.005f);
+                CHECK(std::hypot(p.x - side * lens[0], p.y - lens[1]) <= lens[3] + 0.001f);
+            }
+        }
+        CHECK(faces == 3); // each native lantern is a five-sided face
+    }
+    CHECK(classicHeadlampProfile("metro/objects/vehicles/era1/steam-locomotive/coal_carriage.object")[3] == 0);
+}
+
+TEST_CASE("the steam cabin glass maps to the cab and its rear opens onto the backhead") {
+    Vfs* vfs = game();
+    if (!vfs) return;
+    const auto model = ObjectMesh::parse(vfs->read(std::string(kSteamLocomotiveMesh)));
+    const auto weights = [](Vec2 p, Vec2 a, Vec2 b, Vec2 c) -> std::optional<Vec3> {
+        const float d = (b.y-c.y)*(a.x-c.x)+(c.x-b.x)*(a.y-c.y);
+        if (std::abs(d)<1e-8f) return std::nullopt;
+        const float u = ((b.y-c.y)*(p.x-c.x)+(c.x-b.x)*(p.y-c.y))/d;
+        const float v = ((c.y-a.y)*(p.x-c.x)+(a.x-c.x)*(p.y-c.y))/d;
+        if (u < -1e-5f || v < -1e-5f || u+v > 1.00001f) return std::nullopt;
+        return Vec3{u,v,1-u-v};
+    };
+    for (const auto& pane : kSteamCabinWindows) {
+        const Vec2 uv{(pane[0]+pane[2])*0.5f,(pane[1]+pane[3])*0.5f};
+        unsigned glassFaces = 0;
+        for (std::size_t i=0;i+2<model.mesh.indices.size();i+=3) {
+            const auto& a=model.mesh.vertices[model.mesh.indices[i]];
+            const auto& b=model.mesh.vertices[model.mesh.indices[i+1]];
+            const auto& c=model.mesh.vertices[model.mesh.indices[i+2]];
+            const auto wrap=[](Vec2 p) { return Vec2{p.x-std::floor(p.x),p.y-std::floor(p.y)}; };
+            const auto w=weights(uv,wrap(a.uv),wrap(b.uv),wrap(c.uv));
+            if (!w) continue;
+            const Vec3 at=a.position*w->x+b.position*w->y+c.position*w->z;
+            if (at.z<0 || at.y<1.3f || at.y>2.6f) continue;
+            ++glassFaces;
+            CHECK(std::abs(at.x)>0.5f);
+            CHECK(at.z<1.8f);
+        }
+        CHECK(glassFaces>0);
+    }
+    // A view through the rear at the height of the driver's windows reaches
+    // the inner backhead, not a closed wall at the rear edge of the roof.
+    float backhead=-1e9f;
+    for (std::size_t i=0;i+2<model.mesh.indices.size();i+=3) {
+        const auto& a=model.mesh.vertices[model.mesh.indices[i]];
+        const auto& b=model.mesh.vertices[model.mesh.indices[i+1]];
+        const auto& c=model.mesh.vertices[model.mesh.indices[i+2]];
+        if (a.normal.z<0.7f || b.normal.z<0.7f || c.normal.z<0.7f) continue;
+        const auto w=weights({0,2.1f},{a.position.x,a.position.y},{b.position.x,b.position.y},{c.position.x,c.position.y});
+        if (w) backhead=std::max(backhead,a.position.z*w->x+b.position.z*w->y+c.position.z*w->z);
+    }
+    CHECK(backhead>1.1f);
+    CHECK(backhead<1.3f);
+    CHECK(model.boundsMax.z-backhead>1.3f);
 }
 
 TEST_SUITE_END();

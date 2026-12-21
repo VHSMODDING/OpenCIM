@@ -115,3 +115,11 @@ is loaded again.
 
 Not all actions find their item: most of those that do not are removals of trees drawn again since, and children whose
 parent is missing (the engine skips those too).
+
+OpenCiM action `0x4f435701` sets the profile of a connected body of water. Its
+8-byte payload follows the water action's layout: i16 seed x, u16 reserved,
+i16 seed z, u16 profile (0 River, 1 Lake, 2 Sea). It changes only the profile
+metadata, following four-neighbour water cells from the seed. It is replayed
+by the editor and during map loading; it is skipped during live city growth,
+as the existing ground and water actions are. Grid and timeline chunk IDs are
+separate namespaces. Verified by serialization and native editor undo tests.

@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "render/CityRenderer.h"
+#include "render/ClassicHeadlamps.h"
 #include "render/AtmosphericSky.h"
+#include "render/WaterWaves.h"
 
 #include "core/Log.h"
 #include "core/Text.h"
@@ -146,6 +148,34 @@ vec3 streetLighting(vec3 position, vec3 normal) {
     return result * contact * uDarkness;
 }
 
+// Dark painted metal still reflects station lamps. Its specular reflection
+// must not be multiplied by the almost-black diffuse paint, as a diffuse
+// light is; otherwise steam engines disappear beside brightly lit platforms.
+vec3 streetReflection(vec3 position, vec3 normal, vec3 view) {
+    if (!uStreetLights || uDarkness <= 0.0) return vec3(0.0);
+    ivec2 size = textureSize(uStreetLightMap, 0);
+    int width = size.x / 8;
+    ivec2 cell = ivec2(floor(position.xz / uStreetLightCell));
+    if (any(lessThan(cell, ivec2(0))) || cell.x >= width || cell.y >= size.y) return vec3(0.0);
+    vec3 result = vec3(0.0);
+    for (int i = 0; i < 4; ++i) {
+        vec4 lamp = texelFetch(uStreetLightMap, cell + ivec2(i * width, 0), 0);
+        float radius = abs(lamp.w);
+        if (radius < 0.1) continue;
+        vec3 delta = lamp.xyz - position;
+        float distance = length(delta);
+        vec3 direction = delta / max(distance, 0.1);
+        float edge = max(0.0, 1.0 - pow(distance / radius, 4.0));
+        float falloff = edge * edge * 1.65 / (1.0 + distance * distance * 0.045);
+        vec4 energy = texelFetch(uStreetLightMap, cell + ivec2((i + 4) * width, 0), 0);
+        float down = smoothstep(0.05, 0.72, direction.y);
+        float facing = max(dot(normal, direction), 0.0);
+        float sheen = pow(max(dot(normal, normalize(direction + view)), 0.0), 24.0);
+        result += energy.rgb * energy.a * falloff * down * facing * sheen;
+    }
+    return result * uDarkness;
+}
+
 // Share of the sun that reaches a point.
 float sunlight(vec3 position, vec3 normal) {
     if (!uShadows) return 1.0;
@@ -165,7 +195,7 @@ float sunlight(vec3 position, vec3 normal) {
 // linear light directly to those bytes crushed dark roads and clipped pale
 // facades. Encoding the illumination is equivalent to decoding the albedo,
 // lighting it in linear space, then encoding the diffuse result (gamma 2.2).
-vec3 shade(vec3 albedo, vec3 normal, float occlusion, float sun, vec3 localLight) {
+vec3 shade(vec3 albedo, vec3 normal, float occlusion, float sun, vec3 localLight, bool vehicleTexture) {
     float skyFacing = clamp(normal.y * 0.5 + 0.5, 0.0, 1.0);
     vec3 sky = uAmbient * mix(0.70, 1.12, skyFacing);
     // Broad indirect daylight also reaches the pavement in building shadows.
@@ -179,9 +209,21 @@ vec3 shade(vec3 albedo, vec3 normal, float occlusion, float sun, vec3 localLight
     // map darkens the texture itself, under every light.
     if (uHdr) {
         vec3 light = sky + bounce + uSunColor * (max(dot(normal, uToSun), 0.0) * (0.2 + 0.8 * sun));
-        return albedo * (max(light, vec3(0.0)) * clamp(occlusion, 0.0, 1.0) + localLight);
+        vec3 incoming = max(light, vec3(0.0)) * clamp(occlusion, 0.0, 1.0) + localLight;
+        if (vehicleTexture && uDarkness > 0.0) {
+            // These vehicle atlases already contain dark painted shading.
+            // The HDR final pass has no gamma conversion: applying linear
+            // night light to their display-encoded pixels crushed the detail.
+            // Encode sub-unit illumination, preserving bright lamp energy.
+            vec3 encoded = pow(min(incoming, vec3(1.0)), vec3(1.0 / 2.2)) + max(incoming - 1.0, vec3(0.0));
+            incoming = mix(incoming, encoded, uDarkness);
+        }
+        return albedo * incoming;
     }
     return albedo * pow(max(irradiance, vec3(0.0)), vec3(1.0 / 2.2));
+}
+vec3 shade(vec3 albedo, vec3 normal, float occlusion, float sun, vec3 localLight) {
+    return shade(albedo, normal, occlusion, sun, localLight, false);
 }
 vec3 shade(vec3 albedo, vec3 normal, float occlusion, float sun) {
     return shade(albedo, normal, occlusion, sun, vec3(0.0));
@@ -444,6 +486,7 @@ layout(location = 9) in vec4 aVertexColour;
 out vec3 vPosition;
 out vec3 vNormal;
 out vec3 vLocal;
+out vec3 vCharacterColour;
 out vec3 vLocalNormal;
 out vec2 vUv;
 out vec2 vUv2;
@@ -460,6 +503,7 @@ void main() {
     vOrigin = iPositionYaw.xyz;
     vLights = iLights;
     vLocal = aPosition;
+    vCharacterColour = aVertexColour.bgr;
     vLocalNormal = aNormal;
     float c = cos(iPositionYaw.w), s = sin(iPositionYaw.w);
     float cp = cos(iScalePitch.z), sp = sin(iScalePitch.z);
@@ -487,6 +531,7 @@ constexpr const char* kObjectFragment = R"(
 in vec3 vPosition;
 in vec3 vNormal;
 in vec3 vLocal;
+in vec3 vCharacterColour;
 in vec3 vLocalNormal;
 in vec2 vUv;
 in vec2 vUv2;
@@ -524,8 +569,12 @@ uniform bool uRoadVehicle;
 uniform bool uTransitVehicle;
 uniform vec4 uHeadlampUv;
 uniform vec4 uHeadlampUv2;
+uniform vec4 uClassicHeadlamps; // abs(x), y, z, radius of the mirrored round lenses
+uniform bool uSteamCabin;
+uniform vec4 uSteamCabinWindows[3];
 uniform bool uVehicleSurface;
 uniform bool uEmergencyVehicle;
+uniform bool uVintageFireEngine;
 uniform int uBeaconCount;
 uniform vec4 uBeaconRects[8];
 uniform vec3 uBeaconColors[8];
@@ -730,6 +779,15 @@ void main() {
     if (uEmergencyVehicle && vLights >= 16.0) {
         vec3 p = (vLocal - uVehicleMin) / max(uVehicleMax - uVehicleMin, vec3(0.01));
         beacon = warningLens(texel.rgb, emission, uv);
+        if (uVintageFireEngine) {
+            // The two round lenses above the 1920s engine's windscreen.
+            // Spatial masking keeps its shared white headlamp atlas untouched.
+            float circle = length(vec2(abs(vLocal.x) - 0.68783, vLocal.y - 2.34647));
+            float mask = (1.0 - smoothstep(0.125, 0.137, circle)) *
+                (1.0 - smoothstep(0.012, 0.035, abs(vLocal.z + 2.03553))) * step(0.5, -vLocalNormal.z);
+            beacon = vec3(1.0, 0.025, 0.008) * mask;
+            color.rgb = mix(color.rgb, vec3(0.32, 0.008, 0.004), mask);
+        }
         emission *= 1.0 - clamp(max(beacon.r, beacon.b), 0.0, 1.0);
         if (mod(floor(vLights / 8.0), 2.0) > 0.5) {
             float phase = fract(uTime * (uBeaconRotating ? 1.8 : 1.7) + step(0.5, p.x) * 0.5);
@@ -758,6 +816,8 @@ void main() {
         color.rgb = mix(color.rgb, dayGlass, glass * interior * (1.0 - uDarkness) * 0.85);
     }
     vec3 normal = flatNormal;
+    // Dedicated crew geometry supplies skin, brass, leather and coat colours.
+    if (mod(floor(vLights / 32.0), 2.0) > 0.5) color.rgb = vCharacterColour;
     vec3 localNormal = normalize(gl_FrontFacing ? vLocalNormal : -vLocalNormal);
     if ((uMaps & 1) != 0) {
         // The meshes have no tangents: derive them from the texture coordinates.
@@ -787,7 +847,7 @@ void main() {
         color.rgb = snow > 0.0 ? mix(base, snowMaterial(color.rgb, vPosition), snow) : base;
         vec3 surfaceNormal = snow > 0.0 ? normalize(mix(normal, snowNormal(flatNormal, vPosition), snow)) : normal;
         lit = shade(color.rgb, surfaceNormal, texture(uOcclusion, uSwapUv ? vUv : vUv2).r, sun,
-                    streetLighting(vPosition, surfaceNormal));
+                    streetLighting(vPosition, surfaceNormal), uVehicleSurface);
         lit += (color.rgb * 0.8 + vec3(0.12)) * emergencyLighting(vPosition, flatNormal);
         if ((uMaps & 2) != 0) {
             vec3 halfway = normalize(uToSun + normalize(uEye - vPosition));
@@ -797,6 +857,17 @@ void main() {
             float exponent = uVehicleSurface ? 40.0 / (1.0 + 40.0 * max(dot(nx, nx), dot(ny, ny))) : 40.0;
             float highlight = pow(max(dot(normal, halfway), 0.0), exponent) * (exponent / 40.0);
             lit += texture(uSpecular, uv).rgb * uSunColor * (highlight * sun * 0.6) * (1.0 - snow);
+            if (uVehicleSurface && uDarkness > 0.0) {
+                vec3 view = normalize(uEye - vPosition);
+                vec3 material = texture(uSpecular, uv).rgb;
+                vec3 reflected = reflect(-view, normal);
+                float sky = mix(0.28, 0.85, smoothstep(-0.15, 0.8, reflected.y));
+                // Broad sky reflection reveals curved boilers and tenders;
+                // the authored specular atlas keeps coal and dull paint dark.
+                float edge = pow(1.0 - max(dot(normal, view), 0.0), 5.0);
+                vec3 reflectance = mix(material, vec3(1.0), edge * 0.35);
+                lit += reflectance * (uAmbient * sky * uDarkness + streetReflection(vPosition, normal, view));
+            }
         }
         if (uSurfaceClass > 0) lit = mix(lit, wetGround(lit, vPosition, flatNormal, uSurfaceClass), 1.0 - snow);
         else if (uSnowy >= 1.0 && wet > 0.0) lit += wetShine(vPosition, flatNormal, wet) * (1.0 - snow) * 0.35;
@@ -924,7 +995,47 @@ void main() {
                     whiteLens = max(whiteLens, 1.0 - smoothstep(0.85, 1.0, otherLens));
                 }
             }
-            lit += uDarkness * low * side * (vec3(0.95, 0.85, 0.63) * whiteLens * front * frontOn * (uTransitVehicle ? 3.0 : 1.0) + vec3(0.80, 0.035, 0.015) * redLens * rear * rearOn);
+            float headlight = low * side * whiteLens * front * (uTransitVehicle ? 3.0 : 1.0);
+            if (uClassicHeadlamps.w > 0.0) {
+                // The old diffuse/specular atlases shade the lens itself and
+                // share bright texels with bumpers and chrome. Light the real
+                // glass face uniformly; leave that painted shading out of its
+                // emission mask and retain a narrow unlit metal rim.
+                vec2 delta = vec2(abs(vLocal.x) - uClassicHeadlamps.x, vLocal.y - uClassicHeadlamps.y);
+                float circle = length(delta) / uClassicHeadlamps.w;
+                float face = (1.0 - smoothstep(0.012, 0.030, abs(vLocal.z - uClassicHeadlamps.z))) *
+                    smoothstep(0.85, 0.98, -vLocalNormal.z);
+                float lens = 1.0 - smoothstep(0.90, 0.98, circle);
+                float detail = 0.90 + 0.10 * dot(texel.rgb, vec3(0.299, 0.587, 0.114));
+                headlight = face * lens * detail * 1.8;
+            }
+            lit += uDarkness * (vec3(0.95, 0.85, 0.63) * headlight * frontOn +
+                vec3(0.80, 0.035, 0.015) * low * side * redLens * rear * rearOn);
+        }
+        if (uSteamCabin && uDarkness > 0.0 && mod(floor(vLights / 4.0), 2.0) > 0.5) {
+            // A restrained firebox glow, with a slow, continuous flicker.
+            float phase = hash12(vOrigin.xz + 11.7) * 6.28318;
+            float fire = 0.90 + 0.06 * sin(uTime * 2.3 + phase) + 0.04 * sin(uTime * 4.1 + phase * 1.7);
+            vec3 orange = vec3(1.0, 0.24, 0.035) * fire * uDarkness;
+            float glass = 0.0;
+            for (int i = 0; i < 3; ++i) {
+                vec4 pane = uSteamCabinWindows[i];
+                vec2 edge = vec2(0.65 / 512.0, 0.65 / 256.0);
+                vec2 inside = smoothstep(pane.xy, pane.xy + edge, fract(uv)) *
+                              (1.0 - smoothstep(pane.zw - edge, pane.zw, fract(uv)));
+                glass = max(glass, inside.x * inside.y);
+            }
+            glass *= step(0.0, vLocal.z) * step(1.3, vLocal.y) * (1.0 - step(2.6, vLocal.y));
+            lit += orange * glass * (0.32 + dot(texel.rgb, vec3(0.08)));
+            // The cab is open toward the tender. Illuminate its existing
+            // backhead, floor and inner walls; do not fill the opening with
+            // an emissive rectangle or light the outside of the boiler.
+            vec3 delta = vec3(0.0, 1.55, 1.55) - vLocal;
+            float distance2 = dot(delta, delta);
+            float interior = step(1.10, vLocal.z) * (1.0 - step(2.66, vLocal.z)) *
+                             step(1.27, vLocal.y) * (1.0 - step(2.9, vLocal.y));
+            float facing = max(dot(localNormal, delta * inversesqrt(max(distance2, 0.01))), 0.0);
+            lit += orange * (color.rgb * 0.75 + vec3(0.035)) * interior * facing * (1.4 / (1.0 + distance2 * 3.0));
         }
         if (uCabinFallback && mod(floor(vLights / 4.0), 2.0) > 0.5) {
             // The native specular maps distinguish window glass from the
@@ -1379,12 +1490,15 @@ void main() {
 )";
 
 constexpr const char* kWaterVertex = R"(
-uniform vec2 uSize;
-uniform float uLevel;
+uniform vec2 uWaterGrid;
 out vec3 vPosition;
 void main() {
-    vec2 corner = vec2(gl_VertexID & 1, gl_VertexID >> 1);
-    vPosition = vec3(corner.x * uSize.x, uLevel, corner.y * uSize.y);
+    int tile = gl_VertexID / 6;
+    int vertex = gl_VertexID % 6;
+    const vec2 corners[6] = vec2[6](vec2(0,0), vec2(0,1), vec2(1,0), vec2(1,0), vec2(0,1), vec2(1,1));
+    vec2 p = min((vec2(tile % int(uWaterGrid.x), tile / int(uWaterGrid.x)) + corners[vertex]) * (uWaterSpacing * 2.0), uSize);
+    float displacement = broadWaterWaves(p).x + waterState(p).r;
+    vPosition = vec3(p.x, uLevel + displacement, p.y);
     gl_Position = uViewProjection * vec4(vPosition, 1.0);
 }
 )";
@@ -1396,27 +1510,20 @@ void main() {
 // surface: (water level - ground) / 4 height units a step out of 255, twice
 // (GSystem.dll createWaterVertex, after Pfahli's OpenCiM docs/renderer/terrain.md
 // section 7); so the bed shows through near the bank, with foam. OpenCiM's
-// own: boat wakes, rain rings, the sky map dimmed at night, and, as an option,
-// the city mirrored in it.
+// own: persistent surface waves, rain rings, the sky dimmed at night and an
+// optional reflection of the city.
 constexpr const char* kWaterFragment = R"(
 in vec3 vPosition;
 out vec4 oColor;
 uniform sampler2D uWaves;   // water-n
 uniform sampler2D uWaves2;  // water-n2
 uniform samplerCube uSkyMap; // textures/envmap.dds
-uniform isampler2D uHeight;
-uniform int uWaterUnits;    // the water level in height units
 uniform sampler2D uReflection;
 uniform mat4 uReflectionProjection;
 uniform bool uHasReflection;
 uniform bool uLiveSky;
 
-uniform float uTime;
-uniform usampler2D uAttributes;
-uniform float uCellSize;
 uniform bool uUnderground;
-uniform int uWakeCount;
-uniform vec4 uWakes[8];
 float depthAt(ivec2 c) {
     int h = texelFetch(uHeight, clamp(c, ivec2(0), textureSize(uHeight, 0) - 1), 0).r;
     return float(clamp((uWaterUnits - h) >> 2, 0, 255)) / 255.0;
@@ -1438,40 +1545,23 @@ void main() {
     float wave = sin(vPosition.x * (3.14159 / 8.0) + uTime * 2.30097118) * sin(vPosition.z * (3.14159 / 8.0) + uTime * 1.30081570) * 0.25;
     float vertexAlpha = 2.0 * depth * (1.0 + wave * 0.1);
 
+    uint kind = texelFetch(uWaterKinds, cell, 0).r;
+    float drift = uTime * (kind == 1u ? 0.45 : (kind == 2u ? 1.1 : 0.9));
     vec2 uv = vPosition.xz * 0.5; // 1.5 a cell
-    vec4 n1 = texture(uWaves, vec2(uv.x + uTime * 0.314814815, uv.y + uTime) * 0.052734375) - 0.5;
-    vec4 n2 = texture(uWaves2, vec2(uv.x - uTime * 0.406250000, uv.y - uTime * 0.718750000) * 0.031250000) - 0.5;
-    vec4 n3 = texture(uWaves, vec2(uv.x - uTime * 0.532608696, uv.y + uTime) * 0.089843750) - 0.5;
-    vec4 n4 = texture(uWaves2, vec2(uv.x + uTime * 0.291666667, uv.y - uTime * 1.097222222) * 0.070312500) - 0.5;
+    vec4 n1 = texture(uWaves, vec2(uv.x + drift * 0.314814815, uv.y + drift) * 0.052734375) - 0.5;
+    vec4 n2 = texture(uWaves2, vec2(uv.x - drift * 0.406250000, uv.y - drift * 0.718750000) * 0.031250000) - 0.5;
+    vec4 n3 = texture(uWaves, vec2(uv.x - drift * 0.532608696, uv.y + drift) * 0.089843750) - 0.5;
+    vec4 n4 = texture(uWaves2, vec2(uv.x + drift * 0.291666667, uv.y - drift * 1.097222222) * 0.070312500) - 0.5;
     vec4 m = n1 * n2 + n3 * n4;
     // Its tangent frame: x along x, y along -z, z up.
     vec3 normal = normalize(vec3(m.x, m.z, -m.y));
+    normal = normalize(mix(vec3(0, 1, 0), normal, kind == 1u ? 0.45 : (kind == 2u ? 1.0 : 0.85)));
 
-    // OpenCiM's: rain rings and the wakes of boats.
-    vec2 slope = rainRipples(vPosition) * 1.4;
-    float foam = 0.0;
-    for (int i = 0; i < uWakeCount; ++i) {
-        vec4 boat = uWakes[i];
-        vec2 delta = vPosition.xz - boat.xy;
-        vec2 back = vec2(sin(boat.z), cos(boat.z));
-        float along = dot(delta, back);
-        float across = dot(delta, vec2(back.y, -back.x));
-        if (along > 0.0 && along < 65.0 && abs(across) < 25.0) {
-            vec2 local = vec2(along, across);
-            float grain = valueNoise(local * vec2(0.65, 0.85) - vec2(uTime * 0.20, 0.0));
-            float fine = valueNoise(local * vec2(1.65, 2.10) - vec2(uTime * 0.30, 0.0));
-            float fade = (1.0 - smoothstep(25.0, 65.0, along)) * smoothstep(0.0, 2.0, along);
-            float width = 1.8 + along * 0.24;
-            float edge = exp(-pow((abs(across) - width) / (1.2 + along * 0.04), 2.0));
-            float crest = smoothstep(-0.4, 0.9, sin(along * 0.55 - uTime * 1.1 + grain * 2.0));
-            float churn = exp(-abs(across) / (1.4 + along * 0.10)) * exp(-along * 0.085);
-            float broken = smoothstep(0.38, 0.70, grain * 0.55 + fine * 0.45);
-            vec2 side = vec2(back.y, -back.x) * sign(across);
-            float phase = along * 0.55 - abs(across) * 0.8 - uTime * 1.1 + grain;
-            slope += boat.w * fade * edge * sin(phase) * (side - back * 0.22) * 0.14;
-            foam += boat.w * fade * (edge * crest * broken * 0.035 + churn * (0.02 + broken * 0.16));
-        }
-    }
+    vec4 state = waterState(vPosition.xz);
+    vec3 broad = broadWaterWaves(vPosition.xz);
+    vec2 slope = rainRipples(vPosition) * 1.4 - broad.yz - state.gb;
+    float foam = state.a * (0.45 + 0.55 * valueNoise(vPosition.xz * 1.7));
+    // Keep the original material, but let the simulated surface orient it.
     normal = normalize(normal + vec3(slope.x, 0.0, slope.y));
 
     vec3 view = normalize(vPosition - uEye); // from the eye
@@ -1978,7 +2068,7 @@ const void* bufferOffset(std::size_t n) { return reinterpret_cast<const void*>(n
 
 CityRenderer::CityRenderer(const Vfs& vfs, TextureCache& textures)
     : vfs_(vfs), textures_(textures), pathShader_(kCommon, kPathVertex, kPathFragment), surfaceShader_(kCommon, kObjectVertex, kSurfaceFragment), surfaceBakeShader_("", kLandmarkGlowVertex, kSurfaceBakeFragment), sprayShader_(kCommon, kSprayVertex, kSprayFragment), objectShader_(kCommon, kObjectVertex, kObjectFragment),
-      terrainShader_(kCommon, kTerrainVertex, kTerrainFragment), waterShader_((std::string(kCommon) + kAtmosphericSky).c_str(), kWaterVertex, kWaterFragment), shadowShader_(kCommon, kObjectVertex, kShadowFragment),
+      terrainShader_(kCommon, kTerrainVertex, kTerrainFragment), waterShader_((std::string(kCommon) + kAtmosphericSky + kWaterSurface).c_str(), kWaterVertex, kWaterFragment), shadowShader_(kCommon, kObjectVertex, kShadowFragment),
       earthShader_(kCommon, kEarthVertex, kEarthFragment), skyShader_((std::string(kCommon) + kAtmosphericSky).c_str(), kSkyVertex, kSkyFragment), fallShader_(kCommon, kFallVertex, kFallFragment),
       lampHaloShader_(kCommon, kLampHaloVertex, kLampHaloFragment),
       sparkleShader_(kCommon, kSparkleVertex, kSparkleFragment), beaconShader_(kCommon, kBeaconVertex, kBeaconFragment), fireworksShader_(kCommon, kFireworksVertex, kFireworksFragment), particleShader_(kCommon, kParticleVertex, kParticleFragment),
@@ -2184,6 +2274,14 @@ void CityRenderer::resizeTarget(int width, int height, int samples, bool hdr) {
 }
 
 void CityRenderer::clear() {
+    waterSurface_ = WaterSurface{};
+    waterKinds_.clear();
+    boatWakes_.clear();
+    hasWater_ = false;
+    for (GLuint* t : {&waterStateTexture_, &waterKindTexture_}) {
+        if (*t) glDeleteTextures(1, t);
+        *t = 0;
+    }
     surfaceValid_ = false;
     for (auto& rig : projectorRigs_) if (rig.shadows) glDeleteTextures(1, &rig.shadows);
     projectorRigs_.clear();
@@ -2334,6 +2432,12 @@ std::vector<CityRenderer::BeaconLens> CityRenderer::beaconAtlas(const std::strin
 
 void CityRenderer::configureEmergencyVehicle(Batch& batch, const std::string& meshPath) {
     batch.rotatingBeacon = meshPath.find("/era2/") != std::string::npos || meshPath.find("/era3/") != std::string::npos;
+    batch.vintageFireEngine = meshPath.find("metro/objects/vehicles/era1/fire-engine/") != std::string::npos;
+    if (batch.vintageFireEngine) {
+        batch.beacons[0] = {{-0.68783f, 2.34647f, -2.05f}, {1.0f, 0.025f, 0.008f}, true};
+        batch.beacons[1] = {{ 0.68783f, 2.34647f, -2.05f}, {1.0f, 0.025f, 0.008f}, true};
+        return;
+    }
     if (!std::any_of(batch.parts.begin(), batch.parts.end(), [](const Part& p) { return !p.beaconLenses.empty(); })) return;
     // Locate the textured warning lights on the actual mesh, so their light
     // reaches the street and nearby surfaces from the appropriate height.
@@ -2866,6 +2970,13 @@ void CityRenderer::setCity(const City& city) {
     mapDepth_ = map.depth;
     cellSize_ = map.cellSize;
     hasWater_ = std::any_of(map.cells.begin(), map.cells.end(), [](const auto& cell) { return cell.water(); });
+    waterSurface_.reset(map);
+    waterStateTexture_ = mapTexture(GL_RGBA32F, GL_RGBA, GL_FLOAT, waterSurface_.width(), waterSurface_.depth(), waterSurface_.pixels().data());
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    updateWaterTerrain(map);
 
     std::vector<std::int16_t> heights(map.cells.size());
     std::vector<std::uint16_t> attributes(map.cells.size() * 2);
@@ -3095,11 +3206,14 @@ void CityRenderer::updateGround(const City& city, const std::array<std::uint32_t
     surfaceValid_ = false;
     if (!attributeTexture_ || c[2] <= c[0] || c[3] <= c[1]) return;
     const std::uint32_t w = c[2] - c[0], h = c[3] - c[1];
+    bool waterChanged = false;
     std::vector<std::uint16_t> attributes;
     attributes.reserve(std::size_t(w) * h * 2);
     for (std::uint32_t z = c[1]; z < c[3]; ++z)
         for (std::uint32_t x = c[0]; x < c[2]; ++x) {
             const std::size_t i = std::size_t(z) * city.map.width + x;
+            waterChanged |= ((attributes_[i * 2] ^ city.map.cells[i].attributes) & 0x2000) != 0 ||
+                            waterKinds_[i] != static_cast<std::uint8_t>(city.map.waterKind(i));
             attributes_[i * 2] = city.map.cell(x, z).attributes;
             hasWater_ = hasWater_ || city.map.cell(x, z).water();
             attributes_[i * 2 + 1] = static_cast<std::uint16_t>(city.pavedMask[i] | (city.excavationMask[i] << 4) | (attributes_[i * 2 + 1] & 0x100));
@@ -3126,6 +3240,7 @@ void CityRenderer::updateGround(const City& city, const std::array<std::uint32_t
             heights_[i] = city.map.cells[i].height;
             heights.push_back(heights_[i]);
         }
+    if (moved || waterChanged) updateWaterTerrain(city.map);
     if (!moved) return;
     bindTexture(0, heightTexture_);
     glTexSubImage2D(GL_TEXTURE_2D, 0, static_cast<GLint>(c[0]), static_cast<GLint>(c[1]), static_cast<GLsizei>(w), static_cast<GLsizei>(h), GL_RED_INTEGER,
@@ -3200,6 +3315,8 @@ void CityRenderer::setAgentKinds(const std::vector<AgentKind>& kinds) {
                 (kind.def->frontOffset > 0 && (path.find("/bus") != std::string::npos ||
                  path.find("/tram") != std::string::npos || path.find("/metro") != std::string::npos));
             b.roadVehicle = b.kind == Batch::Kind::Vehicle && ((kind.def->name.starts_with("era") && !worldCabinModel(path)) || land);
+            if (b.kind == Batch::Kind::Vehicle) b.classicHeadlamps = classicHeadlampProfile(path);
+            b.steamLocomotive = path == kSteamLocomotiveMesh;
             b.emergencyVehicle = b.roadVehicle && (kind.def->name.ends_with("-ambulance") ||
                 kind.def->name.ends_with("-fire-engine") || kind.def->name.ends_with("-police-car"));
             b.cabinKind = path.find("aircraft") != std::string::npos || type == 4 ? 1 :
@@ -3296,6 +3413,8 @@ float CityRenderer::setSingleObject(const std::string& meshPath, bool emergencyP
         b.cabinKind = meshPath.find("aircraft") != std::string::npos ? 1 :
                       boatModel(meshPath) ? 2 : 0;
         b.publicVehicle = land || meshPath.find("/waterbus") != std::string::npos || worldCabinModel(meshPath);
+        b.classicHeadlamps = classicHeadlampProfile(meshPath);
+        b.steamLocomotive = meshPath == kSteamLocomotiveMesh;
         b.emergencyVehicle = meshPath.find("/ambulance/") != std::string::npos || meshPath.find("/fire-engine/") != std::string::npos || meshPath.find("/police") != std::string::npos;
         if (b.emergencyVehicle) configureEmergencyVehicle(b, meshPath);
     }
@@ -3421,6 +3540,7 @@ void CityRenderer::setCommon(const Shader& shader, const Mat4& viewProjection, c
     shader.set("uAmbient", options.light.ambient);
     shader.set("uDarkness", options.light.darkness);
     const Atmosphere& a = options.atmosphere;
+    shader.set("uWaterWind", a.wind);
     shader.set("uLiveSky", a.sky ? 1 : 0);
     shader.set("uSkyZenith", a.zenith);
     shader.set("uSkySun", a.sunDirection);
@@ -3592,7 +3712,18 @@ void CityRenderer::drawEarth(RenderStats& stats) {
     stats.triangles += static_cast<std::size_t>(earthCount_) / 3;
 }
 
-void CityRenderer::drawWater(float seconds, bool underground, const Camera& camera, RenderStats& stats) {
+void CityRenderer::updateWaterTerrain(const GridMap& map) {
+    waterSurface_.terrain(map);
+    waterKinds_.resize(map.cells.size());
+    for (std::size_t i = 0; i < waterKinds_.size(); ++i) waterKinds_[i] = static_cast<std::uint8_t>(map.waterKind(i));
+    if (waterKindTexture_) glDeleteTextures(1, &waterKindTexture_);
+    waterKindTexture_ = mapTexture(GL_R8UI, GL_RED_INTEGER, GL_UNSIGNED_BYTE, map.width, map.depth, waterKinds_.data());
+    bindTexture(6, waterStateTexture_);
+    glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, waterSurface_.width(), waterSurface_.depth(), GL_RGBA, GL_FLOAT, waterSurface_.pixels().data());
+}
+
+void CityRenderer::drawWater(float seconds, bool underground, const Camera&, RenderStats& stats) {
+    if (!hasWater_ || !waterStateTexture_) return;
     bindTexture(0, waterTexture_);
     waterShader_.set("uWaves", 0);
     bindTexture(3, waterTexture2_);
@@ -3612,26 +3743,22 @@ void CityRenderer::drawWater(float seconds, bool underground, const Camera& came
     waterShader_.set("uCellSize", cellSize_);
     waterShader_.set("uUnderground", underground ? 1 : 0);
     waterShader_.set("uTime", seconds);
-    const std::size_t count = std::min<std::size_t>(8, boatWakes_.size());
-    const auto distanceSquared = [&](const auto& w) {
-        const float x = w[0] - camera.target.x, z = w[1] - camera.target.z;
-        return x * x + z * z;
-    };
-    std::partial_sort(boatWakes_.begin(), boatWakes_.begin() + static_cast<std::ptrdiff_t>(count), boatWakes_.end(),
-                      [&](const auto& a, const auto& b) { return distanceSquared(a) < distanceSquared(b); });
-    waterShader_.set("uWakeCount", static_cast<int>(count));
-    for (std::size_t i = 0; i < count; ++i) {
-        const auto& wake = boatWakes_[i];
-        const std::string name = "uWakes[" + std::to_string(i) + "]";
-        waterShader_.set(name.c_str(), wake[0], wake[1], wake[2], wake[3]);
-    }
+    bindTexture(6, waterStateTexture_);
+    waterShader_.set("uWaterState", 6);
+    bindTexture(7, waterKindTexture_);
+    waterShader_.set("uWaterKinds", 7);
+    waterShader_.set("uWaterSpacing", waterSurface_.spacing());
+    const int gridX = waterSurface_.width() / 2;
+    const int gridZ = waterSurface_.depth() / 2;
+    waterShader_.set("uWaterGrid", Vec2{static_cast<float>(gridX), static_cast<float>(gridZ)});
     waterShader_.set("uWeatherTime", seconds);
     waterShader_.set("uLevel", static_cast<float>(GridMap::kWaterLevel) * GridMap::kHeightUnit);
     waterShader_.set("uSize", Vec2{static_cast<float>(mapWidth_) * cellSize_, static_cast<float>(mapDepth_) * cellSize_});
     glEnable(GL_BLEND);
     glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
     gl::BindVertexArray(terrainVao_); // the vertices come from gl_VertexID
-    glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+    glDrawArrays(GL_TRIANGLES, 0, gridX * gridZ * 6);
+    stats.triangles += static_cast<std::size_t>(gridX) * gridZ * 2;
     glDisable(GL_BLEND);
     ++stats.drawCalls;
 }
@@ -3905,6 +4032,10 @@ void CityRenderer::drawObjects(bool translucent, const RenderOptions& options, R
     objectShader_.set("uWindowMask", 5);
     objectShader_.set("uSignMask", 6);
     objectShader_.set("uPaintMask", 7);
+    for (std::size_t i = 0; i < kSteamCabinWindows.size(); ++i) {
+        const auto& pane = kSteamCabinWindows[i];
+        objectShader_.set(("uSteamCabinWindows[" + std::to_string(i) + "]").c_str(), pane[0], pane[1], pane[2], pane[3]);
+    }
     // Materials frequently share textures. Track bindings for this pass only,
     // since the terrain, UI and texture loader use the same context.
     std::array<GLuint, 8> bound;
@@ -3928,6 +4059,8 @@ void CityRenderer::drawObjects(bool translucent, const RenderOptions& options, R
         objectShader_.set("uBuildingSurface", b.kind == Kind::Building ? 1 : 0);
         const bool windows = a.windows && (b.kind == Kind::Building || b.station || b.cathedral);
         const bool road = a.headlights && b.roadVehicle;
+        objectShader_.set("uSteamCabin", a.headlights && b.steamLocomotive ? 1 : 0);
+        const bool headlamps = a.headlights && (b.roadVehicle || b.classicHeadlamps[3] > 0);
         const bool nativeLamps = std::any_of(b.parts.begin(), b.parts.end(), [](const Part& p) { return p.illumination != 0; });
         const bool fixture = a.windows && b.streetLamp && !nativeLamps &&
                              std::none_of(b.parts.begin(), b.parts.end(), [](const Part& p) { return p.pass == Pass::Additive; });
@@ -3971,9 +4104,11 @@ void CityRenderer::drawObjects(bool translucent, const RenderOptions& options, R
         objectShader_.set("uTransitVehicle", road && b.publicVehicle && b.cabinKind == 0 ? 1 : 0);
         objectShader_.set("uVehicleSurface", b.kind == Kind::Vehicle ? 1 : 0);
         objectShader_.set("uEmergencyVehicle", b.emergencyVehicle ? 1 : 0);
+        objectShader_.set("uVintageFireEngine", b.vintageFireEngine ? 1 : 0);
+        objectShader_.set("uClassicHeadlamps", b.classicHeadlamps[0], b.classicHeadlamps[1], b.classicHeadlamps[2], b.classicHeadlamps[3]);
         objectShader_.set("uBeaconRotating", b.rotatingBeacon ? 1 : 0);
         objectShader_.set("uEmissionScale", a.windows || a.headlights ? options.light.darkness : 1.0f);
-        if (b.emergencyVehicle || road || (a.headlights && b.publicVehicle)) {
+        if (b.emergencyVehicle || headlamps || (a.headlights && b.publicVehicle)) {
             objectShader_.set("uVehicleMin", b.mesh->boundsMin);
             objectShader_.set("uVehicleMax", b.mesh->boundsMax);
         }
@@ -4019,9 +4154,9 @@ void CityRenderer::drawObjects(bool translucent, const RenderOptions& options, R
             if (sign) bind(6, part.signMask);
             objectShader_.set("uSignStyle", sign ? part.signStyle : 0);
             objectShader_.set("uSignFrameRate", a.windows ? part.signFrameRate : 0.0f);
-            const bool vehicleFallback = road && !part.illumination && part.specular && options.light.darkness > 0;
+            const bool vehicleFallback = headlamps && !part.illumination && (part.specular || b.classicHeadlamps[3] > 0) && options.light.darkness > 0;
             const bool cabinFallback = a.headlights && b.publicVehicle && !part.illumination && part.specular && options.light.darkness > 0;
-            if (vehicleFallback || cabinFallback) bind(3, part.specular);
+            if (vehicleFallback || cabinFallback) bind(3, part.specular ? part.specular : textures_.white().id);
             objectShader_.set("uWindows", glass ? 1 : 0);
             objectShader_.set("uVehicleFallback", vehicleFallback ? 1 : 0);
             objectShader_.set("uHeadlampUv", part.headlampUv[0], part.headlampUv[1], part.headlampUv[2], part.headlampUv[3]);
@@ -4717,6 +4852,11 @@ std::vector<std::uint32_t> CityRenderer::drawLooseToPixels(const Camera& camera,
 RenderStats CityRenderer::draw(const Camera& camera, int width, int height, float seconds, const RenderOptions& options) {
     RenderStats stats;
     if (width <= 0 || height <= 0) return stats;
+    const auto boats = options.waterDisturbances ? std::span<const WaterSurface::Boat>(boatWakes_) : std::span<const WaterSurface::Boat>{};
+    if (options.water && hasWater_ && waterStateTexture_ && waterSurface_.advance(seconds, boats)) {
+        bindTexture(6, waterStateTexture_);
+        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, waterSurface_.width(), waterSurface_.depth(), GL_RGBA, GL_FLOAT, waterSurface_.pixels().data());
+    }
     // Whoever drew before may have left these on: the interface blends.
     glEnable(GL_DEPTH_TEST);
     glDepthMask(GL_TRUE);

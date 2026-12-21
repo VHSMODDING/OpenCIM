@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "app/App.h"
+#include "app/MacDisplay.h"
 #include "ui/Grid.h"
 #include "ui/Clock.h"
 #include "ui/Scene.h"
@@ -646,7 +647,7 @@ void App::measureFrames(int count, int w, int h) {
         ui_->update(1.0 / 60);
         updateRemastered(1.0 / 60);
         const auto b = Clock::now();
-        const bool scene = drawUiScene(w, h, static_cast<float>(f) / 60);
+        const bool scene = drawUiScene(w, h, static_cast<float>(ui_->seconds()));
         drawSceneShots();
         uiRenderer_->draw(*ui_, w, h, w, h, !scene);
         glFinish();
@@ -728,6 +729,58 @@ bool App::drawUiScene(int pixelsW, int pixelsH, float seconds) {
         particles.push_back(p);
     }
     emitters.insert(emitters.end(), wreckParticles_.emitters().begin(), wreckParticles_.emitters().end());
+    // A continuous ballistic spray from each crew member's hose.
+    EmitterDef hose;
+    hose.additive = false;
+    hose.texture = "effects/particles/lightsmoke.dds";
+    const auto hoseEmitter = static_cast<std::uint16_t>(emitters.size());
+    emitters.push_back({&hose, {}});
+    for (const auto& crew : grid->simulation()->firefighters()) {
+        // A flexible dark hose runs from the engine's coupling, lies on the
+        // pavement, then rises to the inlet held in the firefighter's hands.
+        const Vec3 back{std::sin(crew.agent.yaw), 0, std::cos(crew.agent.yaw)};
+        const Vec3 across{back.z, 0, -back.x};
+        const Vec3 inlet = crew.nozzle + back * 0.38f + Vec3{0, -0.07f, 0};
+        Vec3 ground = crew.agent.position + back * 0.55f;
+        ground.y = grid->city()->groundHeight(ground.x, ground.z) + 0.045f;
+        const int hoseSteps = std::clamp(static_cast<int>(std::ceil(length(ground - crew.hoseOrigin) / 0.035f)), 24, 512);
+        for (int i = 0; i <= hoseSteps; ++i) {
+            const float t = static_cast<float>(i) / static_cast<float>(hoseSteps);
+            Vec3 at = crew.hoseOrigin * (1 - t) + ground * t + across * (std::sin(t * kPi) * 0.6f);
+            const float floor = grid->city()->groundHeight(at.x, at.z) + 0.045f;
+            at.y = floor + (crew.hoseOrigin.y - floor) * std::pow(1 - t, 5.0f);
+            particles.push_back({at, 0.042f, 0, 0xFF383632u, hoseEmitter});
+        }
+        for (int i = 0; i <= 40; ++i) {
+            const float t = static_cast<float>(i) / 40;
+            Vec3 at = ground * (1 - t) + inlet * t;
+            at.y -= std::sin(t * kPi) * 0.12f;
+            particles.push_back({at, 0.042f, 0, 0xFF383632u, hoseEmitter});
+        }
+        if (!crew.spraying) continue;
+        const Vec3 from = crew.nozzle;
+        const Vec3 target = crew.target + across * (std::sin(crew.elapsed * 0.7f) * 0.25f);
+        const Vec3 along = target - from;
+        const Vec3 side = normalize(Vec3{along.z, 0, -along.x});
+        // Overlapping soft drops form a continuous stream at every hose length.
+        // Only the fine spray travels: the core never opens into dashed squares.
+        const int count = std::clamp(static_cast<int>(std::ceil(length(along) / 0.06f)), 32, 1024);
+        for (int i = 0; i <= count; ++i) {
+            const float t = static_cast<float>(i) / static_cast<float>(count);
+            const float phase = t * 73.0f - crew.elapsed * 16.0f;
+            Vec3 at = from + along * t;
+            at.y += 3 * t * (1 - t);
+            const float spread = t * t * 0.16f;
+            at = at + side * (std::sin(phase * 1.7f) * spread);
+            at.y += std::cos(phase * 2.3f) * spread;
+            const auto alpha = static_cast<std::uint32_t>(95.0f * (1.0f - 0.65f * t));
+            particles.push_back({at, 0.06f + t * 0.10f, phase, (alpha << 24) | 0xD6EAF4u, hoseEmitter});
+            if (t > 0.75f && i % 4 == 0) {
+                const Vec3 mist = at + side * (std::sin(phase * 3.1f) * t * 0.4f);
+                particles.push_back({mist, 0.12f + t * 0.18f, phase, 0x16D6EAF4u, hoseEmitter});
+            }
+        }
+    }
     renderer_->setParticles(particles, emitters);
     Camera camera;
     camera.target = view->target;
@@ -745,6 +798,7 @@ bool App::drawUiScene(int pixelsW, int pixelsH, float seconds) {
         camera.farPlane = std::max(camera.farPlane, camera.distance + diagonal + 100.0f);
     }
     render_.underground = grid->underground();
+    render_.waterDisturbances = grid->timeSpeed() > 0;
     stats_ = renderer_->draw(camera, pixelsW, pixelsH, seconds, render_);
     render_.underground = false;
     uiCityDrawn_ = true;
@@ -991,9 +1045,11 @@ void App::uiEvent(const SDL_Event& event) {
     case SDL_EVENT_QUIT: running_ = false; break;
     // The interface keeps the size it was laid out for: when the window is
     // another size (F11), it is drawn stretched to the window, and the pointer
-    // is brought back to its points.
+    // is brought back to its points. HUD groups move around the camera housing.
     case SDL_EVENT_WINDOW_RESIZED: break;
-    case SDL_EVENT_MOUSE_MOTION: ui_->mouseMove(event.motion.x * uiScaleX(), event.motion.y * uiScaleY()); break;
+    case SDL_EVENT_MOUSE_MOTION:
+        ui_->mouseMove(event.motion.x * uiScaleX(), event.motion.y * uiScaleY());
+        break;
     case SDL_EVENT_MOUSE_BUTTON_DOWN:
     case SDL_EVENT_MOUSE_BUTTON_UP:
         if (const int b = button(event.button.button); b >= 0) {
@@ -1298,7 +1354,7 @@ int App::takeScreenshot() {
         // (one a second, "wait:SEC" waits longer), then draw it.
         startOriginalUi();
         const auto shoot = [&](const std::string& file) {
-            const bool scene = drawUiScene(w, h, 0);
+            const bool scene = drawUiScene(w, h, static_cast<float>(ui_->seconds()));
             drawSceneShots();
             uiRenderer_->draw(*ui_, w, h, w, h, !scene);
             return saveScreenshot(w, h, file);
@@ -1363,6 +1419,7 @@ int App::runBenchmark() {
     constexpr int kFrames = 120;
     std::printf("%s, %d x %d\n%8s %10s %10s %8s %8s %10s %9s\n", title_.c_str(), options_.width, options_.height, "height m", "median ms", "worst ms", "objects", "calls", "M triangles", "shadows");
     const Vec3 start = camera_.target;
+    float animationTime = 0;
     for (const float distance : {150.0f, 310.0f, 800.0f, 1500.0f, 3000.0f}) {
         std::vector<double> times;
         int redrawn = 0;
@@ -1375,7 +1432,8 @@ int App::runBenchmark() {
             updateLight();
             glFinish();
             const Uint64 before = SDL_GetTicksNS();
-            stats_ = renderer_->draw(camera_, options_.width, options_.height, 0, render_);
+            animationTime += 1.0f / 60;
+            stats_ = renderer_->draw(camera_, options_.width, options_.height, animationTime, render_);
             glFinish();
             if (i < 0) continue;
             times.push_back(static_cast<double>(SDL_GetTicksNS() - before) * 1e-6);
@@ -1403,6 +1461,11 @@ int App::run() {
         SDL_Event event;
         if (ui_) {
             while (SDL_PollEvent(&event)) uiEvent(event);
+            auto cutout = macDisplayCutout(window_);
+            cutout.left *= uiScaleX();
+            cutout.right *= uiScaleX();
+            cutout.height *= uiScaleY();
+            ui_->setDisplayCutout(cutout);
             const Uint64 now = SDL_GetTicksNS();
             const double elapsed = std::min(static_cast<double>(now - last) * 1e-9, 0.1);
             last = now;
@@ -1476,6 +1539,7 @@ int App::run() {
         SDL_GetWindowSizeInPixels(window_, &w, &h);
         adjustRenderScale(elapsed, city_.has_value());
         if (renderer_) {
+            render_.waterDisturbances = speed_ > 0;
             stats_ = renderer_->draw(camera_, w, h, static_cast<float>(now % 1'000'000'000'000ull) * 1e-9f, render_);
         } else {
             glViewport(0, 0, w, h);

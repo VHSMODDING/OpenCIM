@@ -574,6 +574,21 @@ Bytes GridMap::write() const {
         w.u32(*roadAccess ? 1 : 0);
         w.close(chunk);
     }
+    if (!waterKinds.empty()) {
+        if (waterKinds.size() != cells.size()) throw FormatError("grid: water profile table size mismatch");
+        const auto chunk = w.open(0x4f43570b);
+        w.u32(1);
+        std::uint32_t count = 0;
+        for (const auto kind : waterKinds) if (kind != WaterKind::River) ++count;
+        w.u32(count);
+        for (std::size_t i = 0; i < waterKinds.size(); ++i) {
+            if (waterKinds[i] == WaterKind::River) continue;
+            if (waterKinds[i] > WaterKind::Sea) throw FormatError("grid: invalid water profile");
+            w.u32(static_cast<std::uint32_t>(i));
+            w.u32(static_cast<std::uint32_t>(waterKinds[i]));
+        }
+        w.close(chunk);
+    }
     w.close(root);
     return std::move(w.out);
 }
@@ -609,6 +624,22 @@ GridMap GridMap::parse(ByteView data) {
             parseNativeWalkers(map, c);
         } else if (type == 0x07060000) {
             parseLines(map, c);
+        } else if (type == 0x4f43570b) {
+            if (c.u32() != 1) continue;
+            const auto count = c.u32();
+            const std::size_t size = std::size_t(map.width) * map.depth;
+            if (count > size || c.remaining() != std::size_t(count) * 8) throw FormatError("grid: invalid water profiles");
+            // Written after the terrain table: never allocate a large profile
+            // table from an unverified header in a truncated or damaged file.
+            if (map.cells.size() != size) throw FormatError("grid: water profiles precede terrain");
+            if (!count) { map.waterKinds.clear(); continue; }
+            map.waterKinds.assign(size, WaterKind::River);
+            for (std::uint32_t i = 0; i < count; ++i) {
+                const auto at = c.u32(), kind = c.u32();
+                if (at >= size || kind < 1 || kind > 2 || map.waterKinds[at] != WaterKind::River)
+                    throw FormatError("grid: invalid water profile");
+                map.waterKinds[at] = static_cast<WaterKind>(kind);
+            }
         } else if (type == 0x4f435709) {
             if (c.u32() != 1) continue;
             const auto enabled = c.u32();
@@ -766,6 +797,33 @@ GridMap GridMap::parse(ByteView data) {
             if(fire.building>=map.items.size()) throw FormatError("grid: invalid burning building");
     }
     return map;
+}
+
+std::optional<std::array<std::uint32_t, 4>> GridMap::setWaterKind(int x, int z, WaterKind kind) {
+    if (kind > WaterKind::Sea || x < 0 || z < 0 || x >= static_cast<int>(width) || z >= static_cast<int>(depth) ||
+        cells.size() != std::size_t(width) * depth || !cell(x, z).water()) return std::nullopt;
+    if (waterKinds.size() != cells.size()) waterKinds.assign(cells.size(), WaterKind::River);
+    std::vector<std::uint8_t> visited(cells.size());
+    std::vector<std::size_t> queue{std::size_t(z) * width + x};
+    visited[queue.front()] = 1;
+    std::array<std::uint32_t, 4> area{width, depth, 0, 0};
+    bool changed = false;
+    for (std::size_t next = 0; next < queue.size(); ++next) {
+        const auto i = queue[next];
+        const auto cx = static_cast<std::uint32_t>(i % width), cz = static_cast<std::uint32_t>(i / width);
+        changed |= waterKinds[i] != kind;
+        waterKinds[i] = kind;
+        area[0] = std::min(area[0], cx); area[1] = std::min(area[1], cz);
+        area[2] = std::max(area[2], cx + 1); area[3] = std::max(area[3], cz + 1);
+        const auto visit = [&](std::size_t at) {
+            if (!visited[at] && cells[at].water()) { visited[at] = 1; queue.push_back(at); }
+        };
+        if (cx) visit(i - 1);
+        if (cx + 1 < width) visit(i + 1);
+        if (cz) visit(i - width);
+        if (cz + 1 < depth) visit(i + width);
+    }
+    return changed ? std::optional(area) : std::nullopt;
 }
 
 } // namespace ocim

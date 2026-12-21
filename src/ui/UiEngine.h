@@ -3,6 +3,7 @@
 #include "core/Math.h"
 #include "script/Interpreter.h"
 #include "ui/Controls.h"
+#include "ui/DisplayCutout.h"
 #include "ui/Sound.h"
 #include "vfs/Vfs.h"
 
@@ -36,6 +37,7 @@ public:
     void update(double seconds);
     /// The window changed size.
     void resize(int width, int height);
+    void setDisplayCutout(DisplayCutout cutout) { displayCutout_ = cutout; }
 
     // Input, in window pixels. Buttons: 0 left, 1 middle, 2 right.
     void mouseMove(float x, float y);
@@ -165,6 +167,8 @@ private:
     std::filesystem::path userDir_;
     script::Interpreter in_;
     std::shared_ptr<script::Object> main_;
+    DisplayCutout displayCutout_;
+    CutoutLayout cutoutLayout_;
     std::shared_ptr<Window> window_;
     std::weak_ptr<class Grid> grid_;
     std::weak_ptr<class GridPlayer> player_;

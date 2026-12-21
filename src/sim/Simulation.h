@@ -159,6 +159,14 @@ public:
         float age = 0, fighting = -1; ///< fighting: -1 until an engine is there
     };
     const std::vector<Fire>& fires() const { return fires_; }
+    struct Firefighter {
+        Agent agent;
+        Vec3 target;
+        bool spraying = false;
+        float elapsed = 0;
+        Vec3 nozzle, hoseOrigin; ///< world-space hose attachments, matching the animated model
+    };
+    const std::vector<Firefighter>& firefighters() const { return firefighters_; }
     /// The fire's object (its sound), or null if the map's objects have none.
     const ObjectDef* fireObject() const { return fireDef_; }
     /// $grid.startFire: the next building looked at catches fire.
@@ -540,6 +548,7 @@ private:
     /// The fire engines by era, in game.script's order: the engine takes the first of the era.
     std::vector<std::pair<std::uint16_t, unsigned>> fireEngines_;
     const ObjectDef* fireDef_ = nullptr;
+    std::uint16_t firefighterKind_ = 0;
     bool fireForced_ = false, firesOn_ = true;
     float fireClock_ = 0;
     std::uint32_t nextFire_ = 1;
@@ -608,6 +617,7 @@ private:
     Happened happened_;
     std::unordered_map<std::uint32_t, std::uint32_t> stopItems_; ///< stops of the map, by site
     std::vector<Agent> agents_;
+    std::vector<Firefighter> firefighters_;
     std::vector<VehicleSound> vehicleSounds_;
     std::vector<SoundEvent> soundEvents_;
     std::vector<ScriptSound> scriptSounds_;

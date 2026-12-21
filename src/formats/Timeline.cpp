@@ -76,11 +76,13 @@ Timeline::Action readAction(std::uint32_t type, ByteReader r) {
         }
         break;
     }
+    case Timeline::WaterProfile:
     case Timeline::Water:
         a.item.x = r.i16();
         a.spare = r.u16();
         a.item.z = r.i16();
         a.value = r.u16();
+        if (type == Timeline::WaterProfile && a.value > 2) throw FormatError("timeline: invalid water profile");
         break;
     default:
         break;
@@ -485,6 +487,7 @@ public:
             u16(a.spare);
             for (const auto& [x, z] : a.points) i16(x), i16(z);
             break;
+        case Timeline::WaterProfile:
         case Timeline::Water:
             i16(a.item.x);
             u16(a.spare);
@@ -606,6 +609,9 @@ Timeline::Report Timeline::apply(GridMap& map, std::uint32_t from, std::uint32_t
         case Ground:
             brush.stroke(*a);
             ++report.strokes;
+            break;
+        case WaterProfile:
+            if (a->value <= 2) map.setWaterKind(a->item.x, a->item.z, static_cast<GridMap::WaterKind>(a->value));
             break;
         case Water: {
             // FUN_10101020: the cell gets water, or loses it, when a corner is

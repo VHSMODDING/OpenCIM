@@ -891,3 +891,14 @@ f64 cumulative waiting time, then per-stop counts and waiting time. Each stop
 is referenced by its saved item index. The line's existing fare field holds
 the explicit price, including zero. Older line records retain their original
 loading behaviour.
+
+### OpenCiM water profiles
+
+Root chunk `0x4f43570b`, version 1, follows the cell table. Its payload is u32
+version, u32 record count, then pairs of u32 cell index (`z * width + x`) and
+u32 profile. Only nondefault cells are stored: 1 is Lake, 2 is Sea. Omitted
+cells and files without this extension use River (0). Original water flags
+remain in the cell table. Invalid indices, duplicate records, invalid profiles
+and mismatched lengths are rejected; unknown versions are skipped. The transient
+wave field is not saved. Verified by synthetic grid round trips and native
+editor save tests. This is an OpenCiM format addition, not an original-game field.

@@ -6,6 +6,52 @@
 #include <string_view>
 
 namespace ocim::ui {
+
+std::string extendWaterEditor(std::string script) {
+    script += R"gs(
+// OpenCiM water profiles. Uses the same HUD and buttons as the native tools.
+$waterNames = ["Add / remove", "River", "Lake", "Sea"];
+$waterHelp = "Choose a type, then click a connected body of water.";
+if (MAIN.$language == "fr") {
+  $waterNames = ["Ajouter / retirer", "Rivière", "Lac", "Mer"];
+  $waterHelp = "Choisir un type, puis cliquer sur un plan d'eau.";
+}
+if (MAIN.$language == "de") {
+  $waterNames = ["Hinzufügen / entfernen", "Fluss", "See", "Meer"];
+  $waterHelp = "Typ wählen, dann auf ein zusammenhängendes Gewässer klicken.";
+}
+if (MAIN.$language == "es") {
+  $waterNames = ["Añadir / quitar", "Río", "Lago", "Mar"];
+  $waterHelp = "Elige un tipo y pulsa sobre una masa de agua.";
+}
+$waterPanel = MAIN.$ui.createHudElement(0, 100, 200, 190, 4);
+$waterPanel.visible = false;
+$waterButtons = [];
+$waterIndex = 0;
+foreach ($waterNames) {
+  $waterButtons[] = MAIN.$ui.createChoiceButton($waterPanel.$content, $waterPanel, 5, 5 + $waterIndex * 32, 180, 28, current, macro($waterIndex) :: selectWaterProfile($0));
+  $waterIndex++;
+}
+function selectWaterProfile($index) {
+  MAIN.$player.waterProfile = $index;
+  MAIN.$ui.selectChoiceButton($waterButtons[$index], $waterPanel);
+}
+with (new_control($waterPanel.$content)) {
+  .setRect(8, 138, 175, 40);
+  MAIN.$ui.setTextFont(current);
+  .text = $waterHelp;
+  .visible = true;
+  .canActivate = false;
+}
+selectWaterProfile(0);
+event MAIN.$player.onModeChange::($old) {
+  $waterPanel.visible = MAIN.$player.editMode == GRIDMODE_TOGGLE_WATER;
+}
+event this.onDestroy::() { delete $waterPanel; }
+)gs";
+    return script;
+}
+
 namespace {
 
 // In the game's language, laid out as its audio menu (audio.script).

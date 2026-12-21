@@ -6,6 +6,7 @@
 #include "ui/Clock.h"
 #include "ui/MainMenu.h"
 #include "ui/UiEngine.h"
+#include "ui/DisplayCutout.h"
 #include "ui/UpdateCheck.h"
 
 #include <doctest/doctest.h>
@@ -13,6 +14,80 @@
 
 using namespace ocim;
 using namespace ocim::ui;
+
+TEST_CASE("the top HUD splits around the notch on its original single row") {
+    Vfs vfs;
+    UiEngine engine(vfs, {});
+    const auto main = std::make_shared<script::Object>();
+    const auto tools = std::make_shared<script::Object>(), money = std::make_shared<script::Object>(), lines = std::make_shared<script::Object>();
+    main->variables["toolbar"] = script::Value(tools);
+    main->variables["moneybar"] = script::Value(money);
+    main->variables["linepanel"] = script::Value(lines);
+    const auto add = [&](const std::shared_ptr<script::Object>& owner, const char* name, double x, double y, double w, double h) {
+        const auto c = std::make_shared<Control>(engine);
+        c->setRect(x,y,w,h);
+        c->visible = true;
+        owner->variables[name] = script::Value(std::static_pointer_cast<script::Object>(c));
+        return c;
+    };
+    const auto balance = add(money,"bg",59,0,383,40);
+    const auto toolbar = add(tools,"toolbar",556,0,496,60);
+    const auto content = add(tools,"content",30,3,436,57);
+    const auto background = add(tools,"background",8,0,480,28);
+    content->attach(toolbar);
+    background->attach(toolbar);
+    const auto panel = add(lines,"linepanel",1155,0,357,672);
+    std::vector<std::shared_ptr<Control>> buttons;
+    for (int i=0;i<8;++i) {
+        auto b=std::make_shared<Control>(engine);
+        b->setRect(i*56,0,44,44);
+        b->attach(content);
+        buttons.push_back(b);
+    }
+    CutoutLayout layout;
+    for (const int width : {1512,1440}) {
+        const DisplayCutout notch{width*0.5-90,width*0.5+90,38};
+        panel->left=width-357;
+        for (const bool visible : {true,false,true}) {
+            panel->visible=visible;
+            for (int frame=0;frame<3;++frame) {
+                layout.apply(main,width,notch);
+                CHECK(toolbar->left==556);
+                CHECK(toolbar->top==0);
+                CHECK(toolbar->height==60);
+                CHECK(balance->left==59);
+                int left=0,right=0;
+                double previous=balance->left+balance->width;
+                for (const auto& b:buttons) {
+                    CHECK(b->screenTop()==3);
+                    CHECK(b->width==44);
+                    CHECK(b->height==44);
+                    CHECK(b->screenLeft()>=previous);
+                    CHECK((b->screenLeft()+b->width<=notch.left-8 || b->screenLeft()>=notch.right+8));
+                    if (visible) CHECK(b->screenLeft()+b->width<=panel->left-8);
+                    if (b->screenLeft()<notch.left) ++left; else ++right;
+                    previous=b->screenLeft()+b->width;
+                }
+                CHECK(left>0);
+                CHECK(right>0);
+                // No continuous decorative background bridges the notch.
+                for (const auto& child:toolbar->children) {
+                    if (const auto c=std::dynamic_pointer_cast<Control>(child); c && c->visible && c!=content)
+                        CHECK((c->screenLeft()+c->width<=notch.left-8 || c->screenLeft()>=notch.right+8));
+                }
+            }
+        }
+        layout.apply(main,width,{});
+        CHECK(toolbar->width==496);
+        CHECK(background->left==8);
+        CHECK(background->width==480);
+        CHECK_FALSE(content->clickThroughSelf);
+        for (std::size_t i=0;i<buttons.size();++i) {
+            CHECK(buttons[i]->left==static_cast<double>(i)*56);
+            CHECK(buttons[i]->top==0);
+        }
+    }
+}
 
 TEST_CASE("the menu identifies the running build and opens updates only on request") {
     const auto dir = std::filesystem::temp_directory_path() / "opencim-test-update-action";

@@ -11,6 +11,7 @@
 #include "formats/VehicleHistory.h"
 #include "formats/VehicleMotion.h"
 #include <optional>
+#include <array>
 #include "core/ByteReader.h"
 
 #include <cstdint>
@@ -56,6 +57,14 @@ struct GridMap {
     std::uint32_t width = 0, depth = 0;
     float cellSize = 3.0f;
     std::vector<Cell> cells; ///< row-major: z * width + x
+    enum class WaterKind : std::uint8_t { River, Lake, Sea };
+    /// OpenCiM metadata, separate from the original terrain flags. Empty: river.
+    std::vector<WaterKind> waterKinds;
+    WaterKind waterKind(std::size_t cellIndex) const {
+        return cellIndex < waterKinds.size() ? waterKinds[cellIndex] : WaterKind::River;
+    }
+    /// Assigns the connected water body at this cell. Returns its changed bounds.
+    std::optional<std::array<std::uint32_t, 4>> setWaterKind(int x, int z, WaterKind kind);
     std::vector<std::string> names;
     std::vector<Item> items;
     std::vector<std::string> labels; ///< street names; see docs for how they map to items

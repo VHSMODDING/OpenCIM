@@ -208,6 +208,7 @@ std::optional<std::string> UiEngine::readFile(const std::string& pathIn) const {
     if (toLower(path).ends_with("ui/menus/graphics.script")) return extendGraphicsMenu(vfs_.readText(path));
     if (toLower(path).ends_with("metro/ui/menus/sandbox.script")) return extendSandboxMenu(vfs_.readText(path));
     if (toLower(path).ends_with("metro/scripts/main.script")) return extendMainMenuActions(extendMainScript(vfs_.readText(path)));
+    if (toLower(path).ends_with("metro/scripts/editor.script")) return extendWaterEditor(vfs_.readText(path));
     if (toLower(path).ends_with("metro/scripts/controls.script")) return extendCameraControls(vfs_.readText(path));
     if (toLower(path).ends_with("metro/scripts/ui.script")) return addCameraFollow(extendGameUi(vfs_.readText(path)));
     if (toLower(path).ends_with("metro/ui/secondaryview/secondaryview.script")) return extendSecondaryView(vfs_.readText(path));
@@ -218,6 +219,23 @@ std::optional<std::string> UiEngine::readFile(const std::string& pathIn) const {
         constexpr std::string_view index = "$objectiveIDs[#$objectives-1]";
         if (const auto at = script.find(index); at != std::string::npos)
             script.replace(at, index.size(), "$objectiveIDs[#$objectiveIDs-1]");
+        // The pulsing objective locations were decorative in the original.
+        // Keep both the city marker and minimap marker useful after closing
+        // the objective panel: clicking either reopens its objective.
+        constexpr std::string_view pin = "$pin.visibility = 0.0;";
+        constexpr std::string_view bind = "\n    opencim_bindObjectivePin($pin);\n";
+        for (auto at = script.find(pin); at != std::string::npos; at = script.find(pin, at + pin.size() + bind.size()))
+            script.insert(at + pin.size(), bind);
+        script += R"gs(
+function opencim_bindObjectivePin($pin) {
+  $pin.clickThrough = false;
+  $pin.$objectiveID = $expanded;
+  MAIN.$ui.setTooltip($pin, MAIN.$scenario.$scenario.$objectives[$expanded]["title"], 0, -1);
+  event $pin.mouseDown::["MouseLeft"]() {
+    MAIN.$scenariopanel.showObjective(.$objectiveID);
+  }
+}
+)gs";
         return script;
     }
     if (const std::string lower = toLower(path);
@@ -766,6 +784,7 @@ void UiEngine::update(double seconds) {
     }
     in_.update(seconds);
     if (!window_) return;
+    cutoutLayout_.apply(main_, width_, displayCutout_);
     // Blends, and the pointer's control where the pointer is.
     std::vector<std::shared_ptr<Module>> stack(window_->video->viewports.begin(), window_->video->viewports.end());
     while (!stack.empty()) {

@@ -4,6 +4,7 @@
 #include "core/Log.h"
 #include "core/Text.h"
 #include "game/Texts.h"
+#include "game/FirefighterModel.h"
 #include "sim/MapPicture.h"
 
 #include <algorithm>
@@ -276,6 +277,16 @@ Simulation::Simulation(const Vfs& vfs, const City& city, const Options& options)
         }
     }
     Pavements pavements = Pavements::build(city, *network_);
+    // Crews have their own silhouette and hose poses, independent of the
+    // civilians available in this location and era.
+    ObjectDef& crewDef = madeDefs_.emplace_back();
+    crewDef.name = "firefighter";
+    crewDef.type = "GRID_ITEM_CHARACTER";
+    crewDef.meshPath = "addons/opencim/generated/firefighter.object";
+    crewDef.width = crewDef.length = 1;
+    firefighterKind_ = static_cast<std::uint16_t>(kinds_.size());
+    kinds_.push_back({&crewDef, FirefighterModel::make()});
+
     std::vector<float> cellWeights(pavements.walkable.size());
     float walkable = 0;
     for (std::uint32_t z = 0; z < map.depth; ++z)
@@ -743,11 +754,11 @@ void Simulation::restoreServices() {
         if(fire.dispatched) {
             fire.station=traffic_->resolveSegment(saved.station);
             if(fire.station==Traffic::kNone) fire.dispatched=false;
-            else for(const auto& [key,halt]:saved.waiting) {
-                const auto segment=traffic_->resolveSegment(key);
-                if(segment!=Traffic::kNone && halt>=0 && halt<=network_->segments()[segment].length)
-                    fire.waiting.emplace_back(segment,halt);
-            }
+        }
+        for(const auto& [key,halt]:saved.waiting) {
+            const auto segment=traffic_->resolveSegment(key);
+            if(segment!=Traffic::kNone && halt>=0 && halt<=network_->segments()[segment].length)
+                fire.waiting.emplace_back(segment,halt);
         }
         for(const auto old:saved.engines)
             if(const auto found=cars.find(old);found!=cars.end()) {
@@ -2098,15 +2109,29 @@ void Simulation::stepFires(float seconds) {
     std::erase_if(fires_, [&](Fire& fire) {
         fire.left -= seconds;
         fire.age += seconds;
+        if (!fire.dispatched && !fire.waiting.empty()) {
+            const auto [segment, halt] = fire.waiting.front();
+            const auto car = traffic_->launch(fireEngineModel(), segment, halt, {1, 1, 1}, true);
+            if (car != Traffic::kNone) {
+                fire.engines.push_back(car);
+                fire.waiting.erase(fire.waiting.begin());
+            }
+        }
+        if (fire.fighting < 0 && std::any_of(fire.engines.begin(), fire.engines.end(), [&](std::uint32_t id) {
+                const auto* car = traffic_->find(id);
+                return car && car->halted;
+            })) fire.fighting = 0;
+        if (!fire.dispatched && fire.fighting >= 0) fire.fighting += seconds;
         if (fire.dispatched) {
             // The engines still in the station set out one after the other.
             if (!fire.waiting.empty()) {
                 const auto [segment, halt] = fire.waiting.front();
                 const std::uint32_t car = traffic_->launch(fireEngineModel(), fire.station, network_->segments()[fire.station].length, {1, 1, 1}, true);
                 if (car != Traffic::kNone) {
-                    fire.waiting.erase(fire.waiting.begin());
-                    if (traffic_->proceed(car, segment, halt)) fire.engines.push_back(car);
-                    else traffic_->remove(car);
+                    if (traffic_->proceed(car, segment, halt)) {
+                        fire.waiting.erase(fire.waiting.begin());
+                        fire.engines.push_back(car);
+                    } else traffic_->remove(car);
                 }
             }
             std::erase_if(fire.engines, [&](std::uint32_t id) { return !traffic_->find(id); });
@@ -2137,7 +2162,7 @@ void Simulation::stepFires(float seconds) {
             if (scripted_) happened_.firesEnded.push_back(fire);
             return true;
         }
-        if (fire.left > 0) return false;
+        if (fire.left > 0 || (fire.fighting >= 0 && fire.fighting < kFightSeconds)) return false;
         for (const std::uint32_t car : fire.engines) traffic_->remove(car);
         if (scripted_) happened_.firesEnded.push_back(fire);
         return true;
@@ -2198,6 +2223,29 @@ void Simulation::stepLevelCrossings(float seconds) {
 void Simulation::meetBoats(bool reserve) {
     traffic_->setWaterReservations(&waterReservations_);
     world_->setWaterReservations(&waterReservations_);
+    std::vector<Vec3> ferryPaths;
+    float ferryLength = 0;
+    const auto addPath = [&](const std::vector<std::uint32_t>& path) {
+        for (auto segment : path) {
+            const auto& s = network_->segments()[segment];
+            if (s.way != RoadNetwork::Water) continue;
+            const int steps = std::max(1, static_cast<int>(std::ceil(s.length / city_.map.cellSize)));
+            for (int k = 0; k <= steps; ++k)
+                ferryPaths.push_back(network_->position(segment, s.length * static_cast<float>(k) / static_cast<float>(steps)));
+        }
+    };
+    for (const auto& line : transit_->lines()) {
+        if (line.transport != 3 || !line.active || !line.serviceOpen || line.vehicles.empty()) continue;
+        for (const auto& vehicle : line.vehicles)
+            ferryLength = std::max(ferryLength, traffic_->models()[transit_->types()[vehicle.type].model].length());
+        for (const auto& hop : line.hops) addPath(hop.route);
+    }
+    for (const auto& car : traffic_->cars()) if (network_->segments()[car.path[car.at]].way == RoadNetwork::Water) {
+        addPath(car.route);
+        addPath(car.path);
+        ferryLength = std::max(ferryLength, traffic_->models()[car.model].length());
+    }
+    world_->setFerryPaths(std::move(ferryPaths), ferryLength);
     if (reserve) {
         std::vector<WaterVessel> vessels;
         traffic_->waterVessels(vessels);
@@ -2378,7 +2426,7 @@ void Simulation::stepAccidents(float seconds) {
             for (std::uint32_t i = 0; i < segments.size(); ++i) {
                 const RoadNetwork::Segment& s = segments[i];
                 const RoadNetwork::Lane& lane = network_->lanes()[s.lane];
-                if (s.way != RoadNetwork::Road || s.length < 8 || lane.intersection || lane.laneChange || lane.removed) continue;
+                if (s.way != RoadNetwork::Road || s.length < 0.1f || lane.intersection || lane.laneChange || lane.removed) continue;
                 const Vec3 v = (s.from + s.to) * 0.5f - d.position;
                 const float d2 = v.x * v.x + 16 * v.y * v.y + v.z * v.z;
                 if (d2 < 60 * 60) streets.push_back({d2, i});
@@ -2557,24 +2605,40 @@ bool Simulation::ignite(std::uint32_t placement) {
     // Three draws among the road ways nearest to the fire (FUN_100e21e0:
     // those within 1.5 times the nearest squared distance, heights counting
     // 16 times), each kept if no engine stands within 3 cells already.
-    // OpenCiM's: the engine stands along the lane, as a car does, where the
-    // original turns it a random quarter.
-    struct Spot { std::uint32_t segment; Vec3 middle; float d2; };
+    // Keep short road segments too: many Amsterdam streets are made entirely
+    // of pieces under 8 m. Filtering them sent the crews several blocks away.
+    // Engines stand along the lane, with their front bumper at the chosen halt.
+    struct Spot { std::uint32_t segment; Vec3 middle; float d2, halt; };
     std::vector<Spot> spots;
     const auto& segments = network_->segments();
     const auto& lanes = network_->lanes();
+    // Gather the engines in front of the street-facing facade, independently
+    // of the randomly placed flames. The building's road access identifies it.
+    const auto access = citizens_->roadAccess(placement);
+    Vec3 street = p.position + Vec3{-std::sin(p.yaw), 0, -std::cos(p.yaw)} * 100.0f;
+    if (access != RoadNetwork::kNone) street = segments[access].to;
+    const Vec3 frontage{std::clamp(street.x, f.x * cell, (f.x + f.width) * cell), p.position.y,
+                        std::clamp(street.z, f.z * cell, (f.z + f.length) * cell)};
     float nearest = 200.0f * 200.0f;
     for (std::uint32_t i = 0; i < segments.size(); ++i) {
         const RoadNetwork::Segment& s = segments[i];
-        if (s.way != RoadNetwork::Road || s.length < 8 || ((s.flags | s.endFlags) & RoadNetwork::kPathExternal)) continue;
+        if (s.way != RoadNetwork::Road || s.length < 0.1f || ((s.flags | s.endFlags) & RoadNetwork::kPathExternal)) continue;
         const RoadNetwork::Lane& lane = lanes[s.lane];
         if (lane.intersection || lane.laneChange || lane.removed) continue;
-        const Vec3 middle = (s.from + s.to) * 0.5f;
-        const Vec3 d = middle - fire.position;
-        const float d2 = d.x * d.x + 16 * d.y * d.y + d.z * d.z;
-        if (d2 > nearest * 1.5f) continue;
-        nearest = std::min(nearest, d2);
-        spots.push_back({i, middle, d2});
+        // Find the closest usable place along the curve, including long tiles.
+        const int steps = std::max(1, static_cast<int>(std::ceil(s.length / 2.0f)));
+        float closest = 1e30f, halt = 0;
+        Vec3 middle;
+        for (int step = 0; step <= steps; ++step) {
+            const float at = s.length * static_cast<float>(step) / static_cast<float>(steps);
+            const Vec3 point = network_->position(i, at);
+            const Vec3 d = point - frontage;
+            const float d2 = d.x * d.x + 16 * d.y * d.y + d.z * d.z;
+            if (d2 < closest) { closest = d2; halt = at; middle = point; }
+        }
+        if (closest > nearest * 1.5f) continue;
+        nearest = std::min(nearest, closest);
+        spots.push_back({i, middle, closest, halt});
     }
     std::erase_if(spots, [&](const Spot& s) { return s.d2 > nearest * 1.5f; });
     std::vector<Vec3> placed;
@@ -2593,21 +2657,23 @@ bool Simulation::ignite(std::uint32_t placement) {
             }
         }
     }
+    if (station) std::erase_if(spots, [&](const Spot& spot) {
+        return network_->route(*station, spot.segment).empty();
+    });
     for (int n = 0; n < 3 && !spots.empty(); ++n) {
         const Spot& s = spots[fireRandom_.below(static_cast<std::uint32_t>(spots.size()))];
         const bool close = std::any_of(placed.begin(), placed.end(), [&](Vec3 o) {
             return std::abs(o.x - s.middle.x) < 3 * cell && std::abs(o.z - s.middle.z) < 3 * cell;
         });
         if (close) continue;
-        const float length = segments[s.segment].length;
         if (station) {
-            fire.waiting.push_back({s.segment, std::min(length, length * 0.5f + 4.0f)});
+            fire.waiting.push_back({s.segment, s.halt});
             placed.push_back(s.middle);
             continue;
         }
-        const std::uint32_t car = traffic_->launch(engine->first, s.segment, std::min(length, length * 0.5f + 4.0f), {1, 1, 1}, true);
-        if (car == Traffic::kNone) continue;
-        fire.engines.push_back(car);
+        const std::uint32_t car = traffic_->launch(engine->first, s.segment, s.halt, {1, 1, 1}, true);
+        if (car == Traffic::kNone) fire.waiting.push_back({s.segment, s.halt});
+        else fire.engines.push_back(car);
         placed.push_back(s.middle);
     }
     if (station) {
@@ -2954,6 +3020,7 @@ void Simulation::crossoverAgents() {
 
 void Simulation::collectAgents() {
     agents_.clear();
+    firefighters_.clear();
     vehicleSounds_.clear();
     // Doors of the line vehicles standing at a stop, by car.
     struct Standing { Transit::Doors doors; std::uint32_t stop; };
@@ -3060,6 +3127,58 @@ void Simulation::collectAgents() {
             a.yaw = kPi; // placed unturned, as placeItem
             agents_.push_back(a);
         }
+    // Three crew members leave the first engine to arrive at each incident.
+    for (const Fire& fire : fires_) {
+        const Traffic::Car* truck = nullptr;
+        for (auto id : fire.engines) {
+            const auto* car = traffic_->find(id);
+            if (car && car->halted) { truck = car; break; }
+        }
+        if (!truck) continue;
+        std::vector<Agent> units;
+        traffic_->appendAgents(*truck, units);
+        if (units.empty()) continue;
+        const Vec3 origin = units.front().position;
+        // Aim at the street-facing wall, rather than at the fire effect's
+        // random point inside the building. Keep the crew outside its footprint.
+        const auto footprint = mappicture::footprint(city_.placements[fire.placement], city_.map.cellSize);
+        const float cell = city_.map.cellSize;
+        const Vec3 target{std::clamp(origin.x, footprint.x * cell, (footprint.x + footprint.width) * cell),
+                          city_.placements[fire.placement].position.y + 4.0f,
+                          std::clamp(origin.z, footprint.z * cell, (footprint.z + footprint.length) * cell)};
+        Vec3 toward = target - origin;
+        toward.y = 0;
+        const float reach = length(toward);
+        if (reach < 0.1f) continue;
+        toward = toward * (1.0f / reach);
+        const Vec3 side{toward.z, 0, -toward.x};
+        for (int n = 0; n < 3; ++n) {
+            const float distance = std::min(3.5f + static_cast<float>(n) * 0.6f, std::max(0.0f, reach - 1.2f));
+            const float walked = std::clamp(fire.fighting - static_cast<float>(n) * 0.6f, 0.0f, distance);
+            const bool ready = walked >= distance;
+            const Vec3 pos = origin + toward * walked + side * (static_cast<float>(n) - 1) * 1.6f;
+            Agent a;
+            a.kind = firefighterKind_;
+            a.position = pos;
+            a.yaw = std::atan2(-toward.x, -toward.z);
+            const float phase = std::max(0.0f, fire.fighting - static_cast<float>(n) * 0.6f);
+            const float workAge = std::max(0.0f, phase - distance);
+            // Finish a whole stride at the deployment point, so the feet do
+            // not jump when the crew plants them and raises the nozzle.
+            const float strides = std::max(1.0f, std::round(distance / FirefighterModel::kWalkSeconds));
+            const float walkPhase = distance > 0 ? walked / distance * strides * FirefighterModel::kWalkSeconds : 0;
+            a.frame = static_cast<std::uint16_t>(FirefighterModel::frame(ready ? workAge : walkPhase, ready));
+            a.position.y = city_.groundHeight(pos.x, pos.z);
+            a.lights = 32; // use the crew mesh's own material colours
+            agents_.push_back(a);
+            const Vec3 local = FirefighterModel::nozzle(a.frame);
+            const float c = std::cos(a.yaw), sn = std::sin(a.yaw);
+            const Vec3 nozzle = a.position + Vec3{c * local.x + sn * local.z, local.y, -sn * local.x + c * local.z};
+            // The coupling is on the engine's side, facing the crew.
+            const Vec3 coupling = origin + toward * 1.15f + Vec3{0, 0.65f, 0};
+            firefighters_.push_back({a, target, ready && workAge >= FirefighterModel::kDeploySeconds, phase, nozzle, coupling});
+        }
+    }
     citizens_->appendParked(*traffic_, agents_);
     for (const auto& p : pedestrians_->people()) {
         Agent a = pedestrians_->agent(p);
@@ -3574,6 +3693,7 @@ GridMap Simulation::saveMap() const {
     map.depth = old.depth;
     map.cellSize = old.cellSize;
     map.cells = old.cells; // settleGround() keeps them up to date
+    map.waterKinds = old.waterKinds;
     map.roadAccess = old.usesRoadAccess();
     map.names = old.names;
     std::unordered_map<std::string, std::uint16_t> nameIndex;
@@ -3856,8 +3976,8 @@ GridMap Simulation::saveMap() const {
         saved.fighting=fire.fighting; saved.dispatched=fire.dispatched;
         if(fire.dispatched) {
             saved.station=traffic_->savedSegment(fire.station);
-            for(const auto& [segment,halt]:fire.waiting) saved.waiting.emplace_back(traffic_->savedSegment(segment),halt);
         }
+        for(const auto& [segment,halt]:fire.waiting) saved.waiting.emplace_back(traffic_->savedSegment(segment),halt);
         for(const auto id:fire.engines) if(saveServiceCar(id)) saved.engines.push_back(id);
         services.fires.push_back(std::move(saved));
     }

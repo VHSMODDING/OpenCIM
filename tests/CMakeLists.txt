@@ -3,6 +3,7 @@ add_executable(opencim-tests
   test_archive.cpp
   test_audio.cpp
   test_company.cpp
+  test_firefighters.cpp
   test_formats.cpp
   test_game.cpp
   test_installation.cpp
@@ -11,6 +12,7 @@ add_executable(opencim-tests
   test_steam.cpp
   test_transit.cpp
   test_ui.cpp
+  test_water.cpp
   test_conflicts.cpp)
 target_link_libraries(opencim-tests PRIVATE opencim_engine opencim_audio opencim_warnings doctest::doctest)
 

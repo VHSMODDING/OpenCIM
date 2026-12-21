@@ -126,7 +126,7 @@ public:
     static constexpr float kBoatReach = 200;
     /// Metres kept beyond the braking distance when holding the nodes ahead (*assumed*).
     static constexpr float kHoldGap = 10;
-    /// A boat that has stood this long is taken away (FUN_1010f1e0).
+    /// Historical timeout, retained for comparisons; blocked boats now wait.
     static constexpr float kLongestStand = 60;
 
     /// Level crossings. In the engine a train and the cars hold the nodes of
@@ -151,6 +151,7 @@ public:
     std::vector<Hull> boats() const;
     /// Shared water path ownership, plus the line boats' actual hulls.
     void setWaterReservations(WaterReservations* book) { waterReservations_ = book; }
+    void setFerryPaths(std::vector<Vec3> points, float clearance);
     void reserveWater();
     void waterVessels(std::vector<WaterVessel>& out) const;
     void setLineBoats(std::vector<Hull> hulls) { lineBoats_ = std::move(hulls); }
@@ -182,9 +183,10 @@ private:
     float hold(const Vehicle& v) const;
     /// The crossings each train holds; per vehicle, how far ahead one is still in use.
     std::vector<float> holdCrossings(const std::vector<Obstacle>& first);
-    /// Where a boat's front is when the engine takes it away: as many nodes
-    /// before the end of its way as its first unit is long (FUN_1010f1e0).
+    /// Remove a boat only when its stern has passed the edge of the map.
     float boatEnd(const Vehicle& v) const;
+    bool waterClear(Vehicle v) const;
+    std::vector<std::uint16_t> boatRouteCosts(float berthRadius) const;
     std::vector<Vec3> body(const Vehicle& v) const;
     void appendAgents(const Vehicle& v, std::vector<Agent>& out) const;
     /// Is `a` ahead of `b`, along the mean of their two ways?
@@ -211,7 +213,12 @@ private:
     /// Cells under a way or bridge between 8.5 m below and 10.5 m above the
     /// height origin: a tall ship does not pass there (FUN_1010ce70).
     std::unordered_set<std::uint32_t> lowCells_;
-    std::uint32_t width_ = 0;
+    std::uint32_t width_ = 0, depth_ = 0;
+    std::vector<std::uint8_t> blockedWater_;
+    std::vector<Vec3> ferryPaths_;
+    std::vector<std::uint16_t> ferryDistance_;
+    std::vector<std::uint8_t> ferrySources_;
+    float berthClearance_ = 0;
 };
 
 } // namespace ocim

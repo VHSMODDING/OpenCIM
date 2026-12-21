@@ -486,11 +486,25 @@ bool Traffic::proceed(std::uint32_t id, std::uint32_t segment, float halt, std::
         if (route.size() < 2) route = findRoute(false, true, selectedHalt);
         if (route.size() < 2) return false;
     }
+    if (water) {
+        Car departing = *car;
+        departing.route = route;
+        departing.planned = 1;
+        departing.halt = selectedHalt;
+        departing.halted = false;
+        plan(departing);
+        float leader = 0;
+        const float leave = models_[car->model].length() + network_.segments()[car->path[car->at]].length - car->s;
+        if (hullGap(departing, 1e30f, leader) < leave) return false;
+    }
     car->route = std::move(route);
     car->planned = 1;
     car->halt = selectedHalt;
     car->halted = false;
     plan(*car);
+    // Publish the departure before another vessel can launch into its turn
+    // during the same transit update.
+    if (water) reserveWater();
     return true;
 }
 

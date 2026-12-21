@@ -145,6 +145,7 @@ std::string GridPlayer::actionName(const std::string& removed) const {
 
 Value GridPlayer::get(Interpreter& in, const std::string& name) {
     if (name == "editMode") return Value(mode_);
+    if (name == "waterProfile") return Value(whole(*this, "waterProfile"));
     if (name == "hoverObject") return object(hovered_);
     if (name == "toolLine") return object(line_);
     if (name == "toolMode" || name == "toolType" || name == "toolSize") {
@@ -662,6 +663,23 @@ void GridPlayer::pressed(int button) {
         pressCell_ = {static_cast<int>(std::floor(at->x / cell)), static_cast<int>(std::floor(at->z / cell))};
         GridMap& map = grid->city()->map;
         if (mode_ == kWater) {
+            // 0 retains the original add/remove tool; 1..3 classify the whole
+            // connected body, without draining it when clicked again.
+            const auto profile = whole(*this, "waterProfile");
+            if (profile >= 1 && profile <= 3) {
+                if (const auto area = map.setWaterKind(pressCell_.first, pressCell_.second, static_cast<GridMap::WaterKind>(profile - 1))) {
+                    reshaped({static_cast<int>((*area)[0]), static_cast<int>((*area)[1]), static_cast<int>((*area)[2]), static_cast<int>((*area)[3])});
+                    if (const auto recording = timeline()) {
+                        Timeline::Action a;
+                        a.type = Timeline::WaterProfile;
+                        a.item.x = static_cast<std::int16_t>(pressCell_.first);
+                        a.item.z = static_cast<std::int16_t>(pressCell_.second);
+                        a.value = static_cast<std::uint32_t>(profile - 1);
+                        recording->add(std::move(a));
+                    }
+                }
+                return;
+            }
             if (terrain::toggleWater(map, pressCell_.first, pressCell_.second)) {
                 reshaped({pressCell_.first, pressCell_.second, pressCell_.first + 1, pressCell_.second + 1});
                 // The editor's timeline: the cell and whether it has water now (FUN_10100fb0).
@@ -925,10 +943,13 @@ bool TracerControl::call(Interpreter& in, const std::string& name, const Args& a
 void TracerControl::follow() {
     const auto grid = engine.grid();
     const Value target = kept(*this, "targetModule");
-    if (!grid || target.isNull()) return;
+    if (!grid) return;
     double x = kAway, y = kAway;
-    if (const auto p = placeOf(*grid, target)) {
-        const Vec3 point = *p + vectorOf(kept(*this, "targetPosition"));
+    auto p = placeOf(*grid, target);
+    // Scenario pins follow a fixed script position without a target module.
+    if (target.isNull() && props.contains("targetPosition")) p = grid->toMap(vectorOf(kept(*this, "targetPosition")));
+    if (p) {
+        const Vec3 point = *p + (target.isNull() ? Vec3{} : vectorOf(kept(*this, "targetPosition")));
         if (const auto at = grid->project(point)) {
             // 0.5 by default, as the engine's constructor sets them.
             x = std::round(at->first - real(*this, "anchorX", 0.5) * width);

@@ -82,6 +82,22 @@ WorldVehicles::WorldVehicles(const Vfs& vfs, const City& city, std::uint64_t see
     // they are tunnels, block a tall ship when they lie between -8.5 and
     // 10.5 m: the bridges it would not pass under.
     width_ = city.map.width;
+    depth_ = city.map.depth;
+    blockedWater_.resize(static_cast<std::size_t>(width_) * depth_);
+    for (std::uint32_t z = 0; z < depth_; ++z)
+        for (std::uint32_t x = 0; x < width_; ++x)
+            blockedWater_[static_cast<std::size_t>(z) * width_ + x] = !city.map.cell(x, z).water();
+    // Piers can cover water cells: water alone is not navigable clearance.
+    for (const Placement& p : city.placements) {
+        if (!p.def || !((p.def->type == "GRID_ITEM_BUILDING" && p.def->covers) || p.def->name.starts_with("boatpier"))) continue;
+        const bool swap = static_cast<int>(std::lround(p.yaw / (kPi / 2))) & 1;
+        const int w = swap ? p.def->length : p.def->width, l = swap ? p.def->width : p.def->length;
+        const int x0 = static_cast<int>(std::lround(p.position.x / cell_ - static_cast<float>(w) / 2));
+        const int z0 = static_cast<int>(std::lround(p.position.z / cell_ - static_cast<float>(l) / 2));
+        for (int z = std::max(0, z0); z < std::min<int>(z0 + l, static_cast<int>(depth_)); ++z)
+            for (int x = std::max(0, x0); x < std::min<int>(x0 + w, static_cast<int>(width_)); ++x)
+                blockedWater_[static_cast<std::size_t>(z) * width_ + static_cast<std::size_t>(x)] = 1;
+    }
     for (const Placement& p : city.placements) {
         if (!p.def || p.def->tunnel || p.position.y <= -8.5f || p.position.y >= 10.5f) continue;
         const std::string& t = p.def->type;
@@ -252,6 +268,94 @@ bool WorldVehicles::spawnPlane(bool landing) {
     return true;
 }
 
+void WorldVehicles::setFerryPaths(std::vector<Vec3> points, float clearance) {
+    const bool sizeChanged = berthClearance_ != clearance;
+    berthClearance_ = clearance;
+    bool changed = sizeChanged || points.size() != ferryPaths_.size();
+    if (!changed) for (std::size_t k = 0; k < points.size(); ++k)
+        if (points[k].x != ferryPaths_[k].x || points[k].z != ferryPaths_[k].z) { changed = true; break; }
+    if (!changed) return;
+    ferryPaths_ = std::move(points);
+    if (ferryPaths_.empty() || !width_ || !depth_) { ferryDistance_.clear(); ferrySources_.clear(); return; }
+    std::vector<std::uint8_t> sources(static_cast<std::size_t>(width_) * depth_, 0);
+    for (Vec3 p : ferryPaths_) {
+        const int x = static_cast<int>(std::floor(p.x / cell_)), z = static_cast<int>(std::floor(p.z / cell_));
+        if (x >= 0 && z >= 0 && x < static_cast<int>(width_) && z < static_cast<int>(depth_))
+            sources[static_cast<std::size_t>(z) * width_ + static_cast<std::size_t>(x)] = 1;
+    }
+    if (sources == ferrySources_ && !sizeChanged) return;
+    ferrySources_ = std::move(sources);
+    ferryDistance_.resize(ferrySources_.size());
+    for (std::size_t k = 0; k < ferrySources_.size(); ++k) ferryDistance_[k] = ferrySources_[k] ? 0 : 65535;
+    // Conservative distance to the scheduled ferry corridors, cached until
+    // a line changes. Eight neighbours leave room through diagonal bends.
+    const auto relax = [&](int x, int z, int nx, int nz) {
+        if (nx < 0 || nz < 0 || nx >= static_cast<int>(width_) || nz >= static_cast<int>(depth_)) return;
+        auto& d = ferryDistance_[static_cast<std::size_t>(z) * width_ + static_cast<std::size_t>(x)];
+        d = std::min(d, static_cast<std::uint16_t>(std::min(65535, 1 + static_cast<int>(ferryDistance_[static_cast<std::size_t>(nz) * width_ + static_cast<std::size_t>(nx)]))));
+    };
+    for (int z = 0; z < static_cast<int>(depth_); ++z) for (int x = 0; x < static_cast<int>(width_); ++x) {
+        relax(x,z,x-1,z); relax(x,z,x-1,z-1); relax(x,z,x,z-1); relax(x,z,x+1,z-1);
+    }
+    for (int z = static_cast<int>(depth_)-1; z >= 0; --z) for (int x = static_cast<int>(width_)-1; x >= 0; --x) {
+        relax(x,z,x+1,z); relax(x,z,x+1,z+1); relax(x,z,x,z+1); relax(x,z,x-1,z+1);
+    }
+    // Existing ships also leave a corridor when a ferry changes its route.
+    for (Vehicle& v : vehicles_) {
+        if (v.kind != Kind::Boat || v.s >= v.total || v.units.empty()) continue;
+        const auto costs = boatRouteCosts(v.length() + kHoldGap);
+        const auto at = v.s <= 0 ? std::size_t{0} : static_cast<std::size_t>(std::upper_bound(v.starts.begin(), v.starts.end(), v.s) - v.starts.begin()) - 1;
+        if (std::none_of(v.route.begin() + static_cast<std::ptrdiff_t>(at), v.route.end(), [&](auto k) { return costs[network_.segments()[k].lane] != 0; })) continue;
+        auto ends = lists_.boatEnds;
+        const Vec3 from = pointAt(v, v.s), origin = network_.segments()[v.route.front()].from;
+        std::sort(ends.begin(), ends.end(), [&](auto a, auto b) { return ocim::length(network_.segments()[a].to - from) < ocim::length(network_.segments()[b].to - from); });
+        int tried = 0;
+        for (auto end : ends) {
+            if (costs[network_.segments()[end].lane] || ocim::length(network_.segments()[end].to - origin) < kBoatReach) continue;
+            if (++tried > 8) break;
+            auto route = network_.route(v.route[at], end, 0, &costs, false, false);
+            if (route.empty()) continue;
+            bool escaped = false, blocked = false;
+            for (auto k : route) {
+                if (!costs[network_.segments()[k].lane]) escaped = true;
+                else if (escaped) { blocked = true; break; }
+            }
+            if (blocked) continue;
+            Vehicle candidate = v;
+            candidate.route.resize(at);
+            candidate.route.insert(candidate.route.end(), route.begin(), route.end());
+            prepare(candidate);
+            candidate.end = boatEnd(candidate);
+            if (waterClear(candidate)) { v = std::move(candidate); break; }
+        }
+    }
+}
+
+std::vector<std::uint16_t> WorldVehicles::boatRouteCosts(float berthRadius) const {
+    std::vector<std::uint16_t> waterCosts(network_.lanes().size(), 0);
+    const int reach = static_cast<int>(std::ceil((berthRadius + berthClearance_) / cell_));
+    const auto protectedCell = [&](int x, int z) {
+        return !ferryDistance_.empty() && x >= 0 && z >= 0 && x < static_cast<int>(width_) && z < static_cast<int>(depth_) &&
+            ferryDistance_[static_cast<std::size_t>(z) * width_ + static_cast<std::size_t>(x)] <= reach;
+    };
+    std::unordered_set<std::uint64_t> busy;
+    const auto key = [](int x, int z) { return (static_cast<std::uint64_t>(static_cast<std::uint32_t>(x)) << 32) | static_cast<std::uint32_t>(z); };
+    for (const Hull& hull : lineBoats_) for (const auto* points : {&hull.body, &hull.way}) for (Vec3 p : *points) {
+        const int x = static_cast<int>(std::floor(p.x / cell_)), z = static_cast<int>(std::floor(p.z / cell_));
+        if (protectedCell(x,z)) continue;
+        for (int dz = -3; dz <= 3; ++dz) for (int dx = -3; dx <= 3; ++dx) busy.insert(key(x + dx, z + dz));
+    }
+    if (!busy.empty() || !ferryDistance_.empty()) for (std::uint32_t k = 0; k < network_.segments().size(); ++k) {
+        const auto& s = network_.segments()[k];
+        if (s.way != RoadNetwork::Water) continue;
+        for (Vec3 p : {s.from, (s.from + s.to) * 0.5f, s.to}) {
+            const int x = static_cast<int>(std::floor(p.x / cell_)), z = static_cast<int>(std::floor(p.z / cell_));
+            if (protectedCell(x,z) || busy.contains(key(x,z))) { waterCosts[s.lane] = 1000; break; }
+        }
+    }
+    return waterCosts;
+}
+
 bool WorldVehicles::spawnBoat() {
     // FUN_1010ce70: a start of the edges that no boat holds, an end far enough
     // away, a way between them over the water.
@@ -264,12 +368,13 @@ bool WorldVehicles::spawnBoat() {
     const std::uint32_t to = ends[random_.below(static_cast<std::uint32_t>(ends.size()))];
     const Vec3 d = network_.segments()[to].to - network_.segments()[from].from;
     if (d.x * d.x + d.y * d.y + d.z * d.z < kBoatReach * kBoatReach) return false;
-    std::vector<std::uint32_t> route = network_.route(from, to, 0, nullptr, false, false);
-    if (route.empty()) return false;
     Vehicle v;
     v.kind = Kind::Boat;
     v.units = choices[random_.below(static_cast<std::uint32_t>(choices.size()))];
     if (v.units.empty()) return false;
+    const auto waterCosts = boatRouteCosts(v.length() + kHoldGap);
+    std::vector<std::uint32_t> route = network_.route(from, to, 0, &waterCosts, false, false);
+    if (route.empty() || std::any_of(route.begin(), route.end(), [&](auto k) { return waterCosts[network_.segments()[k].lane] != 0; })) return false;
     // FUN_1010ce70: a ship whose first unit is more than one cell tall (the
     // cargo ships) keeps off a way that goes under a low bridge.
     if (v.units.front().height > 1 && !lowCells_.empty())
@@ -284,6 +389,7 @@ bool WorldVehicles::spawnBoat() {
     prepare(v);
     v.s = 0;
     v.end = boatEnd(v);
+    if (!waterClear(v)) return false;
     if (!clear(v)) return false;
     if (waterReservations_ && !waterReservations_->free(waterReservations_->path(network_, v.route.front()), (std::uint64_t{1} << 32) | nextId_)) return false;
     v.id = nextId_++;
@@ -298,7 +404,7 @@ void WorldVehicles::waterVessels(std::vector<WaterVessel>& vessels) const {
         if (c.kind != WorldVehicles::Kind::Boat || c.phase == WorldVehicles::Phase::Gone || c.units.empty()) continue;
         const auto& model = c.units.front();
         WaterReservations::Vessel v{(std::uint64_t{1} << 32) | c.id, c.length(),
-            1 + std::max(model.length, static_cast<int>(c.length() / 6.0f + 0.99f)) + static_cast<int>(c.speed / cell_ / (6 * std::max(0.01f, model.braking)) + 0.5f), c.phase != WorldVehicles::Phase::Running, {}};
+            1 + std::max(model.length, static_cast<int>(c.length() / 6.0f + 0.99f)) + static_cast<int>(c.speed / cell_ / (6 * std::max(0.01f, model.braking)) + 0.5f), c.phase != WorldVehicles::Phase::Running || (c.wait >= 10 && std::fmod(c.wait, 20.0f) >= 10), {}};
         v.exitNodes = std::max(model.length, static_cast<int>(c.length() / 6.0f + 0.99f));
         int ahead = 0, room = 0;
         for (std::size_t k = 0; k < c.route.size(); ++k) {
@@ -306,7 +412,7 @@ void WorldVehicles::waterVessels(std::vector<WaterVessel>& vessels) const {
             const auto& lane = water.lanes()[segment.lane];
             const bool junction = lane.intersection || lane.laneChange || dot(segment.fromTangent, segment.toTangent) < 0.99f;
             const float start = c.starts[k] - c.s, end = start + segment.length;
-            if (ahead >= v.nodes && room >= v.exitNodes) break;
+            if (ahead >= v.nodes && (room >= v.exitNodes || ahead >= v.nodes + v.exitNodes)) break;
             if (end >= -v.length) v.path.push_back({waterReservations_->path(water, c.route[k]), start, end, junction});
             if (end > 0) { ++ahead; room = junction ? 0 : room + 1; }
         }
@@ -408,6 +514,12 @@ void WorldVehicles::step(float seconds, bool reservationsReady) {
         auto& v = vehicles_[i];
         if (distance == 0) return false;
         const float old = v.s;
+        if (v.kind == Kind::Boat) {
+            Vehicle probe = v;
+            probe.s += distance;
+            probe.end = probe.s;
+            if (!waterClear(probe)) return false;
+        }
         v.s += distance;
         auto shifted = body(v);
         v.s = old;
@@ -415,6 +527,10 @@ void WorldVehicles::step(float seconds, bool reservationsReady) {
             if (j == i || bodies[j].empty()) continue;
             const float gap = clearance(v.kind) + clearance(vehicles_[j].kind);
             if (penetration(shifted, bodies[j], gap) > penetration(bodies[i], bodies[j], gap) + 0.001f) return false;
+        }
+        if (v.kind == Kind::Boat) for (const Hull& hull : lineBoats_) {
+            const float gap = clearance(Kind::Boat) + hull.beam + 0.5f;
+            if (penetration(shifted, hull.body, gap) > penetration(bodies[i], hull.body, gap) + 0.001f) return false;
         }
         v.s += distance;
         bodies[i] = std::move(shifted);
@@ -427,6 +543,15 @@ void WorldVehicles::step(float seconds, bool reservationsReady) {
         v.wait -= seconds;
         v.speed = 0;
         resolving[i] = true;
+    }
+    for (std::size_t i = 0; i < vehicles_.size(); ++i) {
+        auto& v = vehicles_[i];
+        if (v.kind != Kind::Boat || v.phase != Phase::Running || v.wait < 10 || std::fmod(v.wait, 20.0f) < 10) continue;
+        if (safeMove(i, -std::min(yieldSpeed * seconds, std::max(0.0f, v.s + v.length())))) {
+            v.wait += seconds;
+            v.speed = 0;
+            resolving[i] = true;
+        }
     }
     for (std::size_t start = 0; start < vehicles_.size(); ++start) {
         if (visited[start] || !rail(vehicles_[start])) continue;
@@ -470,6 +595,27 @@ void WorldVehicles::step(float seconds, bool reservationsReady) {
             continue;
         }
         if (v.phase != Phase::Running || resolving[i]) continue;
+        if (v.kind == Kind::Boat && !lists_.boatEnds.empty() && v.wait >= 20 &&
+            std::fmod(v.wait, 20.0f) < 2 * seconds && v.s >= 0 && v.s < v.total) {
+            auto costs = boatRouteCosts(v.length() + kHoldGap);
+            for (std::size_t j = 0; j < vehicles_.size(); ++j) {
+                if (j == i || vehicles_[j].kind != Kind::Boat) continue;
+                for (auto k : vehicles_[j].route) costs[segs[k].lane] = 1000;
+            }
+            const auto at = static_cast<std::size_t>(std::upper_bound(v.starts.begin(), v.starts.end(), v.s) - v.starts.begin()) - 1;
+            const auto end = lists_.boatEnds[random_.below(static_cast<std::uint32_t>(lists_.boatEnds.size()))];
+            if (ocim::length(segs[end].to - segs[v.route.front()].from) >= kBoatReach) {
+                auto detour = network_.route(v.route[at], end, 0, &costs, false, false);
+                if (!detour.empty()) {
+                    Vehicle candidate = v;
+                    candidate.route.resize(at);
+                    candidate.route.insert(candidate.route.end(), detour.begin(), detour.end());
+                    prepare(candidate);
+                    candidate.end = boatEnd(candidate);
+                    if (waterClear(candidate)) v = std::move(candidate);
+                }
+            }
+        }
         const Unit& lead = v.units.front();
         // The limit of the segment under the front, times the model's speed; in
         // the air that of a runway (*assumed*).
@@ -499,7 +645,7 @@ void WorldVehicles::step(float seconds, bool reservationsReady) {
         if (v.kind == Kind::Boat && v.s > before) {
             // A rigid ship's stern cuts across bends even when its bow is
             // clear. Sweep the displayed hull before committing its move.
-            const float targetS = v.s;
+            float targetS = v.s;
             const auto touches = [&](const std::vector<Vec3>& own) {
                 const auto near = [&](const std::vector<Vec3>& other, float room) {
                     const float candidate = v.s;
@@ -517,6 +663,20 @@ void WorldVehicles::step(float seconds, bool reservationsReady) {
                     if (near(hull.body, clearance(Kind::Boat) + hull.beam + 0.5f)) return true;
                 return false;
             };
+            // Reserve enough physical room to finish a turn with the stern,
+            // as passenger boats do. Entering only as far as the bow fits can
+            // leave a rigid cargo hull across two waterways indefinitely.
+            for (std::size_t k = 0; k < v.route.size(); ++k) {
+                const auto& turn = segs[v.route[k]];
+                const float entry = v.starts[k];
+                if (entry < before || entry > targetS + kHoldGap || dot(turn.fromTangent, turn.toTangent) >= 0.99f) continue;
+                bool blockedTurn = false;
+                for (float at = entry; at <= entry + turn.length + v.length(); at += kBodyStep) {
+                    v.s = at;
+                    if (touches(body(v))) { blockedTurn = true; break; }
+                }
+                if (blockedTurn) targetS = std::min(targetS, std::max(before, entry - 1));
+            }
             float safe = before;
             for (float at = before; at < targetS;) {
                 at = std::min(at + 1, targetS);
@@ -529,10 +689,8 @@ void WorldVehicles::step(float seconds, bool reservationsReady) {
         }
         if (v.kind == Kind::Boat) {
             v.wait = v.s > before + 0.001f ? 0 : v.wait + seconds;
-            if (v.wait > kLongestStand) {
-                v.phase = Phase::Gone;
-                continue;
-            }
+
+
         }
         if (halting && v.s >= halt - 0.05f) {
             v.s = halt;
@@ -624,9 +782,36 @@ std::vector<float> WorldVehicles::holdCrossings(const std::vector<Obstacle>& fir
     return used;
 }
 
+bool WorldVehicles::waterClear(Vehicle v) const {
+    // Sweep the rigid hull and its beam over the remaining route.
+    if (!v.units.empty() && v.units.front().height > 1) for (auto k : v.route) {
+        for (const Vec3& p : {network_.segments()[k].from, network_.segments()[k].to}) {
+            const int x = static_cast<int>(p.x / cell_), z = static_cast<int>(p.z / cell_);
+            if (x >= 0 && z >= 0 && lowCells_.contains(static_cast<std::uint32_t>(z) * width_ + static_cast<std::uint32_t>(x))) return false;
+        }
+    }
+    if (!blockedWater_.empty()) {
+        for (float at = v.s; at <= v.end; at += std::min(cell_, 2.0f)) {
+            v.s = at;
+            const auto hull = body(v);
+            for (std::size_t i = 0; i < hull.size(); ++i) {
+                const Vec3 direction = normalize(hull[std::min(i + 1, hull.size() - 1)] - hull[i ? i - 1 : 0]);
+                const Vec3 side{direction.z, 0, -direction.x};
+                for (float offset : {-clearance(Kind::Boat), 0.0f, clearance(Kind::Boat)}) {
+                    const Vec3 p = hull[i] + side * offset;
+                    const int x = static_cast<int>(std::floor(p.x / cell_)), z = static_cast<int>(std::floor(p.z / cell_));
+                    if (x >= 0 && z >= 0 && x < static_cast<int>(width_) && z < static_cast<int>(depth_) &&
+                        blockedWater_[static_cast<std::size_t>(z) * width_ + static_cast<std::size_t>(x)]) return false;
+                }
+            }
+        }
+    }
+    return true;
+}
+
 float WorldVehicles::boatEnd(const Vehicle& v) const {
-    const std::size_t last = v.route.size() - 1, length = static_cast<std::size_t>(std::max(0, v.units.front().length));
-    return last > length ? v.starts[last - length] : v.total;
+    // Keep the entire hull until its stern has crossed the map boundary.
+    return v.total + v.length();
 }
 
 std::vector<WorldVehicles::Hull> WorldVehicles::boats() const {
@@ -1092,6 +1277,7 @@ bool WorldVehicles::restoreNativeBoat(const GridMap& map, std::uint32_t head, Co
     v.s = v.starts[stern] + path->distance + leadLength;
     v.speed = record.speed * cell_;
     v.end = boatEnd(v);
+    if (!waterClear(v)) return false;
     // A complete native route describes a vessel already in the water.
     // Preserve its recorded position even if another hull is too close for
     // a new spawn. The existing obstacle and braking logic separates them.

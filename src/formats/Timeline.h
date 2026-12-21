@@ -28,6 +28,7 @@ struct Timeline {
         Remove = 0x07081040,
         Ground = 0x07081050, ///< a stroke of the editor's ground brush
         Water = 0x07081060,
+        WaterProfile = 0x4f435701, ///< OpenCiM: connected water body's river/lake/sea profile
         Label8 = 0x07081070,  ///< a label in Latin-1
         Label16 = 0x07081071, ///< a label in UTF-8
         Value = 0x07081080, ///< the low bits of an item's flags (texture variation...)

@@ -54,9 +54,15 @@ public:
         if (const auto it = held_.find(pathIndex); it != held_.end() && it->second == owner) return true;
         for (const auto& [otherPath, holder] : held_)
             if (holder != owner) {
-                // Hull width is checked during motion. Reserving every
-                // neighbouring path as well would freeze parallel boats.
-                if (conflict(pathIndex, otherPath, 1.5f)) return false;
+                float ownBeam = 0, otherBeam = 0;
+                for (const auto& vessel : states_) {
+                    if (vessel.owner == owner) ownBeam = vessel.beam;
+                    if (vessel.owner == holder) otherBeam = vessel.beam;
+                }
+                // Claim space for the hull before entering a close parallel
+                // branch; the centre lines alone miss a stern swinging out.
+                const float room = (owner >> 32) == 1 || (holder >> 32) == 1 ? std::max(1.5f, ownBeam + otherBeam - 0.5f) : 1.5f;
+                if (conflict(pathIndex, otherPath, room)) return false;
             }
         return true;
     }
@@ -95,7 +101,7 @@ public:
                 if ((blockedBy.contains(v.owner) || v.waiting >= 3) && s.start > 0) break;
                 if (s.end > 0) {
                     if (v.standing && ahead) break;
-                    if (ahead >= v.nodes && room >= (v.exitNodes ? v.exitNodes : v.nodes)) break;
+                    if (ahead >= v.nodes && (room >= (v.exitNodes ? v.exitNodes : v.nodes) || ((v.owner >> 32) == 1 && ahead >= v.nodes + (v.exitNodes ? v.exitNodes : v.nodes)))) break;
                     ++ahead;
                     room = s.intersection ? 0 : room + 1;
                 }
@@ -119,7 +125,7 @@ public:
             for (const auto& s : v.path) {
                 if (s.end <= 0) continue;
                 if (v.standing && ahead) break;
-                if (ahead >= v.nodes && room >= (v.exitNodes ? v.exitNodes : v.nodes)) break;
+                if (ahead >= v.nodes && (room >= (v.exitNodes ? v.exitNodes : v.nodes) || ((v.owner >> 32) == 1 && ahead >= v.nodes + (v.exitNodes ? v.exitNodes : v.nodes)))) break;
                 ++ahead;
                 room = s.intersection ? 0 : room + 1;
                 request.push_back(&s);

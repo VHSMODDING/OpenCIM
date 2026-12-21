@@ -84,12 +84,14 @@ add_library(opencim_engine STATIC
   src/game/ObjectCatalog.cpp
   src/game/Palettes.cpp
   src/game/Terrain.cpp
+  src/game/WaterSurface.cpp
   src/game/Texts.cpp
   src/game/VehicleCapacity.cpp
   src/game/RealisticCity.cpp
   src/game/Calendar.cpp
   src/game/Weather.cpp
   src/game/ParticleEffect.cpp
+  src/game/FirefighterModel.cpp
   src/game/WalkCycle.cpp
   src/game/VehicleAnimation.cpp
   src/sim/Citizens.cpp
@@ -114,6 +116,7 @@ add_library(opencim_engine STATIC
   src/ui/VehicleWear.cpp
   src/ui/Constants.cpp
   src/ui/Controls.cpp
+  src/ui/DisplayCutout.cpp
   src/ui/Font.cpp
   src/ui/Graph.cpp
   src/ui/CameraFollow.cpp
@@ -173,6 +176,7 @@ if(OPENCIM_BUILD_APP)
     src/app/CompanyPanel.cpp
     src/app/LinePanel.cpp
     src/app/MacIcon.cpp
+    src/app/MacDisplay.cpp
     src/app/Soundscape.cpp
     src/app/main.cpp
     src/render/Bloom.cpp

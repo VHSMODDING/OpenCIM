@@ -437,19 +437,22 @@ TEST_CASE("boats share waterways and docks without touching") {
     simulation.setWorldVehicles(WorldVehicles::Kind::Boat, {{"cargo-ship-01"}, {"cargo-ship-02"}, {"tug-01-a"}});
     simulation.world().setEnabled(true);
     int cityHits = 0, lineHits = 0;
-    for (int i = 0; i < 1200; ++i) {
-        simulation.update(0.5f);
+    const auto sampleContacts = [&](const Simulation& running) {
         std::vector<std::vector<Vec3>> bodies;
-        for (const auto& c : simulation.traffic().cars())
-            if (network_way(simulation, c) == RoadNetwork::Water) bodies.push_back(simulation.traffic().bodyPoints(c));
+        for (const auto& c : running.traffic().cars())
+            if (network_way(running, c) == RoadNetwork::Water) bodies.push_back(running.traffic().bodyPoints(c));
         const auto touching = [](const auto& a, const auto& b, float room) {
             for (auto p : a) for (auto q : b) if (std::hypot(p.x-q.x, p.z-q.z) < room) return true;
             return false;
         };
         for (std::size_t a = 0; a < bodies.size(); ++a) {
-            for (const auto& h : simulation.world().boats()) cityHits += touching(bodies[a], h.body, Traffic::kBeam + h.beam - 0.5f);
+            for (const auto& h : running.world().boats()) cityHits += touching(bodies[a], h.body, Traffic::kBeam + h.beam - 0.5f);
             for (std::size_t b = a + 1; b < bodies.size(); ++b) lineHits += touching(bodies[a], bodies[b], 2 * Traffic::kBeam - 0.5f);
         }
+    };
+    for (int i = 0; i < 1200; ++i) {
+        simulation.update(0.5f);
+        sampleContacts(simulation);
     }
     MESSAGE("boat contacts: city " << cityHits << ", lines " << lineHits);
     CHECK(cityHits == 0);
@@ -461,6 +464,45 @@ TEST_CASE("boats share waterways and docks without touching") {
         }
         CHECK(v.metres > 1000);
     }
+    // Rebuild the shared ownership from saved vehicle motion, then continue
+    // through the same busy docks without new contacts or lost boats.
+    const auto saved = GridMap::parse(simulation.saveMap().write());
+    const auto loadedCity = City::fromMap(*vfs, saved, ObjectCatalog::forMap(*vfs, "metro/maps/amsterdam.grid"), "metro/maps/amsterdam.grid");
+    Simulation resumed(*vfs, loadedCity);
+    for (auto line : lines) {
+        const auto* before = transit.line(line);
+        const auto* after = resumed.transit().line(line);
+        REQUIRE(after);
+        REQUIRE(after->vehicles.size() == before->vehicles.size());
+        for (std::size_t k = 0; k < before->vehicles.size(); ++k) {
+            const auto* a = simulation.traffic().find(before->vehicles[k].car);
+            const auto* b = resumed.traffic().find(after->vehicles[k].car);
+            REQUIRE(a);
+            REQUIRE(b);
+            CHECK(length(simulation.network().position(a->path[a->at],a->s) - resumed.network().position(b->path[b->at],b->s)) < 0.01f);
+            CHECK(b->speed == doctest::Approx(a->speed));
+        }
+    }
+    for (int i = 0; i < 1200; ++i) {
+        resumed.update(0.5f);
+        sampleContacts(resumed);
+    }
+    CHECK(cityHits == 0);
+    CHECK(lineHits == 0);
+    for (auto line : lines) {
+        double travelled = 0;
+        const auto* before = transit.line(line);
+        const auto* after = resumed.transit().line(line);
+        for (std::size_t k = 0; k < before->vehicles.size(); ++k) {
+            CHECK(resumed.traffic().find(after->vehicles[k].car));
+            CAPTURE(line);
+            CAPTURE(k);
+            CHECK(after->vehicles[k].metres - before->vehicles[k].metres > 1000);
+            travelled += after->vehicles[k].metres - before->vehicles[k].metres;
+        }
+        CHECK(travelled > 100);
+    }
+
 }
 
 TEST_CASE("a stop on a slope lies along it, its posts upright") {

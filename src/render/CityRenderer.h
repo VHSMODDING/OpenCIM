@@ -354,7 +354,7 @@ private:
         GLuint shadows = 0;
     };
     std::vector<ProjectorRig> projectorRigs_;
-    GLuint projectorFallback_ = 0;
+    GLuint noShadows_ = 0; ///< bound to the depth samplers when there is no shadow map
     GLuint glowTarget_ = 0, glowTexture_ = 0;
     bool glowHdr_ = false;
     int glowWidth_ = 0, glowHeight_ = 0;

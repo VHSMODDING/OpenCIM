@@ -14,6 +14,8 @@
 #include <vector>
 
 namespace ocim {
+class WaterReservations;
+struct WaterVessel;
 
 /// Vehicles that follow a route along the lanes, keep their distance and give
 /// way at intersections.
@@ -37,6 +39,8 @@ public:
     struct Model {
         std::vector<Unit> units;
         float speed = 1, acceleration = 2;
+        int waterNodes = 1;
+        float braking = 0.5f, waterCell = 3;
         std::optional<std::uint16_t> parkedKind;
         float length() const {
             float l = 0;
@@ -113,7 +117,7 @@ public:
     void takeDetours();
     /// Seconds along a route at the speed limits, for that model.
     float seconds(std::uint16_t model, const std::vector<std::uint32_t>& route) const;
-    void step(float seconds);
+    void step(float seconds, bool reservationsReady = false);
 
     static constexpr std::uint32_t kNone = 0xFFFFFFFF;
     std::uint16_t addModel(Model model);
@@ -182,6 +186,9 @@ public:
         Vec3 velocity;
         float beam = 0; ///< half its width, metres
     };
+    void setWaterReservations(WaterReservations* book);
+    void reserveWater();
+    void waterVessels(std::vector<WaterVessel>& out) const;
     void setHulls(std::vector<Hull> hulls) { hulls_ = std::move(hulls); }
     /// Half the width of a line's boat (*assumed*: the game's water buses are 4 to 5 m wide).
     static constexpr float kBeam = 2.5f;
@@ -222,6 +229,10 @@ public:
     float besideGap(const Car& car, float best, float& leaderSpeed) const;
 
 private:
+    WaterReservations* waterReservations_ = nullptr;
+    void addWaterCosts(std::vector<std::uint16_t>& costs, std::uint64_t except = 0) const;
+    mutable std::size_t waterIndexed_ = 0;
+    mutable std::unordered_map<std::uint32_t, std::uint32_t> waterLanes_;
     std::map<VehicleMotion::Segment, std::uint32_t> restoreSegments_;
     struct Claim { std::uint32_t car = 0; float since = 0, seen = -10; };
 

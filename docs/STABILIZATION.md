@@ -600,22 +600,35 @@ assertions. Une relance intégrale sur l'ensemble des travaux réunis reste à
 effectuer.
 
 
-### Bateaux : contacts corrigés dans les essais, circulation encore ouverte
+### Bateaux : réservations communes et circulation au quai
 
-Les contrôles suivent désormais les coques rigides affichées et leur déplacement,
-y compris l'arrière dans les virages. Une apparition ou un changement de sens au
-quai est refusé si la coque résultante touche un autre bateau. Les positions des
-navires autonomes sont actualisées avant le déplacement des bateaux de ligne.
+Les navires autonomes et les bateaux de ligne partagent désormais une table de
+réservation des chemins d'eau, identifiés par leur géométrie entre les deux
+réseaux. Les chemins sous la coque restent occupés jusqu'au passage de l'arrière ;
+les demandes en avant tiennent compte de la longueur logique et du freinage.
+L'entrée dans un carrefour attend une sortie disponible. Les réservations sont
+reconstruites au chargement, même si la partie est en pause.
 
-À Amsterdam, le test intensif de douze bateaux sur trois lignes ne relève plus
-les contacts reproduits, mais certaines unités n'atteignent pas les 1 000 m
-requis en 600 secondes. Avec six bateaux, les contrôles de contact et de distance
-passent. **Le chantier reste ouvert : éviter les contacts sans bloquer la
-circulation.** Le test intensif conserve son assertion de progression.
+Les contrôles suivent les coques rigides affichées, y compris leur arrière dans
+les virages. Avant d'entrer dans un virage, un bateau vérifie qu'il pourra le
+terminer. Deux bateaux parallèles déjà proches peuvent avancer sans réduire
+leur écart. Les bateaux arrêtés rendent les réservations inutilisées et la
+recherche d'itinéraire prend en compte les chemins occupés et leurs conflits.
 
-La zone expérimentale de 80 m a été retirée après lecture du moteur. Celui-ci
-réserve les chemins et leurs conflits dans une grille commune aux véhicules.
-OpenCiM conserve deux réseaux pour les bateaux urbains et ceux des lignes : leur
-coordination par réservations reste à terminer. Les files bloquées ne sont pas
-une limite vanilla acceptée. Détails et fonctions : `docs/formats/grid.md`,
-section « Water traffic reservations ».
+À Amsterdam, le test intensif conserve ses exigences : douze bateaux, trois
+lignes partageant un quai, navires urbains actifs, 600 secondes simulées. Il
+passe : aucun contact relevé entre lignes ou avec les navires urbains ; chaque
+bateau dépasse 1 000 m (minimum mesuré lors de la première validation :
+1 562 m). Après sauvegarde et rechargement, les positions et vitesses sont
+conservées ; 600 secondes supplémentaires passent encore les contrôles de
+contact et la même exigence de 1 000 m pour chacun des douze bateaux.
+
+Validation : compilation de l'application et des tests ; 165 tests unitaires
+(133 274 assertions), trois régressions d'installation des bateaux (599
+assertions) et le test intensif avec sauvegarde/reprise (131 assertions) passent.
+
+La zone expérimentale de 80 m reste supprimée. Le mécanisme de réservation et
+ses calculs ont été vérifiés dans le moteur ; les largeurs de coque, marges de
+sécurité, priorités d'attente et coûts d'itinéraire restent des choix OpenCiM.
+Cela ne prouve pas une équivalence exacte avec vanilla. Détails et fonctions :
+`docs/formats/grid.md`, section « Water traffic reservations ».

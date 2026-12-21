@@ -597,6 +597,7 @@ Ghidra export. These are behavioural notes, not original source code.
 |---|---|
 | `FUN_100e4dd0` | Inserts a path into the grid, connects compatible endpoints and records conflicting paths. Conflicts are symmetric and are built from path geometry. |
 | `FUN_100e14b0` | Refuses a path already held, or a path whose conflict list contains another vehicle's held path; also honours path blocking flags. |
+| `FUN_100e1530` | Boat-specific occupancy check: some conflicts are exempted when the other owner returns the same value through virtual callback `+0x128`. The exact grouping represented by this callback has not been established; OpenCiM does not assume that it means a line or a company. |
 | `FUN_1010de50` | Extends the vehicle's route, acquires available paths ahead, moves it and releases the path left behind. The reservation spans the vehicle's logical length and its speed/braking anticipation. |
 | `FUN_101075d0` | Computes permissible speed from path limits, remaining reserved distance and the vehicle's braking, speed and acceleration factors. |
 | `FUN_1010ce70` | Creates autonomous ships only from an available entry path, finds their water route and creates the ordinary grid vehicle representation. |
@@ -606,14 +607,34 @@ This mechanism uses the shared grid path occupancy, not a fixed circular
 exclusion area around docks. OpenCiM's experimental 80 m berth clearance was
 removed after this audit; it is not a vanilla rule.
 
-OpenCiM currently simulates autonomous ships and line boats on separate networks
-(`WorldVehicles` and `Traffic`). Their exchanged hulls prevent sampled contacts
-but do not reproduce the engine's shared path reservations. Completing that
-coordination, including path release and dock access, remains open. The current
-rigid-hull safety checks and the assumed boat beam are OpenCiM approximations;
-the audit does not establish that vanilla prevents every rendered hull contact
-in every turn or saturated harbour. No installed native save contains a boat line
-for a direct comparison.
+OpenCiM keeps separate geometry graphs for autonomous ships and line boats
+(`WorldVehicles` and `Traffic`), but now identifies identical water paths in a
+shared `WaterReservations` owner table. Reservations cover occupied paths back
+to the stern and paths ahead, and are released when the vessel leaves or is
+removed. A junction is acquired only with a free exit. Ownership is rebuilt
+from vehicle motion on loading, including paused games.
+
+The floating-point expressions omitted by the decompiler were checked in the
+machine instructions: line vehicle creation at `0x101154b3` computes
+`int(sum(frontOffset + rearOffset) / 6 + 0.99)`, then takes the maximum of this
+and the type's logical length. Anticipation at `0x1010df29` adds
+`int(speed / (6 * braking) + 0.5) + 1` paths. The constants at `0x1015e870`,
+`0x10159594` and `0x101593c0` are respectively 6, 0.99 and 0.5. OpenCiM converts
+its speed in metres/second back to the engine's cells/second for anticipation.
+The space needed beyond a junction uses logical length, without the extra
+braking anticipation.
+
+The rigid-hull safety checks, assumed boat beams, waiting-vessel priority and
+congestion costs used to find another route are OpenCiM choices. A vessel
+already inside a soft safety margin may move without reducing hull clearance;
+it must not be frozen merely because another boat is alongside. Before entering
+a bend, OpenCiM checks that the rigid hull can finish turning without touching
+another boat, rather than stopping halfway through the manoeuvre. Stopped boats
+give back unused forward claims so the vessel blocking them can leave. These
+choices are not established as exact vanilla behaviour. The audit does not
+establish that vanilla prevents every rendered hull contact in every turn or
+saturated harbour. No installed native save contains a boat line for a direct
+comparison.
 
 ## Helicopters
 

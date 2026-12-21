@@ -350,6 +350,7 @@ Simulation::Simulation(const Vfs& vfs, const City& city, const Options& options)
     if(map.world && !world_->restore(*map.world,[this](const auto& names){return worldComposition(names);}))
         log::warning("save: some autonomous vehicles could not be restored");
     if (!map.world && nativeTrafficRestored_) restoreNativeWorld();
+    meetBoats(); // Also establish ownership while loading a paused game.
     settleStops();
     animateKinds();
     collectAgents();
@@ -379,6 +380,9 @@ void Simulation::createTransit(std::uint64_t seed, bool allDoors) {
         Traffic::Model model;
         model.speed = def->speed;
         model.acceleration = def->acceleration * city_.map.cellSize;
+        model.waterNodes = def->length;
+        model.braking = def->braking;
+        model.waterCell = city_.map.cellSize;
         Transit::VehicleType type;
         type.name = v.name;
         type.title = texts.find(def->displayName);
@@ -2183,7 +2187,7 @@ void Simulation::findLevelCrossings() {
 
 void Simulation::stepLevelCrossings(float seconds) {
     for (const LevelCrossing& c : levelCrossings_) world_->setCrossingUsed(c.rails, traffic_->levelCrossingUsed(c.road));
-    world_->step(seconds);
+    world_->step(seconds,true);
     for (LevelCrossing& c : levelCrossings_) {
         c.closed = world_->crossingTaken(c.rails);
         traffic_->closeLevelCrossing(c.road, c.closed);
@@ -2191,7 +2195,15 @@ void Simulation::stepLevelCrossings(float seconds) {
     }
 }
 
-void Simulation::meetBoats() {
+void Simulation::meetBoats(bool reserve) {
+    traffic_->setWaterReservations(&waterReservations_);
+    world_->setWaterReservations(&waterReservations_);
+    if (reserve) {
+        std::vector<WaterVessel> vessels;
+        traffic_->waterVessels(vessels);
+        world_->waterVessels(vessels);
+        waterReservations_.update(std::move(vessels));
+    }
     std::vector<WorldVehicles::Hull> lines;
     for (const Traffic::Car& c : traffic_->cars()) {
         if (network_->segments()[c.path[c.at]].way != RoadNetwork::Water) continue;
@@ -2659,8 +2671,8 @@ void Simulation::step(float seconds) {
     meetBoats();
     stepLevelCrossings(seconds);
     // The autonomous ships have just moved. Traffic must see their new hulls.
-    meetBoats();
-    traffic_->step(seconds);
+    meetBoats(false);
+    traffic_->step(seconds,true);
     pedestrians_->step(seconds, [this](Vec3 p) {
         return traffic_->crossingDanger(p);
     });

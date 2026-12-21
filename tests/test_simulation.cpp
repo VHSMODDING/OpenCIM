@@ -7,6 +7,8 @@
 #include "sim/Citizens.h"
 #include "sim/Traffic.h"
 #include "sim/WorldVehicles.h"
+#include "sim/WaterReservations.h"
+#include "sim/WaterGeometry.h"
 
 #include <doctest/doctest.h>
 
@@ -970,20 +972,185 @@ TEST_CASE("the city's boats come in at the map's edges and sail out over another
     CHECK(most == 5);
 }
 
+TEST_CASE("water path ownership is shared across graphs and released behind the stern") {
+    RoadNetwork n;
+    for (const Vec3 way : {kEast, kSouth})
+        for (const auto range : {std::pair{-30.0f,-10.0f}, std::pair{-10.0f,10.0f}, std::pair{10.0f,30.0f}}) {
+            const auto a = way * range.first, b = way * range.second;
+            n.addTile(RoadNetwork::tileLanes({node("t-a0", a.x,a.z,way), node("t-a1",b.x,b.z,way)}, ""), {}, 0, 9, RoadNetwork::Water);
+        }
+    n.connect();
+    // Independently constructed graphs must identify the same path.
+    const RoadNetwork copy = n;
+    WaterReservations book;
+    std::vector<std::uint32_t> paths;
+    for (std::uint32_t k = 0; k < n.segments().size(); ++k) {
+        paths.push_back(book.path(n,k));
+        CHECK(book.path(copy,k) == paths.back());
+    }
+    using Vessel = WaterReservations::Vessel;
+    const auto city = (std::uint64_t{1} << 32) | 1;
+    Vessel line{1, 8, 3, false, {{paths[0],-10,10},{paths[1],10,30},{paths[2],30,50}}};
+    Vessel ship{city,8,3,false,{{paths[3],-10,10},{paths[4],10,30},{paths[5],30,50}}};
+    book.update({line,ship});
+    CHECK(book.limit(1) > 1e20f);
+    CHECK(book.limit(city) == doctest::Approx(9.7f));
+    CHECK_FALSE(book.free(paths[1], city));
+    // The bow has left the crossing, but the stern still occupies it.
+    line.path = {{paths[1],-25,-5},{paths[2],-5,15}};
+    book.update({line,ship});
+    CHECK(book.limit(city) < 10);
+    line.path = {{paths[2],-12,8}};
+    book.update({line,ship});
+    CHECK(book.limit(city) > 1e20f);
+    // Removing a ship releases its forward reservations as well.
+    book.update({line});
+    CHECK(book.free(paths[4], city+1));
+    CHECK_FALSE(book.free(paths[2], city+1));
+    book.release(line.owner);
+    CHECK(book.free(paths[2], city+1));
+    // Updating one simulator must preserve the other simulator's live ships.
+    book.updateGroup(1, {ship});
+    book.updateGroup(0, {line});
+    CHECK(book.owns(paths[4], city));
+    CHECK(book.owns(paths[2], line.owner));
+    book.updateGroup(1, {});
+    CHECK(book.free(paths[4], city+1));
+    CHECK(book.owns(paths[2], line.owner));
+
+    // A crossing itself is free, but its exit is occupied: don't claim half
+    // the junction and trap a different boat that has to clear the exit.
+    book.update({});
+    line.path = {{paths[0],-10,10},{paths[1],10,30,true},{paths[2],30,50}};
+    Vessel exiting{city,8,2,false,{{paths[2],-5,15}}};
+    book.update({line,exiting});
+    CHECK(book.limit(line.owner) == doctest::Approx(9.7f));
+    CHECK(book.free(paths[1], city+1));
+    book.update({line});
+    CHECK(book.limit(line.owner) > 1e20f);
+    CHECK(book.owns(paths[1], line.owner));
+
+    // A long hull turning off a different path cannot use its reservation
+    // until the ship beside its stern leaves. Give that ship its exit first.
+    book.update({});
+    line.beam = ship.beam = 2.5f;
+    line.hull = {{-20,0,0},{-20,0,-14}};
+    line.sweep = {{{-10,0,0},{-4,0,-14}}};
+    ship.hull = {{0,0,-25},{0,0,-15}};
+    book.update({line});
+    REQUIRE(book.owns(paths[1], line.owner));
+    line.waiting = 10;
+    book.update({line,ship});
+    CHECK(book.owns(paths[0], line.owner));
+    CHECK_FALSE(book.owns(paths[1], line.owner));
+    CHECK(book.owns(paths[4], city));
+    CHECK(book.limit(city) > 1e20f);
+}
+
+TEST_CASE("a boat leaving its dock routes around shared forward reservations") {
+    RoadNetwork n;
+    const auto lane = [&](std::vector<PathNode> points) {
+        n.addTile(RoadNetwork::tileLanes(points,""),{},0,9,RoadNetwork::Water);
+    };
+    lane({node("t-a0",-30,0,kEast),node("t-a1",-20,0,kEast)});
+    lane({node("t-b0",-20,0,kEast),node("t-b1",0,0,kEast),node("t-b2",20,0,kEast)});
+    const auto detour = static_cast<std::uint32_t>(n.segments().size());
+    lane({node("t-c0",-20,0,kEast),node("t-c1",0,20,kEast),node("t-c2",20,0,kEast)});
+    const auto finish = static_cast<std::uint32_t>(n.segments().size());
+    lane({node("t-d0",20,0,kEast),node("t-d1",30,0,kEast)});
+    n.connect();
+    WaterReservations book;
+    RoadNetwork crossing;
+    crossing.addTile(RoadNetwork::tileLanes({node("t-x0",10,-5,kSouth),node("t-x1",10,5,kSouth)},""),{},0,9,RoadNetwork::Water);
+    crossing.connect();
+    // Another graph owns a crossing path, rather than our upper lane itself.
+    const auto busy = book.path(crossing,0);
+    book.update({{(std::uint64_t{1}<<32)|1,4,1,true,{{busy,-10,10}}}});
+    Traffic::Model boat;
+    boat.units = {{0,2,2}};
+    Traffic traffic(n,{boat},1);
+    traffic.setWaterReservations(&book);
+    const auto id = traffic.launch(0,0,5,{1,1,1});
+    REQUIRE(id != Traffic::kNone);
+    REQUIRE(traffic.proceed(id,finish,5));
+    const auto& route = traffic.find(id)->route;
+    CHECK(std::find(route.begin(),route.end(),detour) != route.end());
+    CHECK(std::find(route.begin(),route.end(),2) == route.end());
+}
+
+TEST_CASE("nearby boats keep moving when their hull clearance does not decrease") {
+    RoadNetwork n;
+    for (const float side : {0.0f,5.3f})
+        n.addTile(RoadNetwork::tileLanes({node("t-a0",0,side,kEast),node("t-a1",100,side,kEast),node("t-a2",200,side,kEast)},""),{},0,9,RoadNetwork::Water);
+    n.connect();
+    Traffic::Model boat;
+    boat.units = {{0,10,10}};
+    Traffic traffic(n,{boat},1);
+    WaterReservations book;
+    traffic.setWaterReservations(&book);
+    std::vector<std::uint32_t> ids;
+    for (const float side : {0.0f,5.3f}) {
+        VehicleMotion motion;
+        const auto from = segmentAt(n,0,side);
+        motion.path = {traffic.savedSegment(from),traffic.savedSegment(from+1)};
+        motion.route = motion.path;
+        motion.planned = 2;
+        motion.s = 40;
+        motion.speed = 2;
+        ids.push_back(traffic.restoreMotion(0,motion,static_cast<std::uint32_t>(ids.size())));
+        REQUIRE(ids.back() != Traffic::kNone);
+    }
+    for (int tick = 0; tick < 50; ++tick) {
+        traffic.step(0.05f);
+        REQUIRE(traffic.find(ids[0]));
+        REQUIRE(traffic.find(ids[1]));
+        CHECK(waterHullDistance(traffic.bodyPoints(*traffic.find(ids[0])),traffic.bodyPoints(*traffic.find(ids[1]))) > 5.29f);
+    }
+    for (auto id : ids) CHECK(positionOf(n,*traffic.find(id)).x > 45);
+}
+
+TEST_CASE("a boat waits before a bend until its hull can finish turning") {
+    RoadNetwork n;
+    n.addTile(RoadNetwork::tileLanes({node("t-a0",0,0,kEast),node("t-a1",40,0,kEast),node("t-a2",60,20,kSouth),node("t-a3",60,100,kSouth)},""),{},0,9,RoadNetwork::Water);
+    n.connect();
+    Traffic::Model boat;
+    boat.units = {{0,10,10}};
+    Traffic traffic(n,{boat},1);
+    VehicleMotion motion;
+    for (std::uint32_t k = 0; k < n.segments().size(); ++k) motion.path.push_back(traffic.savedSegment(k));
+    motion.route = motion.path;
+    motion.planned = motion.path.size();
+    motion.s = 30;
+    motion.speed = 2;
+    const auto id = traffic.restoreMotion(0,motion,1);
+    REQUIRE(id != Traffic::kNone);
+    traffic.setHulls({{{{60,0,28},{60,0,45}}, {}, 3.5f}});
+    for (int tick = 0; tick < 300; ++tick) traffic.step(0.05f);
+    REQUIRE(traffic.find(id));
+    CHECK(traffic.find(id)->at == 0);
+    CHECK(positionOf(n,*traffic.find(id)).x < 40);
+    CHECK(traffic.find(id)->speed < 0.1f);
+    traffic.setHulls({});
+    for (int tick = 0; tick < 100; ++tick) traffic.step(0.05f);
+    REQUIRE(traffic.find(id));
+    CHECK(traffic.find(id)->at > 0);
+}
+
 TEST_CASE("boats cannot appear or turn into an occupied berth") {
     RoadNetwork n;
     auto forward = RoadNetwork::tileLanes({node("t-a0", 0, 0, kEast), node("t-a1", 100, 0, kEast), node("t-a2", 200, 0, kEast)}, "");
-    auto backward = RoadNetwork::tileLanes({node("t-b0", 200, 3, kEast * -1), node("t-b1", 100, 3, kEast * -1), node("t-b2", 0, 3, kEast * -1)}, "");
+    auto backward = RoadNetwork::tileLanes({node("t-b0", 200, 5.3f, kEast * -1), node("t-b1", 100, 5.3f, kEast * -1), node("t-b2", 0, 5.3f, kEast * -1)}, "");
     n.addTile(forward, {}, 0, 9, RoadNetwork::Water);
     n.addTile(backward, {}, 0, 9, RoadNetwork::Water);
     n.connect();
     Traffic::Model boat;
     boat.units = {{0, 10, 10}};
     Traffic traffic(n, {boat}, 1);
-    const auto a = segmentAt(n, 0, 0), b = segmentAt(n, 200, 3);
+    const auto a = segmentAt(n, 0, 0), b = segmentAt(n, 200, 5.3f);
     const auto first = traffic.launch(0, a, 40, {1, 1, 1});
     REQUIRE(first != Traffic::kNone);
-    // Opposing berths are farther apart than road lanes but narrower than a hull.
+    // This fits the physical beam, but is inside the movement safety margin.
+    // Allowing a spawn here freezes the departing boat on the next step.
     CHECK(traffic.launch(0, b + 1, 60, {1, 1, 1}) == Traffic::kNone);
     const auto second = traffic.launch(0, b, 0, {1, 1, 1});
     REQUIRE(second != Traffic::kNone);

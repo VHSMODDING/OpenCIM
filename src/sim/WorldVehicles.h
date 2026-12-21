@@ -15,6 +15,8 @@
 #include <vector>
 
 namespace ocim {
+class WaterReservations;
+struct WaterVessel;
 
 /// The city's own trains and planes, which nobody owns (the engine's
 /// world vehicles, `$grid.vehicles`): passenger and cargo trains on the main
@@ -59,9 +61,9 @@ public:
     void setEnabled(bool on) { enabled_ = on; }
     bool enabled() const { return enabled_; }
 
-    void step(float seconds);
+    void step(float seconds, bool reservationsReady = false);
     /// unspawnVehicles: all of them go at once.
-    void clear() { vehicles_.clear(); }
+    void clear();
     void appendAgents(std::vector<Agent>& out) const;
     SavedWorld save(const std::function<std::string(std::uint16_t)>& name) const;
     bool restore(const SavedWorld& snapshot,const std::function<Composition(const std::vector<std::string>&)>& units);
@@ -147,11 +149,14 @@ public:
     };
     /// The city's boats, for the boats of the lines.
     std::vector<Hull> boats() const;
-    /// The boats of the lines, which go first (FUN_1010de50: a line's vehicle
-    /// asks for the nodes ahead of it, and nobody else then takes them).
+    /// Shared water path ownership, plus the line boats' actual hulls.
+    void setWaterReservations(WaterReservations* book) { waterReservations_ = book; }
+    void reserveWater();
+    void waterVessels(std::vector<WaterVessel>& out) const;
     void setLineBoats(std::vector<Hull> hulls) { lineBoats_ = std::move(hulls); }
 
 private:
+    WaterReservations* waterReservations_ = nullptr;
     std::unordered_map<std::uint32_t, std::vector<std::uint32_t>> nativeFlights_;
     std::unordered_set<std::uint32_t> dynamicFlightSegments_;
     static constexpr std::size_t kNoOne = static_cast<std::size_t>(-1);

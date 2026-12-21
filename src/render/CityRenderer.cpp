@@ -1986,6 +1986,12 @@ CityRenderer::CityRenderer(const Vfs& vfs, TextureCache& textures)
     gl::GenBuffers(1, &instanceBuffer_);
     gl::GenVertexArrays(1, &emptyVao_);
 
+    // A shadow map of one far texel: nothing is in the shade.
+    const float farDepth = 1.0f;
+    noShadows_ = mapTexture(GL_DEPTH_COMPONENT24, GL_DEPTH_COMPONENT, GL_FLOAT, 1, 1, &farDepth);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_COMPARE_MODE, GL_COMPARE_REF_TO_TEXTURE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_COMPARE_FUNC, GL_LEQUAL);
+
     // The lines' ways: position and texture coordinates, filled each frame.
     gl::GenVertexArrays(1, &pathVao_);
     gl::BindVertexArray(pathVao_);
@@ -2055,7 +2061,7 @@ CityRenderer::CityRenderer(const Vfs& vfs, TextureCache& textures)
 
 CityRenderer::~CityRenderer() {
     clear();
-    if (projectorFallback_) glDeleteTextures(1, &projectorFallback_);
+    glDeleteTextures(1, &noShadows_);
     gl::DeleteBuffers(1, &instanceBuffer_);
     gl::DeleteBuffers(1, &fallBuffer_);
     if (particleBuffer_) gl::DeleteBuffers(1, &particleBuffer_);
@@ -2707,13 +2713,7 @@ void CityRenderer::setLandmarkProjectors(const Batch& b, bool enabled) {
     objectShader_.set("uProjectorShadows", kProjectorUnit);
     if (!count) {
         // Keep the shadow sampler complete even on buildings without a rig.
-        bindTexture(kProjectorUnit, projectorFallback_);
-        if (!projectorFallback_) {
-            const float farDepth = 1.0f;
-            projectorFallback_ = mapTexture(GL_DEPTH_COMPONENT24, GL_DEPTH_COMPONENT, GL_FLOAT, 1, 1, &farDepth);
-            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_COMPARE_MODE, GL_COMPARE_REF_TO_TEXTURE);
-            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_COMPARE_FUNC, GL_LEQUAL);
-        }
+        bindTexture(kProjectorUnit, noShadows_);
         return;
     }
     bindTexture(kProjectorUnit, rig->shadows);
@@ -3336,6 +3336,7 @@ RenderStats CityRenderer::drawOver(const Camera& camera, int x, int y, int width
     glClear(GL_DEPTH_BUFFER_BIT);
     const Mat4 vp = camera.viewProjection(static_cast<float>(width) / static_cast<float>(height));
     updateEmergencyLights(camera, 0, options);
+    bindTexture(kShadowUnit, noShadows_);
     setCommon(objectShader_, vp, camera, options, false);
     const Vec3 eye = camera.eye();
     View view{Frustum(vp)};
@@ -4072,7 +4073,8 @@ void CityRenderer::drawScene(const Camera& camera, float aspect, float seconds, 
     glClearColor(sky.x, sky.y, sky.z, 1.0f);
     glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
     if (options.atmosphere.sky && !options.underground) drawSky(camera, aspect, seconds, options);
-    bindTexture(kShadowUnit, shadowMap);
+    // The driver checks the depth sampler even when uShadows is off.
+    bindTexture(kShadowUnit, shadow ? shadowMap : noShadows_);
     glPolygonMode(GL_FRONT_AND_BACK, options.wireframe ? GL_LINE : GL_FILL);
 
     const Mat4 vp = camera.viewProjection(aspect);
@@ -4693,6 +4695,7 @@ std::vector<std::uint32_t> CityRenderer::drawLooseToPixels(const Camera& camera,
     glDisable(GL_CULL_FACE);
     glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
     const Mat4 vp = camera.viewProjection(static_cast<float>(width) / static_cast<float>(height));
+    bindTexture(kShadowUnit, noShadows_);
     setCommon(objectShader_, vp, camera, options, false);
     const Vec3 eye = camera.eye();
     View view{Frustum(vp)};

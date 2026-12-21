@@ -17,6 +17,7 @@
 #include "sim/Traffic.h"
 #include "sim/Transit.h"
 #include "sim/WorldVehicles.h"
+#include "sim/WaterReservations.h"
 
 #include <array>
 #include <deque>
@@ -489,6 +490,7 @@ private:
     Palettes palettes_;
     mutable std::vector<Kind> kinds_; ///< stopAgent adds the stops bent to a slope
     std::unique_ptr<RoadNetwork> network_;
+    WaterReservations waterReservations_;
     std::unique_ptr<WorldVehicles> world_;
     std::unordered_map<const ObjectDef*, std::uint16_t> worldKinds_;
     CitizenRules rules_;
@@ -515,7 +517,7 @@ private:
     void findLevelCrossings();
     void stepLevelCrossings(float seconds);
     /// The city's boats and those of the lines, each told where the others are.
-    void meetBoats();
+    void meetBoats(bool reserve = true);
     void saveAccidents(GridMap& map, const std::function<bool(std::uint32_t)>& saveCar,
                        const std::function<std::uint32_t(std::uint32_t)>& itemOf) const;
     /// `cars`: the service cars by saved number; those taken back go into `used`.

@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "sim/Traffic.h"
+#include "sim/WaterReservations.h"
+#include "sim/WaterGeometry.h"
 
 #include "core/Parallel.h"
 
@@ -126,12 +128,83 @@ std::vector<std::uint32_t> Traffic::way(std::uint32_t from, std::uint32_t to) {
     return from == to ? std::vector<std::uint32_t>{} : network_.route(from, to, random_.next(), &queues_);
 }
 
+void Traffic::waterVessels(std::vector<WaterVessel>& vessels) const {
+    if (!waterReservations_) return;
+    for (const auto& c : cars_) {
+        if (network_.segments()[c.path[c.at]].way != RoadNetwork::Water) continue;
+        const auto& model = models_[c.model];
+        WaterReservations::Vessel v{c.id, model.length(),
+            1 + std::max(model.waterNodes, static_cast<int>(model.length() / 6.0f + 0.99f)) + static_cast<int>(c.speed / model.waterCell / (6 * std::max(0.01f, model.braking)) + 0.5f), c.halted, {}};
+        float start = -c.s;
+        for (std::size_t k = 0; k < c.at; ++k) start -= network_.segments()[c.path[k]].length;
+        v.exitNodes = std::max(model.waterNodes, static_cast<int>(model.length() / 6.0f + 0.99f));
+        int ahead = 0, room = 0;
+        const auto append = [&](std::uint32_t id) {
+            const auto& segment = network_.segments()[id];
+            const auto& lane = network_.lanes()[segment.lane];
+            const bool junction = lane.intersection || lane.laneChange || dot(segment.fromTangent, segment.toTangent) < 0.99f;
+            const float end = start + segment.length;
+            if (end >= -v.length) v.path.push_back({waterReservations_->path(network_, id), start, end, junction});
+            if (end > 0) { ++ahead; room = junction ? 0 : room + 1; }
+            start = end;
+        };
+        for (const auto id : c.path) append(id);
+        for (std::size_t k = c.planned; !v.standing && k < c.route.size() && (ahead < v.nodes || room < v.exitNodes); ++k) append(c.route[k]);
+        v.beam = Traffic::kBeam;
+        v.waiting = c.waiting;
+        v.hull = bodyPoints(c);
+        if (!v.standing && c.waiting > 3) {
+            Car probe = c;
+            for (int step = 0; step < 5; ++step) {
+                probe.s += 2;
+                while (probe.s > network_.segments()[probe.path[probe.at]].length && probe.at+1 < probe.path.size())
+                    probe.s -= network_.segments()[probe.path[probe.at++]].length;
+                if (probe.s > network_.segments()[probe.path[probe.at]].length) break;
+                v.sweep.push_back(bodyPoints(probe));
+            }
+        }
+        vessels.push_back(std::move(v));
+    }
+}
+
+void Traffic::reserveWater() {
+    if (!waterReservations_) return;
+    std::vector<WaterVessel> vessels;
+    waterVessels(vessels);
+    waterReservations_->updateGroup(0, std::move(vessels));
+}
+
+void Traffic::setWaterReservations(WaterReservations* book) {
+    if (waterReservations_ != book) { waterLanes_.clear(); waterIndexed_ = 0; }
+    waterReservations_ = book;
+}
+
+void Traffic::addWaterCosts(std::vector<std::uint16_t>& costs, std::uint64_t except) const {
+    if (waterReservations_) {
+        // A stopped ship must be able to choose a path around reservations
+        // held ahead of other vessels, not only around their current bows.
+        for (; waterIndexed_ < network_.segments().size(); ++waterIndexed_) {
+            const auto& segment = network_.segments()[waterIndexed_];
+            if (segment.way == RoadNetwork::Water)
+                waterLanes_[waterReservations_->path(network_, static_cast<std::uint32_t>(waterIndexed_))] = segment.lane;
+        }
+        for (const auto& [pathIndex,lane] : waterLanes_)
+            if (!waterReservations_->free(pathIndex,except))
+                costs[lane] = static_cast<std::uint16_t>(std::min(65535, static_cast<int>(costs[lane]) + 1));
+    }
+}
+
 void Traffic::askWays(WayBatch& w) const {
     w.batch.finish();
     w.found.assign(w.asked.size(), {});
     if (w.asked.empty()) return;
     network_.prepareRoutes();
     w.queues = queues_;
+    // Ordinary road searches cannot use water paths. Only build the shared
+    // water congestion costs when this batch includes a boat's detour.
+    if (std::any_of(w.asked.begin(),w.asked.end(),[&](const auto& request) {
+        return network_.segments()[request.from].way == RoadNetwork::Water;
+    })) addWaterCosts(w.queues);
     w.batch.start(w.asked.size(), [this, &w](std::size_t i) {
         if (w.asked[i].from != w.asked[i].to) w.found[i] = network_.route(w.asked[i].from, w.asked[i].to, w.asked[i].variety, &w.queues);
     });
@@ -372,17 +445,24 @@ std::uint32_t Traffic::launch(std::uint16_t model, std::uint32_t segment, float 
 bool Traffic::proceed(std::uint32_t id, std::uint32_t segment, float halt, std::uint32_t alternative, float alternativeHalt) {
     const auto car = std::find_if(cars_.begin(), cars_.end(), [&](const Car& c) { return c.id == id; });
     if (car == cars_.end() || !car->halted || car->crashed) return false;
+    const bool water = network_.segments()[car->path.back()].way == RoadNetwork::Water;
+    std::vector<std::uint16_t> waterCosts;
+    if (water) { waterCosts = queues_; addWaterCosts(waterCosts,car->id); }
+    const auto* costs = water ? &waterCosts : nullptr;
     const auto findRoute = [&](bool allowStationTurns, bool allowBufferTurns, float& selectedHalt) {
         selectedHalt = halt;
         std::vector<std::uint32_t> route = car->emergency ? way(car->path.back(), segment)
-            : network_.route(car->path.back(), segment, 0, nullptr, allowStationTurns, allowBufferTurns);
+            : network_.route(car->path.back(), segment, 0, costs, allowStationTurns, allowBufferTurns);
         if (alternative != kNone) {
             const auto length = [&](const std::vector<std::uint32_t>& r) {
                 float sum = 0;
-                for (const std::uint32_t s : r) sum += network_.segments()[s].length;
+                for (const std::uint32_t s : r) {
+                    const auto& segment = network_.segments()[s];
+                    sum += water ? segment.length/segment.speedLimit + 4*waterCosts[segment.lane] : segment.length;
+                }
                 return r.size() < 2 ? 1e30f : sum;
             };
-            auto other = network_.route(car->path.back(), alternative, 0, nullptr, allowStationTurns, allowBufferTurns);
+            auto other = network_.route(car->path.back(), alternative, 0, costs, allowStationTurns, allowBufferTurns);
             if (length(other) < length(route)) {
                 route = std::move(other);
                 selectedHalt = alternativeHalt;
@@ -810,6 +890,7 @@ float Traffic::distanceTo(const Car& car, std::size_t pathIndex) const {
 }
 
 float Traffic::gapAhead(const Car& car, float& leaderSpeed) const {
+    const bool water = network_.segments()[car.path[car.at]].way == RoadNetwork::Water;
     float best = kFar;
     float start = -car.s; // distance from the front bumper to the segment's start
     for (std::size_t i = car.at; i < car.path.size() && start < kLookAhead + longest_; ++i) {
@@ -837,7 +918,7 @@ float Traffic::gapAhead(const Car& car, float& leaderSpeed) const {
                         best = ahead; // 0 for a car already there: it stays
                         leaderSpeed = 0;
                     }
-        if (const auto opposite = network_.opposite(car.path[i]); opposite != RoadNetwork::kNone) {
+        if (const auto opposite = network_.opposite(car.path[i]); !water && opposite != RoadNetwork::kNone) {
             // The two directed paths of a platform describe the same rails.
             // A train coming against us occupies them just as a leader does.
             onSegment(opposite, [&](std::uint32_t k) {
@@ -849,7 +930,10 @@ float Traffic::gapAhead(const Car& car, float& leaderSpeed) const {
                 leaderSpeed = -other.speed;
             });
         }
-        if (i > car.at) {
+        if (i > car.at && !water) {
+            // Water branches are coordinated by shared path ownership; road
+            // fork distances assume a short car and invent a blocking rear
+            // on a neighbouring dock lane when applied to a long boat.
             const auto& before = network_.segments()[car.path[i - 1]];
             for (std::uint32_t n = 0; before.nextCount > 1 && n < before.nextCount; ++n)
                 if (network_.next(before, n) != car.path[i]) consider(network_.next(before, n), false);
@@ -877,16 +961,33 @@ float Traffic::gapAhead(const Car& car, float& leaderSpeed) const {
 }
 
 bool Traffic::hullFree(const Car& car) const {
+    if (waterReservations_ && !waterReservations_->free(waterReservations_->path(network_, car.path[car.at]), car.id)) return false;
     const auto body = bodyPoints(car);
     const auto touches = [&](const std::vector<Vec3>& other, float room) {
         for (auto p : body) for (auto q : other)
             if (std::hypot(p.x - q.x, p.z - q.z) < room) return true;
         return false;
     };
-    for (const Hull& hull : hulls_) if (touches(hull.body, kBeam + hull.beam + 0.25f)) return false;
-    for (const Car& other : cars_)
-        if (other.id != car.id && network_.segments()[other.path[other.at]].way == RoadNetwork::Water &&
-            touches(bodyPoints(other), 2 * kBeam + 0.25f)) return false;
+    for (const Hull& hull : hulls_) if (touches(hull.body, kBeam + hull.beam + 1.0f)) return false;
+    for (const Car& other : cars_) {
+        if (other.id == car.id || network_.segments()[other.path[other.at]].way != RoadNetwork::Water) continue;
+        if (touches(bodyPoints(other), 2 * kBeam + 1.0f)) return false;
+        // A newly appearing or turning boat must not occupy the space a
+        // departing boat's stern will sweep on its already reserved paths.
+        if (!waterReservations_ || other.halted) continue;
+        Car probe = other;
+        const std::size_t end = probe.path.size();
+        while (probe.at < end) {
+            if (!waterReservations_->owns(waterReservations_->path(network_, probe.path[probe.at]), other.id)) {
+                break;
+            }
+            if (touches(bodyPoints(probe), 2 * kBeam + 1.0f)) return false;
+            probe.s += kHullStep;
+            while (probe.s > network_.segments()[probe.path[probe.at]].length && probe.at + 1 < end)
+                probe.s -= network_.segments()[probe.path[probe.at++]].length;
+            if (probe.s > network_.segments()[probe.path[probe.at]].length) break;
+        }
+    }
     return true;
 }
 
@@ -902,15 +1003,46 @@ float Traffic::hullGap(const Car& car, float best, float& leaderSpeed) const {
         auto occupied = bodyPoints(other);
         obstacles.push_back({std::move(occupied), {}, kBeam});
     }
-    const float reach = std::min(best, car.speed * car.speed / (2 * kBraking) + car.speed + 10);
+    if (waterReservations_) {
+        const float allowed = waterReservations_->limit(car.id);
+        if (allowed < best) { best = allowed; leaderSpeed = 0; }
+    }
+    float reach = car.speed * car.speed / (2 * kBraking) + car.speed + 10;
+    std::vector<std::pair<float,float>> turns;
+    float start = -car.s;
+    for (std::size_t k = car.at; k < car.path.size(); ++k) {
+        const auto& segment = network_.segments()[car.path[k]];
+        if (dot(segment.fromTangent,segment.toTangent) < 0.99f) {
+            const float end = start+segment.length+models_[car.model].length();
+            turns.emplace_back(start,end);
+            if (start < reach) reach = std::max(reach,end);
+        }
+        start += segment.length;
+    }
+    reach = std::min(best,reach);
+    const auto current = bodyPoints(car);
+    std::vector<float> clearances;
+    for (const auto& hull : obstacles) {
+        const float room = kBeam+hull.beam+0.5f;
+        // A comfort margin is not a wall: a vessel already inside it may
+        // keep moving away, while never reducing the actual hull clearance.
+        const float prior = waterHullDistance(current,hull.body,0,room), hard = kBeam+hull.beam;
+        clearances.push_back(prior < hard ? prior : std::min(room, std::max(hard, prior-0.001f)));
+    }
     Car probe = car;
     for (float distance = 0; distance <= reach; distance += kHullStep) {
         const auto body = bodyPoints(probe);
-        for (const Hull& hull : obstacles) {
-            for (auto p : body) for (auto q : hull.body) {
-                if (std::hypot(p.x - q.x, p.z - q.z) >= kBeam + hull.beam + 0.5f) continue;
+        for (std::size_t n = 0; n < obstacles.size(); ++n) {
+            if (waterHullDistance(body,obstacles[n].body,clearances[n]) < clearances[n]) {
                 leaderSpeed = 0;
-                return std::min(best, std::max(0.0f, distance - kHullStep));
+                float safe = distance-kHullStep;
+                // Before entering a bend, check that the stern can complete
+                // it. Stopping halfway round can trap a boat on the adjacent
+                // waterway even though neither hull currently touches.
+                for (const auto& [entry,exit] : turns)
+                    if (entry >= 0 && distance >= entry && distance <= exit)
+                        safe = std::min(safe,entry-kHullStep);
+                return std::min(best,std::max(0.0f,safe));
             }
         }
         probe.s += kHullStep;
@@ -1364,7 +1496,10 @@ void Traffic::release(Car& car, bool all) {
     // A cab change or a new trip relinquishes the old crossing permissions.
     // Handoffs attached to those permissions must not stop the vehicle on
     // its new route (in particular on a lane that it now shares with cars).
-    if (all) car.clearing.clear();
+    if (all) {
+        car.clearing.clear();
+        if (waterReservations_) waterReservations_->release(car.id);
+    }
     // Lanes under the car or ahead of it are still needed.
     const auto needed = [&](std::uint32_t lane) {
         return std::any_of(car.path.begin(), car.path.end(), [&](std::uint32_t s) { return network_.segments()[s].lane == lane; });
@@ -1393,9 +1528,10 @@ bool Traffic::lookAhead(const Car& car, std::size_t& i, float& start, bool& brak
     return false;
 }
 
-void Traffic::step(float seconds) {
+void Traffic::step(float seconds, bool reservationsReady) {
     time_ += seconds;
     takeDetours();
+    if (!reservationsReady) reserveWater();
     // A queue can form after a vehicle reserves a crossing in advance. Give
     // back unused road/rail reservations while stopped outside a junction,
     // so the crossing traffic can clear the queue that is blocking it.
@@ -1657,8 +1793,9 @@ void Traffic::step(float seconds) {
 
         // A stopped vehicle can also block a lane between intersections.
         // Let ordinary drivers look for a way around persistent queues.
-        const bool blockedByTraffic = !car.service && segment.way == RoadNetwork::Road &&
-            gap <= kStandingGap + 0.3f && car.waiting > kPatience;
+        const bool blockedByTraffic = gap <= kStandingGap + 0.3f &&
+            ((!car.service && segment.way == RoadNetwork::Road && car.waiting > kPatience) ||
+             (segment.way == RoadNetwork::Water && car.waiting > 10));
         if ((crossingBlocked || blockedByTraffic) && car.waiting > 10 && random_.unit() < seconds * 0.2f) {
             // Look for another way from the first place not reserved yet.
             std::size_t last = car.at;
@@ -1709,6 +1846,7 @@ void Traffic::step(float seconds) {
         cars_.pop_back();
     }
     index();
+    if (!reservationsReady) reserveWater();
 }
 
 Vec3 Traffic::pointBehind(const Car& car, float back) const {

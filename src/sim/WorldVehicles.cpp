@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "sim/WorldVehicles.h"
+#include "sim/WaterReservations.h"
+#include "sim/WaterGeometry.h"
 #include <map>
 
 #include "core/Log.h"
@@ -283,12 +285,60 @@ bool WorldVehicles::spawnBoat() {
     v.s = 0;
     v.end = boatEnd(v);
     if (!clear(v)) return false;
+    if (waterReservations_ && !waterReservations_->free(waterReservations_->path(network_, v.route.front()), (std::uint64_t{1} << 32) | nextId_)) return false;
     v.id = nextId_++;
     vehicles_.push_back(std::move(v));
     return true;
 }
 
-void WorldVehicles::step(float seconds) {
+void WorldVehicles::waterVessels(std::vector<WaterVessel>& vessels) const {
+    if (!waterReservations_) return;
+    const auto& water = network_;
+    for (const auto& c : vehicles_) {
+        if (c.kind != WorldVehicles::Kind::Boat || c.phase == WorldVehicles::Phase::Gone || c.units.empty()) continue;
+        const auto& model = c.units.front();
+        WaterReservations::Vessel v{(std::uint64_t{1} << 32) | c.id, c.length(),
+            1 + std::max(model.length, static_cast<int>(c.length() / 6.0f + 0.99f)) + static_cast<int>(c.speed / cell_ / (6 * std::max(0.01f, model.braking)) + 0.5f), c.phase != WorldVehicles::Phase::Running, {}};
+        v.exitNodes = std::max(model.length, static_cast<int>(c.length() / 6.0f + 0.99f));
+        int ahead = 0, room = 0;
+        for (std::size_t k = 0; k < c.route.size(); ++k) {
+            const auto& segment = water.segments()[c.route[k]];
+            const auto& lane = water.lanes()[segment.lane];
+            const bool junction = lane.intersection || lane.laneChange || dot(segment.fromTangent, segment.toTangent) < 0.99f;
+            const float start = c.starts[k] - c.s, end = start + segment.length;
+            if (ahead >= v.nodes && room >= v.exitNodes) break;
+            if (end >= -v.length) v.path.push_back({waterReservations_->path(water, c.route[k]), start, end, junction});
+            if (end > 0) { ++ahead; room = junction ? 0 : room + 1; }
+        }
+        v.beam = clearance(Kind::Boat);
+        v.waiting = c.wait;
+        v.hull = body(c);
+        if (!v.standing && c.wait > 3) {
+            Vehicle probe = c;
+            for (int step = 0; step < 5; ++step) {
+                probe.s += 2;
+                v.sweep.push_back(body(probe));
+            }
+        }
+        vessels.push_back(std::move(v));
+    }
+}
+
+void WorldVehicles::reserveWater() {
+    if (!waterReservations_) return;
+    std::vector<WaterVessel> vessels;
+    waterVessels(vessels);
+    waterReservations_->updateGroup(1, std::move(vessels));
+}
+
+void WorldVehicles::clear() {
+    if (waterReservations_) for (const auto& v : vehicles_)
+        if (v.kind == Kind::Boat) waterReservations_->release((std::uint64_t{1} << 32) | v.id);
+    vehicles_.clear();
+}
+
+void WorldVehicles::step(float seconds, bool reservationsReady) {
+    if (!reservationsReady) reserveWater();
     const auto& segs = network_.segments();
     // FUN_1010de50 holds the nodes a vehicle stands on and those it needs to
     // stop, so that ships and trains queue behind each other instead of
@@ -334,7 +384,7 @@ void WorldVehicles::step(float seconds) {
                     const auto near = [&](Vec3 q) { return std::hypot(q.x - ways[i][n].x, q.z - ways[i][n].z) < room; };
                     // Its body, and the way it reaches first.
                     if (std::any_of(hull.body.begin(), hull.body.end(), near) ||
-                        std::any_of(hull.way.begin(), hull.way.begin() + static_cast<std::ptrdiff_t>(std::min(hull.way.size(), n + 1)), near)) {
+                        (!waterReservations_ && std::any_of(hull.way.begin(), hull.way.begin() + static_cast<std::ptrdiff_t>(std::min(hull.way.size(), n + 1)), near))) {
                         lineBoats[i] = static_cast<float>(n) * kBodyStep;
                         break;
                     }
@@ -438,7 +488,9 @@ void WorldVehicles::step(float seconds) {
         float target = limit;
         if (halting) target = std::min(target, std::max(0.5f, std::sqrt(2 * accel * std::max(0.0f, halt - v.s))));
         // Short of the first body ahead.
-        const float ahead = std::min({first[i].other == kNoOne ? 1e30f : first[i].distance, gates[i], lineBoats[i]});
+        const float reserved = v.kind == Kind::Boat && waterReservations_ ? waterReservations_->limit((std::uint64_t{1} << 32) | v.id) : 1e30f;
+        const bool sharedWater = v.kind == Kind::Boat && waterReservations_;
+        const float ahead = std::min({sharedWater || first[i].other == kNoOne ? 1e30f : first[i].distance, gates[i], sharedWater ? 1e30f : lineBoats[i], reserved});
         const float blocked = ahead > 1e29f ? 1e30f : v.s + std::max(0.0f, ahead - 1);
         if (blocked < 1e29f) target = std::min(target, std::sqrt(2 * accel * std::max(0.0f, blocked - v.s)));
         v.speed = v.speed < target ? std::min(target, v.speed + accel * seconds) : target;
@@ -450,9 +502,13 @@ void WorldVehicles::step(float seconds) {
             const float targetS = v.s;
             const auto touches = [&](const std::vector<Vec3>& own) {
                 const auto near = [&](const std::vector<Vec3>& other, float room) {
-                    for (auto p : own) for (auto q : other)
-                        if (std::hypot(p.x - q.x, p.z - q.z) < room) return true;
-                    return false;
+                    const float candidate = v.s;
+                    v.s = before;
+                    const float prior = waterHullDistance(body(v),other,0,room);
+                    v.s = candidate;
+                    const float hard = room-0.5f;
+                    const float clearance = prior < hard ? prior : std::min(room,std::max(hard,prior-0.001f));
+                    return waterHullDistance(own,other,clearance) < clearance;
                 };
                 for (std::size_t j = 0; j < vehicles_.size(); ++j)
                     if (j != i && vehicles_[j].kind == Kind::Boat && vehicles_[j].phase != Phase::Gone &&
@@ -502,6 +558,7 @@ void WorldVehicles::step(float seconds) {
     // Boats while there are fewer than the square root of the waterways' starts.
     const auto boats = static_cast<std::size_t>(std::sqrt(static_cast<double>(lists_.boatStarts.size())));
     if (count(Kind::Boat) < boats) spawnBoat();
+    reserveWater();
 }
 
 std::size_t WorldVehicles::addCrossing(Vec3 centre) {
@@ -631,7 +688,7 @@ WorldVehicles::Obstacle WorldVehicles::obstacle(std::size_t i, const std::vector
             if (std::abs(p.x - head.x) > span || std::abs(p.z - head.z) > span) continue;
             for (const Vec3& q : bodies[j])
                 if (near(p, q, room)) return {static_cast<float>(n) * kBodyStep, j, true};
-            for (std::size_t m = 0; m < ways[j].size() && m <= n; ++m)
+            for (std::size_t m = 0; !(waterReservations_ && v.kind == Kind::Boat && u.kind == Kind::Boat) && m < ways[j].size() && m <= n; ++m)
                 if (near(p, ways[j][m], room) && (m < n || u.id < v.id)) return {static_cast<float>(n) * kBodyStep, j, false};
         }
     }
@@ -647,7 +704,7 @@ bool WorldVehicles::clear(const Vehicle& v, float gap) const {
         const Vec3 p = pointAt(v, v.s + d);
         for (const Vehicle& other : vehicles_) {
             if (other.phase == Phase::Gone || other.route.empty()) continue;
-            const float room = clearance(v.kind) + clearance(other.kind);
+            const float room = clearance(v.kind) + clearance(other.kind) + (v.kind == Kind::Boat ? 1.0f : 0.0f);
             for (const Vec3& q : body(other))
                 if (std::abs(p.y - q.y) < 4 && (p.x - q.x) * (p.x - q.x) + (p.z - q.z) * (p.z - q.z) < room * room) return false;
         }
@@ -719,7 +776,7 @@ SavedWorld WorldVehicles::save(const std::function<std::string(std::uint16_t)>& 
 bool WorldVehicles::restore(const SavedWorld& snapshot,const std::function<Composition(const std::vector<std::string>&)>& units) {
     std::map<VehicleMotion::Segment,std::uint32_t> segments;
     for(std::uint32_t i=0;i<network_.segments().size();++i) segments.try_emplace(worldSegmentKey(network_.segments()[i]),i);
-    vehicles_.clear();
+    clear();
     bool addedFlight = false;
     bool complete=true;
     for(std::size_t i=0;i<compositions_.size();++i) {
@@ -1197,7 +1254,7 @@ bool WorldVehicles::restoreNativePlane(const GridMap& map, std::uint32_t head, C
 }
 
 void WorldVehicles::clearNativeVehicles() {
-    vehicles_.clear();
+    clear();
     for (auto segment : dynamicFlightSegments_) network_.removeLanes(network_.segments()[segment].lane, 1);
     if (!dynamicFlightSegments_.empty()) network_.connect();
     nativeFlights_.clear();

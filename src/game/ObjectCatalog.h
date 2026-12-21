@@ -139,6 +139,7 @@ struct ObjectDef {
     // Vehicles and people. A vehicle's speed multiplies the limit of the road;
     // people's speed is in metres per second.
     float speed = 1, acceleration = 1;
+    float braking = 0.5f; ///< this.braking, the engine's default (FUN_100f04e0)
     float frontOffset = 0, rearOffset = 0; ///< metres from the origin to the bumpers
     /// Metres from the origin to the points that follow the way (bogies,
     /// axles, couplings): the engine sets the unit between them (FUN_10106ea0).

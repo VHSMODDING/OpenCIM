@@ -8,6 +8,7 @@
 
 #include <array>
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -40,6 +41,8 @@ public:
         float speed = 1, acceleration = 1; ///< the model's own, as in its script
         bool reversed = false;        ///< "!name" in setPassengerTrains: turned round
         int height = 0;               ///< this.height of its script, in cells
+        int length = 1;               ///< this.length: the nodes it holds beyond its braking (FUN_101089d0)
+        float braking = 0.5f;         ///< this.braking
     };
     using Composition = std::vector<Unit>;
 
@@ -78,7 +81,7 @@ public:
         float total = 0;                  ///< length of the route
         float s = 0;                      ///< where its front is, from the route's start; may lie before or after it
         float speed = 0;                  ///< m/s
-        float wait = 0;                   ///< seconds left standing or yielding at a junction
+        float wait = 0;                   ///< seconds left standing or yielding at a junction; a boat: seconds it has stood
         std::size_t nextStop = 0;         ///< next station stop to make, index into stops
         std::vector<float> stops;         ///< where the front halts at stations
         float end = 0;                    ///< where it is gone: its front this far
@@ -121,6 +124,32 @@ public:
     static constexpr float kBoatReach = 200;
     /// Metres kept beyond the braking distance when holding the nodes ahead (*assumed*).
     static constexpr float kHoldGap = 10;
+    /// A boat that has stood this long is taken away (FUN_1010f1e0).
+    static constexpr float kLongestStand = 60;
+
+    /// Level crossings. In the engine a train and the cars hold the nodes of
+    /// a crossing in turn (FUN_100e14b0: a node is free only while those that
+    /// cross it are). The cars drive on another network here (Traffic), so
+    /// each side is told what the other holds.
+    /// Adds the crossing whose square of 4 cells is centred there; returns its number.
+    std::size_t addCrossing(Vec3 centre);
+    /// Held by a train on it or coming: its gates are closed (FUN_100eb5a0).
+    bool crossingTaken(std::size_t crossing) const { return !crossings_[crossing].trains.empty(); }
+    /// Road vehicles are on it: a train that comes brakes before it.
+    void setCrossingUsed(std::size_t crossing, bool used) { crossings_[crossing].used = used; }
+
+    /// Something afloat, for those that do not know its way: points along its
+    /// middle line, and along the way it is about to take.
+    struct Hull {
+        std::vector<Vec3> body, way;
+        Vec3 velocity;
+        float beam = 0; ///< half its width, metres
+    };
+    /// The city's boats, for the boats of the lines.
+    std::vector<Hull> boats() const;
+    /// The boats of the lines, which go first (FUN_1010de50: a line's vehicle
+    /// asks for the nodes ahead of it, and nobody else then takes them).
+    void setLineBoats(std::vector<Hull> hulls) { lineBoats_ = std::move(hulls); }
 
 private:
     std::unordered_map<std::uint32_t, std::vector<std::uint32_t>> nativeFlights_;
@@ -135,6 +164,22 @@ private:
         bool body = false; ///< its body; else its way ahead, which it reaches first
     };
     static float clearance(Kind kind);
+    struct Crossing {
+        std::unordered_set<std::uint32_t> segments; ///< the rails on it
+        std::vector<std::uint32_t> trains;          ///< the ids of those that hold it
+        bool used = false;
+    };
+    std::vector<Crossing> crossings_;
+    std::vector<Hull> lineBoats_;
+    /// The way along the route to that crossing: where it begins and ends, or nothing if the route does not cross it.
+    std::optional<std::pair<float, float>> crossingOn(const Vehicle& v, const Crossing& crossing) const;
+    /// Metres a train holds ahead of its front, by the engine's rule.
+    float hold(const Vehicle& v) const;
+    /// The crossings each train holds; per vehicle, how far ahead one is still in use.
+    std::vector<float> holdCrossings(const std::vector<Obstacle>& first);
+    /// Where a boat's front is when the engine takes it away: as many nodes
+    /// before the end of its way as its first unit is long (FUN_1010f1e0).
+    float boatEnd(const Vehicle& v) const;
     std::vector<Vec3> body(const Vehicle& v) const;
     void appendAgents(const Vehicle& v, std::vector<Agent>& out) const;
     /// Is `a` ahead of `b`, along the mean of their two ways?

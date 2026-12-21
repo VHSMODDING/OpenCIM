@@ -22,7 +22,6 @@ inline SavedServices readServices(ByteReader& r, std::uint32_t version) {
         car.tint={number(),number(),number()};
         if(car.id==0xffffffffu || car.model.empty() || !cars.insert(car.id).second || r.u32()!=0x4f435603) throw FormatError("grid: invalid service car");
         ByteReader motion(r.view(r.u32()));
-        if(motion.u32()!=1) throw FormatError("grid: unsupported service motion");
         car.motion=readVehicleMotion(motion);
         out.cars.push_back(std::move(car));
     }

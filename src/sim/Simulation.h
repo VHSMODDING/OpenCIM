@@ -363,6 +363,19 @@ public:
     std::size_t metroPieces() const;
     /// Items of the map taken away since the start, to hide: replaced tracks, trees.
     const std::vector<std::uint32_t>& removedItems() const { return removedItems_; }
+    /// Level crossings (rail-props/double_cross_small.script): while a train
+    /// holds one, its gates come down in 1 s and its bell rings; they go up
+    /// again in 1 s (FUN_100eb5a0).
+    struct LevelCrossing {
+        std::uint32_t placement = 0;
+        std::uint16_t kind = 0;
+        std::size_t rails = 0, road = 0; ///< its numbers in WorldVehicles and Traffic
+        bool closed = false;
+        float gates = 0; ///< 0 up, 1 down
+    };
+    /// Items of the map that move, drawn among agents() and not in their place: the level crossings.
+    const std::vector<std::uint32_t>& animatedItems() const { return animatedItems_; }
+    const std::vector<LevelCrossing>& levelCrossings() const { return levelCrossings_; }
     /// The city as it stands now, for a saved game: what was built and taken
     /// away, stops and their names, lines and their vehicles' history/motion.
     /// Static citizen identities, queues and aboard passengers are retained;
@@ -497,6 +510,17 @@ private:
     Random serviceRandom_{1};
     unsigned serviceEraMask_ = 0;
     float nextServiceCall_ = 0;
+    std::vector<LevelCrossing> levelCrossings_;
+    std::vector<std::uint32_t> animatedItems_;
+    void findLevelCrossings();
+    void stepLevelCrossings(float seconds);
+    /// The city's boats and those of the lines, each told where the others are.
+    void meetBoats();
+    void saveAccidents(GridMap& map, const std::function<bool(std::uint32_t)>& saveCar,
+                       const std::function<std::uint32_t(std::uint32_t)>& itemOf) const;
+    /// `cars`: the service cars by saved number; those taken back go into `used`.
+    void restoreAccidents(const std::unordered_map<std::uint32_t, std::uint32_t>& cars, const std::vector<std::uint32_t>& placements,
+                          std::unordered_set<std::uint32_t>& used);
     void stepAccidents(float seconds);
     /// Sends the services to it; false if none can come.
     bool raiseAlarm(const Traffic::Crash& crash);

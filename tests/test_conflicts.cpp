@@ -267,8 +267,8 @@ TEST_CASE("trams and cars on the same street keep out of each other's body") {
 }
 
 TEST_CASE("trams and cars that cross each other's way take turns") {
-    // Berlin, rails of 240 m along the small road at z = 1470: its junctions,
-    // and the crossovers of the two termini over the oncoming cars' lane.
+    // Berlin: twelve lines across junctions, including the small road at
+    // z = 1470 and the crossovers of the termini over the oncoming lane.
     const Vfs* vfs = gameWithContent();
     if (!vfs) return;
     const City city = City::load(*vfs, "metro/maps/berlin.grid");
@@ -311,12 +311,23 @@ TEST_CASE("trams and cars that cross each other's way take turns") {
     }
     REQUIRE(lines.size() == 12);
     std::vector<Agent> trams, cars;
+    struct Delay { int halted = 0, queued = 0, clearing = 0, moving = 0; float speed = 0; };
+    std::map<std::uint32_t, Delay> delays;
     int near = 0, inside = 0, seconds = 0;
     float roadSpeed = 0;
     std::size_t roadStuck = 0, roadSamples = 0;
     for (int i = 0; i < 1200; ++i) {
         simulation.update(1);
         trams.clear();
+        for (const auto id : lines) for (const auto& v : transit.line(id)->vehicles)
+            if (const auto* c = simulation.traffic().find(v.car)) {
+                auto& d = delays[id];
+                d.halted += c->halted;
+                d.queued += !c->halted && c->speed < 0.3f;
+                d.clearing += !c->clearing.empty();
+                d.moving += !c->halted && c->speed >= 0.3f;
+                d.speed += c->speed;
+            }
         for (const auto id : lines) for (const auto& v : transit.line(id)->vehicles)
             if (const auto* car = simulation.traffic().find(v.car)) simulation.traffic().appendAgents(*car, trams);
         bool hit = false;
@@ -355,25 +366,100 @@ TEST_CASE("trams and cars that cross each other's way take turns") {
     REQUIRE(roadSamples > 0);
     MESSAGE("Road mean speed: " << roadSpeed / static_cast<float>(roadSamples) << " m/s, stuck: " << 100.0 * roadStuck / roadSamples << "%");
     CHECK(roadStuck * 20 < roadSamples);
-    CHECK(roadSpeed / static_cast<float>(roadSamples) > 3);
+    CHECK(roadSpeed / static_cast<float>(roadSamples) > 10);
     for (const auto id : lines) {
         CAPTURE(id);
+        const auto& d = delays[id];
+        MESSAGE("line " << id << " halted " << d.halted << " queued " << d.queued << " clearing " << d.clearing << " moving " << d.moving << " speed " << d.speed / 2400);
         for (const auto& vehicle : transit.line(id)->vehicles) {
-            if (vehicle.metres < 2500) if (const auto* c = simulation.traffic().find(vehicle.car)) {
-                const auto& segment = simulation.network().segments()[c->path[c->at]];
-                MESSAGE("stuck tram " << id << " at " << segment.from.x << "," << segment.from.z << " lane " << segment.lane << " waiting " << c->waiting << " held " << c->held.size());
-                const Vec3 front = simulation.network().position(c->path[c->at], c->s);
-                for (const auto& other : simulation.traffic().cars()) {
-                    const auto& seg = simulation.network().segments()[other.path[other.at]];
-                    const Vec3 at = simulation.network().position(other.path[other.at], other.s);
-                    if (Transit::distance(front, at) > 40) continue;
-                    std::string held;
-                    for (auto lane : other.held) held += std::to_string(lane) + ",";
-                    MESSAGE("  vehicle " << other.id << " way " << seg.way << " at " << at.x << "," << at.z << " lane " << seg.lane << " speed " << other.speed << " wait " << other.waiting << " held " << held << " yielding " << other.yielding);
-                }
-            }
             CHECK(vehicle.metres > 2500);
         }
+    }
+}
+
+TEST_CASE("boats share waterways and docks without touching") {
+    const Vfs* vfs = gameWithContent();
+    if (!vfs) return;
+    const City city = City::load(*vfs, "metro/maps/amsterdam.grid");
+    Simulation simulation(*vfs, city);
+    simulation.company().setMoney(100000000);
+    const float cs = city.map.cellSize;
+    // Docks along the shore: land, with water a few cells on. Away from the
+    // edges of the map, where the waterways only lead out.
+    std::vector<MetroLayout::Plan> docks;
+    const int w = static_cast<int>(city.map.width), d = static_cast<int>(city.map.depth);
+    for (int z = 48; z < d - 48 && docks.size() < 10; z += 8)
+        for (int x = 48; x < w - 48 && docks.size() < 10; x += 4) {
+            if (city.map.cell(static_cast<std::uint32_t>(x), static_cast<std::uint32_t>(z)).water()) continue;
+            int rotation = -1;
+            for (int r = 0; r < 4 && rotation < 0; ++r) {
+                const int dx = r == 0 ? 1 : r == 2 ? -1 : 0, dz = r == 1 ? -1 : r == 3 ? 1 : 0;
+                if (city.map.cell(static_cast<std::uint32_t>(x + 8 * dx), static_cast<std::uint32_t>(z + 8 * dz)).water()) rotation = r;
+            }
+            if (rotation < 0) continue;
+            const Vec3 at{static_cast<float>(x) * cs, 0, static_cast<float>(z) * cs};
+            if (std::any_of(docks.begin(), docks.end(), [&](const auto& p) { return std::hypot(p.way[0].x - at.x, p.way[0].z - at.z) < 300; })) continue;
+            for (int r = 0; r < 4; ++r) {
+                MetroLayout::Plan plan = simulation.planStation("dock", at, (rotation + r) & 3);
+                if (plan.refusal.empty()) {
+                    docks.push_back(std::move(plan));
+                    break;
+                }
+            }
+        }
+    REQUIRE(docks.size() >= 2);
+    // A dock brings stairs and a platform; only the platform has a price (1,000.00).
+    CHECK(docks[0].pieces.size() == 3);
+    CHECK(simulation.metroPrice(docks[0]) == simulation.company().price(100000));
+    for (const auto& plan : docks) REQUIRE(simulation.buildMetro(plan));
+    const Transit& transit = simulation.transit();
+    std::vector<std::uint32_t> stops;
+    for (std::uint32_t s = 0; s < transit.sites().size(); ++s)
+        if (transit.sites()[s].way == RoadNetwork::Water && transit.stops()[s].built) stops.push_back(s);
+    CHECK(stops.size() == docks.size());
+    // The waterways go one way by pairs of rows and columns: in narrow canals
+    // some docks cannot be reached. A line between two that can.
+    std::vector<std::uint32_t> lines;
+    for (std::size_t i = 0; i < stops.size() && lines.size() < 3; ++i)
+        for (std::size_t j = i + 1; j < stops.size() && lines.size() < 3; ++j) {
+            const auto l = simulation.createLine(3);
+            REQUIRE(simulation.addStop(l, stops[i], 0));
+            REQUIRE(simulation.addStop(l, stops[j], 0));
+            const auto& hops = transit.line(l)->hops;
+            if (std::none_of(hops.begin(), hops.end(), [](const auto& h) { return h.route.empty(); })) lines.push_back(l);
+            else simulation.removeLine(l);
+        }
+    REQUIRE(lines.size() == 3);
+    std::uint16_t type = 0;
+    while (type < transit.types().size() && (transit.types()[type].transport != 3 || !simulation.onSale(type))) ++type;
+    REQUIRE(type < transit.types().size());
+    for (auto line : lines) for (int i = 0; i < 4; ++i) REQUIRE(simulation.addVehicle(line, type));
+    simulation.setWorldVehicles(WorldVehicles::Kind::Boat, {{"cargo-ship-01"}, {"cargo-ship-02"}, {"tug-01-a"}});
+    simulation.world().setEnabled(true);
+    int cityHits = 0, lineHits = 0;
+    for (int i = 0; i < 1200; ++i) {
+        simulation.update(0.5f);
+        std::vector<std::vector<Vec3>> bodies;
+        for (const auto& c : simulation.traffic().cars())
+            if (network_way(simulation, c) == RoadNetwork::Water) bodies.push_back(simulation.traffic().bodyPoints(c));
+        const auto touching = [](const auto& a, const auto& b, float room) {
+            for (auto p : a) for (auto q : b) if (std::hypot(p.x-q.x, p.z-q.z) < room) return true;
+            return false;
+        };
+        for (std::size_t a = 0; a < bodies.size(); ++a) {
+            for (const auto& h : simulation.world().boats()) cityHits += touching(bodies[a], h.body, Traffic::kBeam + h.beam - 0.5f);
+            for (std::size_t b = a + 1; b < bodies.size(); ++b) lineHits += touching(bodies[a], bodies[b], 2 * Traffic::kBeam - 0.5f);
+        }
+    }
+    MESSAGE("boat contacts: city " << cityHits << ", lines " << lineHits);
+    CHECK(cityHits == 0);
+    CHECK(lineHits == 0);
+    for (auto line : lines) for (const auto& v : transit.line(line)->vehicles) {
+        if (const auto* c = simulation.traffic().find(v.car)) {
+            const auto p = simulation.network().position(c->path[c->at], c->s);
+            MESSAGE("boat " << c->id << " line " << line << " metres " << v.metres << " at " << p.x << "," << p.z << " speed " << c->speed << " halted " << c->halted << " wait " << c->waiting << " lane " << simulation.network().segments()[c->path[c->at]].lane);
+        }
+        CHECK(v.metres > 1000);
     }
 }
 

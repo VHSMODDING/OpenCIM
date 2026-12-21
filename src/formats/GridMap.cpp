@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "formats/GridMap.h"
+#include "formats/AccidentsCodec.h"
 #include "formats/ServicesCodec.h"
 #include "formats/WorldCodec.h"
 #include "formats/WalkerCodec.h"
@@ -267,8 +268,12 @@ GridMap::SavedLine parseLine(ByteReader r, const std::vector<std::string>& names
                 const auto extension=c.u32();
                 if(extension!=0x4f435602 && extension!=0x4f435603) break;
                 ByteReader state(c.view(c.u32()));
+                if(extension==0x4f435603) {
+                    ByteReader version=state;
+                    if(const auto known=version.u32(); known==1 || known==2) v.motion=readVehicleMotion(state);
+                    continue;
+                }
                 if (state.u32() != 1) continue;
-                if(extension==0x4f435603) { v.motion=readVehicleMotion(state); continue; }
                 {
                     const auto u64 = [&]() { const auto lo = state.u32(); return std::uint64_t(lo) | (std::uint64_t(state.u32()) << 32); };
                     const auto f64 = [&]() { return std::bit_cast<double>(u64()); };
@@ -559,6 +564,10 @@ Bytes GridMap::write() const {
         const auto chunk=w.open(0x4f435708); w.u32(services->runtime?3:1);
         writeServices(w,*services); w.close(chunk);
     }
+    if (accidents) {
+        const auto chunk = w.open(0x4f43570a); w.u32(1);
+        writeAccidents(w, *accidents); w.close(chunk);
+    }
     if (roadAccess.has_value()) {
         const auto chunk = w.open(0x4f435709);
         w.u32(1);
@@ -605,6 +614,8 @@ GridMap GridMap::parse(ByteView data) {
             const auto enabled = c.u32();
             if (enabled > 1 || !c.atEnd()) throw FormatError("grid: invalid road access mode");
             map.roadAccess = enabled != 0;
+        } else if (type == 0x4f43570a) {
+            if (c.u32() == 1) map.accidents = readAccidents(c);
         } else if(type==0x4f435708) {
             const auto version=c.u32();
             if(version>=1 && version<=3) map.services=readServices(c,version);
@@ -668,7 +679,6 @@ GridMap GridMap::parse(ByteView data) {
                 if(moving) {
                     if(c.u32()!=0x4f435603) throw FormatError("grid: missing driver motion");
                     ByteReader motion(c.view(c.u32()));
-                    if(motion.u32()!=1) throw FormatError("grid: unknown driver motion version");
                     driver.motion=readVehicleMotion(motion);
                 }
                 map.drivers.push_back(std::move(driver));

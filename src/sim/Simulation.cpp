@@ -172,6 +172,7 @@ Simulation::Simulation(const Vfs& vfs, const City& city, const Options& options)
             else existing->eras |= choice.eras;
         }
     }
+    findLevelCrossings();
     // Fires (FUN_100c48c0): the fire-medium object of environment.script, the
     // engines of game.script's GRID_VISIT_EMERGENCY_FIRE cars and the
     // buildings big enough, with homes or jobs.
@@ -753,6 +754,7 @@ void Simulation::restoreServices() {
     for(const auto old:state.returning) if(const auto found=cars.find(old);found!=cars.end()) {
         returningEngines_.push_back(found->second); used.insert(found->second);
     }
+    restoreAccidents(cars,placements,used);
     for(const auto& [old,id]:cars) if(!used.contains(id)) traffic_->remove(id);
     if(used.size()!=state.cars.size()) log::warning("save: some service vehicles could not be restored");
     if(state.runtime) {
@@ -2154,6 +2156,179 @@ void Simulation::stepFires(float seconds) {
     }
 }
 
+void Simulation::findLevelCrossings() {
+    std::unordered_map<const ObjectDef*, std::uint16_t> kinds;
+    for (std::uint32_t i = 0; i < city_.placements.size(); ++i) {
+        const Placement& p = city_.placements[i];
+        if (!p.def || !(p.def->flags & 0x1000)) continue; // GRID_ITEM_CROSS_TRACK
+        // The road lanes of its square of 4 cells.
+        const float half = 2 * city_.map.cellSize;
+        std::vector<std::uint32_t> lanes;
+        for (const auto& s : network_->segments()) {
+            const Vec3 d = (s.from + s.to) * 0.5f - p.position;
+            if (s.way != RoadNetwork::Road || std::abs(d.x) >= half || std::abs(d.z) >= half || std::abs(d.y) >= 2) continue;
+            if (std::find(lanes.begin(), lanes.end(), s.lane) == lanes.end()) lanes.push_back(s.lane);
+        }
+        if (lanes.empty()) continue;
+        const auto [kind, added] = kinds.try_emplace(p.def, static_cast<std::uint16_t>(kinds_.size()));
+        if (added) {
+            Kind k{p.def, {}, true};
+            if (auto motion = VehicleAnimation::load(vfs_, *p.def)) k.motion = std::make_shared<const VehicleAnimation>(std::move(*motion));
+            kinds_.push_back(std::move(k));
+        }
+        levelCrossings_.push_back({i, kind->second, world_->addCrossing(p.position), traffic_->addLevelCrossing(std::move(lanes))});
+        animatedItems_.push_back(p.item);
+    }
+}
+
+void Simulation::stepLevelCrossings(float seconds) {
+    for (const LevelCrossing& c : levelCrossings_) world_->setCrossingUsed(c.rails, traffic_->levelCrossingUsed(c.road));
+    world_->step(seconds);
+    for (LevelCrossing& c : levelCrossings_) {
+        c.closed = world_->crossingTaken(c.rails);
+        traffic_->closeLevelCrossing(c.road, c.closed);
+        c.gates = std::clamp(c.gates + (c.closed ? seconds : -seconds), 0.0f, 1.0f);
+    }
+}
+
+void Simulation::meetBoats() {
+    std::vector<WorldVehicles::Hull> lines;
+    for (const Traffic::Car& c : traffic_->cars()) {
+        if (network_->segments()[c.path[c.at]].way != RoadNetwork::Water) continue;
+        // At its dock it asks for no way.
+        lines.push_back({traffic_->bodyPoints(c), c.halted ? std::vector<Vec3>{} : traffic_->wayPoints(c),
+                         network_->direction(c.path[c.at], c.s) * c.speed, Traffic::kBeam});
+    }
+    std::vector<Traffic::Hull> city;
+    if (!lines.empty())
+        for (WorldVehicles::Hull& hull : world_->boats()) city.push_back({std::move(hull.body), hull.velocity, hull.beam});
+    world_->setLineBoats(std::move(lines));
+    traffic_->setHulls(std::move(city));
+}
+
+void Simulation::saveAccidents(GridMap& map, const std::function<bool(std::uint32_t)>& saveCar,
+                       const std::function<std::uint32_t(std::uint32_t)>& itemOf) const {
+    using Saved = SavedAccidents;
+    const auto vehicle = [&](std::uint32_t id) -> std::optional<Saved::Vehicle> {
+        const Traffic::Car* car = traffic_->find(id);
+        if (!car) return std::nullopt;
+        if (car->driver != Traffic::kNone) return Saved::Vehicle{Saved::Vehicle::Driver, car->driver, 0};
+        const auto& lines = transit_->lines();
+        for (std::uint32_t l = 0; l < lines.size(); ++l)
+            for (std::uint32_t v = 0; v < lines[l].vehicles.size(); ++v)
+                if (lines[l].vehicles[v].car == id) return Saved::Vehicle{Saved::Vehicle::Line, l, v};
+        if (saveCar(id)) return Saved::Vehicle{Saved::Vehicle::Service, id, 0};
+        return std::nullopt;
+    };
+    const auto vehicles = [&](const std::vector<std::uint32_t>& ids) {
+        std::vector<Saved::Vehicle> out;
+        for (const std::uint32_t id : ids)
+            if (const auto v = vehicle(id)) out.push_back(*v);
+        return out;
+    };
+    Saved out;
+    out.next = nextAccident_;
+    out.random = accidentRandom_.state();
+    out.trafficRandom = traffic_->accidentRandomState();
+    for (const Accident& a : accidents_) {
+        Saved::Accident saved;
+        saved.id = a.id;
+        saved.position = a.position;
+        saved.segment = traffic_->savedSegment(a.segment);
+        saved.halt = a.halt;
+        saved.age = a.age;
+        saved.cleared = a.cleared;
+        saved.wrecks = vehicles(a.wrecks);
+        for (const Accident::Unit& u : a.units) {
+            const std::uint32_t base = itemOf(serviceBases_[u.base].placement);
+            if (base == kNoItem) continue;
+            const bool drives = u.car != Traffic::kNone && saveCar(u.car);
+            saved.units.push_back({static_cast<std::uint32_t>(u.duty), drives ? u.car : Saved::kNone, base, static_cast<std::uint32_t>(u.phase), u.after, u.work});
+        }
+        out.accidents.push_back(std::move(saved));
+    }
+    for (const Debris& d : debris_)
+        out.debris.push_back({d.position, d.left, d.police != Traffic::kNone && saveCar(d.police) ? d.police : Saved::kNone, d.accident});
+    for (const Traffic::Crash& c : traffic_->pendingCrashes())
+        if (const auto car = vehicle(c.car)) out.crashes.push_back({*car, c.speed, vehicles(c.wrecks)});
+    for (const Traffic::Wreck& w : traffic_->pendingWrecks())
+        if (const auto car = vehicle(w.car)) out.rests.push_back({*car, w.position});
+    if (!out.accidents.empty() || !out.debris.empty() || !out.crashes.empty() || !out.rests.empty()) map.accidents = std::move(out);
+}
+
+void Simulation::restoreAccidents(const std::unordered_map<std::uint32_t, std::uint32_t>& cars, const std::vector<std::uint32_t>& placements,
+                                  std::unordered_set<std::uint32_t>& used) {
+    if (!city_.map.accidents) return;
+    using Saved = SavedAccidents;
+    const Saved& state = *city_.map.accidents;
+    const auto service = [&](std::uint32_t saved) {
+        const auto found = saved == Saved::kNone ? cars.end() : cars.find(saved);
+        if (found == cars.end()) return Traffic::kNone;
+        used.insert(found->second);
+        return found->second;
+    };
+    const auto vehicle = [&](const Saved::Vehicle& v) {
+        if (v.kind == Saved::Vehicle::Service) return service(v.index);
+        if (v.kind == Saved::Vehicle::Line) {
+            const auto& lines = transit_->lines();
+            return v.index < lines.size() && v.vehicle < lines[v.index].vehicles.size() ? lines[v.index].vehicles[v.vehicle].car : Traffic::kNone;
+        }
+        const auto& all = traffic_->cars();
+        const auto car = std::find_if(all.begin(), all.end(), [&](const Traffic::Car& c) { return c.driver == v.index; });
+        return v.index == Traffic::kNone || car == all.end() ? Traffic::kNone : car->id;
+    };
+    const auto vehicles = [&](const std::vector<Saved::Vehicle>& saved) {
+        std::vector<std::uint32_t> out;
+        for (const auto& v : saved)
+            if (const std::uint32_t id = vehicle(v); id != Traffic::kNone) out.push_back(id);
+        return out;
+    };
+    nextAccident_ = state.next;
+    accidentRandom_.restoreState(state.random);
+    for (const Saved::Accident& saved : state.accidents) {
+        Accident a;
+        a.id = saved.id;
+        a.position = saved.position;
+        a.segment = traffic_->resolveSegment(saved.segment);
+        a.age = saved.age;
+        a.cleared = saved.cleared;
+        if (a.segment == Traffic::kNone) continue;
+        a.halt = std::min(saved.halt, network_->segments()[a.segment].length);
+        for (const Saved::Unit& u : saved.units) {
+            const auto base = std::find_if(serviceBases_.begin(), serviceBases_.end(), [&](const ServiceBase& b) {
+                return u.base < placements.size() && b.placement == placements[u.base] && static_cast<std::uint32_t>(b.duty) == u.duty;
+            });
+            // Without the services traffic option there are no stations: as in the original.
+            if (base == serviceBases_.end()) continue;
+            Accident::Unit unit{static_cast<Visit>(u.duty), service(u.car), static_cast<std::uint32_t>(base - serviceBases_.begin()), u.after, u.work,
+                                static_cast<Accident::Unit::Phase>(u.phase)};
+            if (unit.car == Traffic::kNone && unit.phase != Accident::Unit::Waiting) unit.phase = Accident::Unit::Done;
+            a.units.push_back(unit);
+        }
+        if (a.units.empty()) continue;
+        a.wrecks = vehicles(saved.wrecks);
+        if (!a.cleared)
+            for (const std::uint32_t car : a.wrecks) traffic_->keepWreck(car, true);
+        accidents_.push_back(std::move(a));
+    }
+    for (const Saved::Debris& saved : state.debris) {
+        Debris d;
+        d.position = saved.position;
+        d.left = saved.left;
+        d.police = service(saved.police);
+        d.closed = traffic_->block(d.position);
+        if (std::any_of(accidents_.begin(), accidents_.end(), [&](const Accident& a) { return a.id == saved.accident; })) d.accident = saved.accident;
+        debris_.push_back(d);
+    }
+    std::vector<Traffic::Crash> crashes;
+    for (const Saved::Crash& c : state.crashes)
+        if (const std::uint32_t car = vehicle(c.car); car != Traffic::kNone) crashes.push_back({car, c.speed, vehicles(c.wrecks)});
+    std::vector<Traffic::Wreck> rests;
+    for (const Saved::Rest& r : state.rests)
+        if (const std::uint32_t car = vehicle(r.car); car != Traffic::kNone) rests.push_back({car, r.position});
+    traffic_->restoreAccidents(std::move(crashes), std::move(rests), state.trafficRandom);
+}
+
 void Simulation::stepAccidents(float seconds) {
     for (const Traffic::Crash& crash : traffic_->takeCrashes()) {
         if (scripted_) happened_.crashes.push_back(crash.car);
@@ -2481,7 +2656,10 @@ void Simulation::step(float seconds) {
     stepServices(seconds);
     stepFires(seconds);
     stepAccidents(seconds);
-    world_->step(seconds);
+    meetBoats();
+    stepLevelCrossings(seconds);
+    // The autonomous ships have just moved. Traffic must see their new hulls.
+    meetBoats();
     traffic_->step(seconds);
     pedestrians_->step(seconds, [this](Vec3 p) {
         return traffic_->crossingDanger(p);
@@ -2669,6 +2847,8 @@ WorldVehicles::Composition Simulation::worldComposition(const std::vector<std::s
         u.frontAnchor = def->frontAnchor;
         u.rearAnchor = def->rearAnchor;
         u.height = def->height;
+        u.length = def->length;
+        u.braking = def->braking;
         c.push_back(u);
     }
     return c;
@@ -2846,6 +3026,20 @@ void Simulation::collectAgents() {
     // The fires' crackling loop (fire-medium.script's engineSound).
     if (fireDef_ && fireDef_->engineSound.any())
         for (const Fire& f : fires_) vehicleSounds_.push_back({0x40000000u | f.id, fireDef_, f.position, 0, 1, 0, false, true});
+    for (const LevelCrossing& c : levelCrossings_) {
+        const Placement& p = city_.placements[c.placement];
+        if (gone(p.item)) continue;
+        Agent a;
+        a.kind = c.kind;
+        a.position = p.position;
+        a.yaw = p.yaw;
+        const VehicleAnimation* motion = kinds_[c.kind].motion.get();
+        if (motion && c.gates > 0) a.frame = VehicleAnimation::doorFrame(0, !c.closed, c.closed ? c.gates : 1 - c.gates);
+        agents_.push_back(a);
+        // Its bell, as long as a train holds it.
+        if (c.closed && kinds_[c.kind].def->moveSound.any())
+            vehicleSounds_.push_back({0x20000000u | p.item, kinds_[c.kind].def, p.position, 0, 1, 0, false, true});
+    }
     if (debrisKind_ >= 0)
         for (const Debris& d : debris_) {
             Agent a;
@@ -3656,6 +3850,7 @@ GridMap Simulation::saveMap() const {
         services.fires.push_back(std::move(saved));
     }
     for(const auto id:returningEngines_) if(saveServiceCar(id)) services.returning.push_back(id);
+    saveAccidents(map,saveServiceCar,itemOfPlacement);
     map.strollers.emplace();
     map.pedestrianRandomState=pedestrians_->randomState();
     for(const auto& person:pedestrians_->people()) if(person.citizen==Pedestrians::kStroller) {

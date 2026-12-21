@@ -57,6 +57,7 @@ public:
         float waiting = 0;               ///< seconds spent standing
         bool yielding = false;           ///< waits at an intersection
         std::vector<std::uint32_t> held; ///< crossing lanes this car may use
+        std::vector<std::uint32_t> clearing; ///< crossing lanes a stopped vehicle has allowed to clear
         Vec3 tint{1, 1, 1};
         bool service = false;            ///< stays at the end of its route until proceed()
         bool halted = false;
@@ -153,11 +154,40 @@ public:
     /// Crashes, and wrecks at rest, since the last call.
     std::vector<Crash> takeCrashes() { return std::exchange(crashes_, {}); }
     std::vector<Wreck> takeWrecks() { return std::exchange(wrecks_, {}); }
+    /// Those not taken yet, for a saved game, and back.
+    const std::vector<Crash>& pendingCrashes() const { return crashes_; }
+    const std::vector<Wreck>& pendingWrecks() const { return wrecks_; }
+    void restoreAccidents(std::vector<Crash> crashes, std::vector<Wreck> wrecks, std::uint64_t random) {
+        crashes_ = std::move(crashes);
+        wrecks_ = std::move(wrecks);
+        accidentRandom_.restoreState(random);
+    }
+    std::uint64_t accidentRandomState() const { return accidentRandom_.state(); }
     /// The debris of an accident close the lanes they lie on (crash.script:
     /// two GRID_PATH_BLOCKER ways 12 m long that cross at `centre`), until
     /// unblock() with the number returned.
     std::uint32_t block(Vec3 centre);
     void unblock(std::uint32_t number);
+    /// Level crossings: the road lanes that cross the main line, taken in turn
+    /// with its trains, which run on a network of their own (WorldVehicles).
+    /// Returns the crossing's number.
+    std::size_t addLevelCrossing(std::vector<std::uint32_t> lanes);
+    /// A train holds it: nobody drives onto it any more.
+    void closeLevelCrossing(std::size_t crossing, bool closed);
+    /// Someone is on it, or may still drive onto it.
+    bool levelCrossingUsed(std::size_t crossing) const;
+    /// Boats that are not in the traffic: the city's own.
+    struct Hull {
+        std::vector<Vec3> body; ///< points along its middle line
+        Vec3 velocity;
+        float beam = 0; ///< half its width, metres
+    };
+    void setHulls(std::vector<Hull> hulls) { hulls_ = std::move(hulls); }
+    /// Half the width of a line's boat (*assumed*: the game's water buses are 4 to 5 m wide).
+    static constexpr float kBeam = 2.5f;
+    /// The points of a vehicle's middle line, and of the way it needs to stop.
+    std::vector<Vec3> bodyPoints(const Car& car) const;
+    std::vector<Vec3> wayPoints(const Car& car) const;
     /// A wreck is not taken away while it is kept.
     void keepWreck(std::uint32_t id, bool on);
     /// The place `metres` behind the front of a car on its lanes: a segment and where on it.
@@ -219,9 +249,16 @@ private:
     bool crossOver(Car& car);
     /// Whether vehicles use the lanes crossing its way onto that track; claims them if so.
     bool crossOverBusy(const Car& car);
-    bool blocksCrossing(const Car& tram, std::uint32_t lane) const;
+    bool blocksCrossing(const Car& holder, std::uint32_t lane, bool requireStopped = true) const;
+    bool approachesCrossing(const Car& holder, std::uint32_t lane) const;
     void tryPass(Car& car, float gap);
-    void holdOccupiedCrossings(Car& car);
+    bool holdOccupiedCrossings(Car& car, bool requireFree = false);
+    /// The nearest boat across the way of a line's boat: the city's, and those of the lines on other waterways.
+    bool hullFree(const Car& car) const;
+    float hullGap(const Car& car, float best, float& leaderSpeed) const;
+    bool levelLane(std::uint32_t lane) const { return lane < levelLanes_.size() && levelLanes_[lane]; }
+    /// Lanes that must be reserved before driving onto them.
+    bool reserved(std::uint32_t lane) const { return RoadNetwork::conflictCount(network_.lanes()[lane]) || levelLane(lane); }
     void index();
     void configureSpace();
     void addSpatial(std::uint32_t car, Vec3 point);
@@ -281,6 +318,9 @@ private:
     std::uint32_t nextBlock_ = 1;
     std::unordered_map<std::uint32_t, int> openSides_; ///< openSide, once worked out
     std::vector<std::vector<std::uint32_t>> roadCells_; ///< road segments by spatial cell, for openSide
+    std::vector<std::vector<std::uint32_t>> levelCrossings_; ///< their road lanes
+    std::vector<std::uint8_t> levelLanes_; ///< by lane: 1 on a level crossing, 2 while it is closed
+    std::vector<Hull> hulls_;
     bool accidents_ = false;
     std::vector<Crash> crashes_;
     std::vector<Wreck> wrecks_;

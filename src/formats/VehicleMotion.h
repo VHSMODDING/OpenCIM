@@ -13,5 +13,9 @@ struct VehicleMotion {
     bool halted = false, reversed = false, throughTurn = false;
     bool standing = false, finishingService = false, failing = false;
     float timer = 0, exchange = 0, stood = 0, broken = 0;
+    // An accident: a driver who no longer brakes, or a wreck and where it slid.
+    bool reckless = false, crashed = false;
+    float aside = 0, asideRear = 0;
+    std::array<float, 3> slide{}, slideWay{};
 };
 }

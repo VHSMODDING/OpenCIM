@@ -521,9 +521,10 @@ void RoadNetwork::findCrossings() {
     // Rails lie on a street as pieces of their own: neither script names the
     // other's lanes. Those that come within a car's width of each other
     // without going the same way cannot be used at once. Along the same way
-    // the vehicles follow each other instead (Traffic::besideGap).
+    // the vehicles follow each other instead (Traffic::besideGap), except
+    // at a terminus where the departure track must be clear for a cab change.
     constexpr float kWidth = 1.6f, kStep = 1.0f, kCell = 2.0f, kSameWay = 0.95f;
-    struct Point { Vec3 at, way; std::uint32_t lane; };
+    struct Point { Vec3 at, way; std::uint32_t lane; bool crossover; };
     const auto cellOf = [](float v) { return static_cast<std::int32_t>(std::floor(v / kCell)); };
     const auto key = [](std::int32_t x, std::int32_t z) { return static_cast<std::uint64_t>(static_cast<std::uint32_t>(x)) << 32 | static_cast<std::uint32_t>(z); };
     for (Lane& l : lanes_) l.firstCrossing = l.crossingCount = 0;
@@ -537,9 +538,15 @@ void RoadNetwork::findCrossings() {
             visit(position(i, at), direction(i, at));
         }
     };
-    for (std::uint32_t i = 0; i < segments_.size(); ++i)
-        if (segments_[i].way == Tram && !lanes_[segments_[i].lane].removed)
-            along(i, [&](Vec3 p, Vec3 way) { rails[key(cellOf(p.x), cellOf(p.z))].push_back({p, way, segments_[i].lane}); });
+    std::unordered_set<std::uint32_t> turnaroundLanes(crossovers_.begin(), crossovers_.end());
+    for (const auto& [from, to] : turns_)
+        if (segments_[from].way == Tram) turnaroundLanes.insert(segments_[to].lane);
+    for (std::uint32_t i = 0; i < segments_.size(); ++i) {
+        const auto lane = segments_[i].lane;
+        if (segments_[i].way != Tram || lanes_[lane].removed) continue;
+        const bool crossover = turnaroundLanes.contains(lane);
+        along(i, [&](Vec3 p, Vec3 way) { rails[key(cellOf(p.x), cellOf(p.z))].push_back({p, way, lane, crossover}); });
+    }
     if (rails.empty()) return;
     std::vector<std::pair<std::uint32_t, std::uint32_t>> pairs;
     for (std::uint32_t i = 0; i < segments_.size(); ++i) {
@@ -558,7 +565,7 @@ void RoadNetwork::findCrossings() {
                     const auto it = rails.find(key(cellOf(p.x) + dx, cellOf(p.z) + dz));
                     if (it == rails.end()) continue;
                     for (const Point& r : it->second)
-                        if (flatDistance(p, r.at) < kWidth && std::abs(p.y - r.at.y) < 1.5f && way.x * r.way.x + way.z * r.way.z < kSameWay) {
+                        if (flatDistance(p, r.at) < kWidth && std::abs(p.y - r.at.y) < 1.5f && (r.crossover || way.x * r.way.x + way.z * r.way.z < kSameWay)) {
                             pairs.emplace_back(s.lane, r.lane);
                             pairs.emplace_back(r.lane, s.lane);
                         }

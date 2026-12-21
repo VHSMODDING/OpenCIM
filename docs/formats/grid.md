@@ -588,6 +588,33 @@ unless noted.
   meet a waterway, the nearest such place to the cursor, as the 4-cell alignment and the script's `offsetz = -1` do. A boat
   stands with its front 5.8 m past the middle of the platform.
 
+### Water traffic reservations: engine audit (21 December 2026)
+
+The unprotected Windows `GSystem.dll` was examined through the existing local
+Ghidra export. These are behavioural notes, not original source code.
+
+| Engine function | Verified responsibility |
+|---|---|
+| `FUN_100e4dd0` | Inserts a path into the grid, connects compatible endpoints and records conflicting paths. Conflicts are symmetric and are built from path geometry. |
+| `FUN_100e14b0` | Refuses a path already held, or a path whose conflict list contains another vehicle's held path; also honours path blocking flags. |
+| `FUN_1010de50` | Extends the vehicle's route, acquires available paths ahead, moves it and releases the path left behind. The reservation spans the vehicle's logical length and its speed/braking anticipation. |
+| `FUN_101075d0` | Computes permissible speed from path limits, remaining reserved distance and the vehicle's braking, speed and acceleration factors. |
+| `FUN_1010ce70` | Creates autonomous ships only from an available entry path, finds their water route and creates the ordinary grid vehicle representation. |
+| `FUN_1010f1e0` | Updates grid vehicles, including ships; an autonomous ship is removed after more than 60 seconds standing, or when its remaining path count reaches its logical length. The 60-second constant at `0x1015c174` was read directly. This removal rule concerns autonomous ships, not passenger boats assigned to lines. |
+
+This mechanism uses the shared grid path occupancy, not a fixed circular
+exclusion area around docks. OpenCiM's experimental 80 m berth clearance was
+removed after this audit; it is not a vanilla rule.
+
+OpenCiM currently simulates autonomous ships and line boats on separate networks
+(`WorldVehicles` and `Traffic`). Their exchanged hulls prevent sampled contacts
+but do not reproduce the engine's shared path reservations. Completing that
+coordination, including path release and dock access, remains open. The current
+rigid-hull safety checks and the assumed boat beam are OpenCiM approximations;
+the audit does not establish that vanilla prevents every rendered hull contact
+in every turn or saturated harbour. No installed native save contains a boat line
+for a direct comparison.
+
 ## Helicopters
 
 Measured on scenario 6, the only saved game with helicopter lines (two lines of two heliports, one `helicopter-02`

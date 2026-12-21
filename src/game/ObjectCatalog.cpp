@@ -177,6 +177,7 @@ void readMetadata(const Vfs& vfs, const std::string& scriptPath, ObjectDef& def)
     def.speed = real("this.speed");
     def.acceleration = real("this.acceleration");
     const auto offset = [&](const char* name) { return static_cast<float>(std::strtod(scanAssignment(src, name).c_str(), nullptr)); };
+    if (const float braking = offset("this.braking"); braking > 0) def.braking = braking;
     def.frontOffset = offset("this.frontOffset");
     def.rearOffset = offset("this.rearOffset");
     // Values that may be written as a quotient ("70.0 / 30.0"); `fallback` when absent.

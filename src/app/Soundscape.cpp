@@ -244,7 +244,7 @@ void Soundscape::hearVehicles(Simulation* simulation, Vec3 eye, float yaw, float
         const ObjectDef::Sound* snd = nullptr;
         float volume = 0, pitch = 1;
         if (v.steady) {
-            snd = &def.engineSound; // a fire's loop, as recorded
+            snd = def.engineSound.any() ? &def.engineSound : &def.moveSound; // a fire's loop, a crossing's bell, as recorded
             volume = 1;
         } else if (def.engineSound.any()) {
             snd = &def.engineSound;

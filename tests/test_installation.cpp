@@ -729,8 +729,10 @@ TEST_CASE("worn vehicles break down, stand still and are repaired") {
     CHECK(best < 1);
     const Money before = simulation.company().thisMonth().purchases;
     int broken = 0, breakdowns = 0;
+    bool paid = false; // in the month of the repair, whenever that is
     for (int i = 0; i < 600; ++i) {
         simulation.update(1);
+        paid |= simulation.company().thisMonth().purchases < before;
         for (const auto& l : simulation.transit().lines())
             for (const auto& v : l.vehicles) {
                 if (v.broken <= 0) continue;
@@ -745,7 +747,7 @@ TEST_CASE("worn vehicles break down, stand still and are repaired") {
     MESSAGE(breakdowns << " breakdowns in 69 days");
     CHECK(breakdowns > 0);
     CHECK(broken > 0);
-    CHECK(simulation.company().thisMonth().purchases + simulation.company().lastMonth().purchases < before);
+    CHECK(paid);
 }
 
 TEST_CASE("saved tram lines run on their rails") {
@@ -2300,6 +2302,183 @@ TEST_CASE("with services traffic the emergency services come to an accident and 
     CHECK(passing > 1.4f);
     CHECK(simulation.accidents().empty());
     CHECK(simulation.debris().empty());
+}
+
+TEST_CASE("a saved game takes its accidents up again: wrecks, debris and the services on their way") {
+    Vfs* vfs = game();
+    if (!vfs) return;
+    const City city = City::load(*vfs, "metro/maps/berlin.grid");
+    for (const bool services : {false, true}) {
+        CAPTURE(services);
+        Simulation::Options options{4, 4, false};
+        options.servicesTraffic = services;
+        Simulation simulation(*vfs, city, options);
+        simulation.setFires(false);
+        for (int i = 0; i < 30 * 20; ++i) simulation.update(0.05f);
+        const auto crashed = [](const Simulation& s) {
+            std::vector<Vec3> at;
+            for (const auto& c : s.traffic().cars())
+                if (c.crashed) at.push_back(s.network().position(c.path[c.at], c.s) + c.slide);
+            std::sort(at.begin(), at.end(), [](Vec3 a, Vec3 b) { return std::tie(a.x, a.z) < std::tie(b.x, b.z); });
+            return at;
+        };
+        using Unit = Simulation::Accident::Unit;
+        const auto busy = [](const Simulation& s) {
+            std::size_t n = 0;
+            for (const auto& a : s.accidents())
+                for (const auto& u : a.units) n += u.car != Traffic::kNone && u.phase != Unit::Done;
+            return n;
+        };
+        bool ready = false;
+        for (int i = 0; i < 200 * 20 && !ready; ++i) {
+            if (i % 200 == 0) {
+                int n = 0;
+                for (const auto& c : simulation.traffic().cars())
+                    if (!c.service && !c.crashed && c.speed > 8 && ++n <= 3) simulation.traffic().setReckless(c.id);
+            }
+            simulation.update(0.05f);
+            ready = crashed(simulation).size() >= 2 && !simulation.debris().empty() && (!services || busy(simulation) >= 2);
+        }
+        REQUIRE(ready);
+        GridMap map = GridMap::parse(simulation.saveMap().write());
+        REQUIRE(map.accidents);
+        const City again = City::fromMap(*vfs, std::move(map), ObjectCatalog::forMap(*vfs, city.path), city.path);
+        Simulation resumed(*vfs, again, options);
+        resumed.setFires(false);
+        const auto before = crashed(simulation), after = crashed(resumed);
+        REQUIRE(after.size() == before.size());
+        for (std::size_t i = 0; i < before.size(); ++i) CHECK(length(before[i] - after[i]) < 0.1f);
+        REQUIRE(resumed.debris().size() == simulation.debris().size());
+        for (std::size_t i = 0; i < resumed.debris().size(); ++i) {
+            CHECK(resumed.debris()[i].left == simulation.debris()[i].left);
+            CHECK((resumed.debris()[i].closed != 0) == (simulation.debris()[i].closed != 0));
+            CHECK((resumed.debris()[i].police == Traffic::kNone) == (simulation.debris()[i].police == Traffic::kNone));
+        }
+        REQUIRE(resumed.accidents().size() == simulation.accidents().size());
+        for (std::size_t i = 0; i < resumed.accidents().size(); ++i) {
+            const auto &a = simulation.accidents()[i], &b = resumed.accidents()[i];
+            CHECK(a.id == b.id); CHECK(a.age == b.age); CHECK(a.cleared == b.cleared);
+            CHECK(a.units.size() == b.units.size());
+            for (const std::uint32_t car : b.wrecks) {
+                REQUIRE(resumed.traffic().find(car));
+                CHECK(resumed.traffic().find(car)->kept == !b.cleared);
+            }
+        }
+        CHECK(busy(resumed) == busy(simulation));
+        MESSAGE(before.size() << " wrecks, " << resumed.debris().size() << " debris, " << resumed.accidents().size() << " accidents, " << busy(resumed) << " services out");
+        // It goes on to its end: the street is clear again.
+        for (int i = 0; i < 420 * 20 && !(resumed.accidents().empty() && resumed.debris().empty() && resumed.wrecks().empty()); ++i) resumed.update(0.05f);
+        CHECK(resumed.accidents().empty());
+        CHECK(resumed.debris().empty());
+        CHECK(resumed.wrecks().empty());
+        CHECK_FALSE(resumed.saveMap().accidents);
+        if (!services) continue;
+        // Taken up without the option, there are no services: time clears the street.
+        Simulation without(*vfs, again, Simulation::Options{4, 4, false});
+        without.setFires(false);
+        CHECK(without.accidents().empty());
+        for (int i = 0; i < 150 * 20; ++i) without.update(0.05f);
+        CHECK(without.debris().empty());
+        CHECK(without.wrecks().empty());
+    }
+}
+
+TEST_CASE("a line's wreck is saved where it lies, and its line takes it away after its minute") {
+    Vfs* vfs = game();
+    if (!vfs) return;
+    const City city = City::load(*vfs, "metro/maps/scenario01/map.grid");
+    Simulation simulation(*vfs, city, Simulation::Options{4, 4, false});
+    simulation.setFires(false);
+    const auto wrecked = [](const Simulation& s) {
+        std::vector<std::tuple<std::size_t, std::size_t, std::uint32_t>> found;
+        const auto& lines = s.transit().lines();
+        for (std::size_t l = 0; l < lines.size(); ++l)
+            for (std::size_t v = 0; v < lines[l].vehicles.size(); ++v)
+                if (const auto* car = s.traffic().find(lines[l].vehicles[v].car); car && car->crashed && car->speed == 0) found.emplace_back(l, v, car->id);
+        return found;
+    };
+    for (int i = 0; i < 300 * 20 && wrecked(simulation).empty(); ++i) {
+        if (i % 100 == 0)
+            for (const auto& line : simulation.transit().lines())
+                for (const auto& v : line.vehicles)
+                    if (const auto* car = simulation.traffic().find(v.car); car && car->speed > 5) simulation.traffic().setReckless(car->id);
+        simulation.update(0.05f);
+    }
+    const auto before = wrecked(simulation);
+    REQUIRE_FALSE(before.empty());
+    const City again = City::fromMap(*vfs, GridMap::parse(simulation.saveMap().write()), ObjectCatalog::forMap(*vfs, city.path), city.path);
+    Simulation resumed(*vfs, again, Simulation::Options{4, 4, false});
+    resumed.setFires(false);
+    const auto after = wrecked(resumed);
+    REQUIRE(after.size() == before.size());
+    std::vector<std::uint32_t> ids;
+    for (std::size_t i = 0; i < before.size(); ++i) {
+        CHECK(std::get<0>(before[i]) == std::get<0>(after[i]));
+        CHECK(std::get<1>(before[i]) == std::get<1>(after[i]));
+        const auto &a = *simulation.traffic().find(std::get<2>(before[i])), &b = *resumed.traffic().find(std::get<2>(after[i]));
+        CHECK(length(a.slide - b.slide) < 0.001f);
+        CHECK(length(simulation.network().position(a.path[a.at], a.s) - resumed.network().position(b.path[b.at], b.s)) < 0.1f);
+        ids.push_back(b.id);
+    }
+    for (int i = 0; i < 62 * 20; ++i) resumed.update(0.05f);
+    for (const std::uint32_t id : ids) CHECK_FALSE(resumed.traffic().find(id));
+}
+
+TEST_CASE("the city's trains and the cars take the level crossings in turn, behind their gates") {
+    Vfs* vfs = game();
+    if (!vfs) return;
+    const City city = City::load(*vfs, "metro/maps/helsinki.grid");
+    Simulation simulation(*vfs, city, Simulation::Options{4, 4, false});
+    simulation.setFires(false);
+    simulation.setWorldVehicles(WorldVehicles::Kind::PassengerTrain, {{"diesel-locomotive", "passenger-carriage", "passenger-carriage"}});
+    simulation.setWorldVehicles(WorldVehicles::Kind::CargoTrain, {{"diesel-locomotive", "open-carriage-02", "box-carriage"}});
+    simulation.world().setEnabled(true);
+    REQUIRE(simulation.levelCrossings().size() == 7);
+    CHECK(simulation.animatedItems().size() == 7);
+    std::unordered_set<std::uint32_t> over;
+    int closings = 0, trains = 0, hits = 0, open = 0, bells = 0;
+    std::vector<bool> closed(7);
+    for (int i = 0; i < 300 * 4; ++i) {
+        simulation.update(0.25f);
+        std::vector<Agent> all, rails;
+        simulation.world().appendAgents(all);
+        std::size_t k = 0;
+        for (const auto& v : simulation.world().vehicles())
+            for (std::size_t u = 0; u < v.units.size(); ++u, ++k)
+                if (v.kind == WorldVehicles::Kind::PassengerTrain || v.kind == WorldVehicles::Kind::CargoTrain) rails.push_back(all[k]);
+        for (std::size_t n = 0; n < 7; ++n) {
+            const auto& c = simulation.levelCrossings()[n];
+            const Vec3 at = city.placements[c.placement].position;
+            closings += c.closed && !closed[n];
+            closed[n] = c.closed;
+            const bool there = std::any_of(rails.begin(), rails.end(), [&](const Agent& r) { return std::hypot(r.position.x - at.x, r.position.z - at.z) < 5; });
+            trains += there;
+            open += there && c.gates < 1;
+            for (const auto& car : simulation.traffic().cars()) {
+                std::vector<Agent> units;
+                simulation.traffic().appendAgents(car, units);
+                for (const Agent& u : units) {
+                    if (std::hypot(u.position.x - at.x, u.position.z - at.z) > 12 || std::abs(u.position.y - at.y) > 3) continue;
+                    over.insert(car.id);
+                    for (const Agent& r : rails) {
+                        const Vec3 d = u.position - r.position;
+                        const float along = -d.x * std::sin(r.yaw) - d.z * std::cos(r.yaw), across = d.z * std::sin(r.yaw) - d.x * std::cos(r.yaw);
+                        hits += std::abs(d.y) < 2.5f && along < r.front && along > -r.rear && std::abs(across) < 2.3f;
+                    }
+                }
+            }
+        }
+        const std::size_t ringing = static_cast<std::size_t>(std::count(closed.begin(), closed.end(), true));
+        bells += static_cast<std::size_t>(std::count_if(simulation.vehicleSounds().begin(), simulation.vehicleSounds().end(),
+                                                        [](const auto& s) { return (s.id & 0xf0000000u) == 0x20000000u; })) == ringing;
+    }
+    MESSAGE(over.size() << " cars over the crossings, closed " << closings << " times, a train there for " << trains * 0.25 << " s");
+    CHECK(over.size() > 100);
+    CHECK(closings >= 2);
+    CHECK(trains > 0);
+    CHECK(hits == 0);
+    CHECK(open == 0); // the gates are down before the train comes
+    CHECK(bells == 300 * 4);
 }
 
 TEST_CASE("an accident in a sandbox game is counted and put in the news by the game's script, the wrecks smoke") {

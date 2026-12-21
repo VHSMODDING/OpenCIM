@@ -316,7 +316,8 @@ TEST_CASE("road and tram crossings remain protected during a long wait") {
     RoadNetwork n;
     for (const auto way : {RoadNetwork::Road, RoadNetwork::Tram}) {
         const Vec3 direction = way == RoadNetwork::Road ? kEast : kSouth;
-        for (const auto& range : {std::pair{-90.0f, -50.0f}, std::pair{-50.0f, -6.0f}, std::pair{-6.0f, 6.0f}, std::pair{6.0f, 90.0f}}) {
+        const float edge = way == RoadNetwork::Road ? 12 : 6;
+        for (const auto& range : {std::pair{-90.0f, -50.0f}, std::pair{-50.0f, -edge}, std::pair{-edge, edge}, std::pair{edge, 90.0f}}) {
             RoadNetwork::TileLane lane;
             const Vec3 a = direction * range.first, b = direction * range.second;
             lane.points = {node("a", a.x, a.z, direction), node("b", b.x, b.z, direction)};
@@ -346,6 +347,50 @@ TEST_CASE("road and tram crossings remain protected during a long wait") {
     for (int i = 0; i < 700; ++i) restored.step(0.05f);
     REQUIRE(restored.find(restoredTram));
     CHECK(positionOf(n, *restored.find(restoredTram)).z < -6);
+
+    // A stopped car elsewhere on the long reserved lane has already cleared
+    // the actual crossing. The tram can pass without waiting for its stall.
+    auto clearMotion = *motion;
+    clearMotion.s = 21;
+    clearMotion.speed = 0;
+    clearMotion.waiting = 5;
+    clearMotion.stalled = 40;
+    Traffic clear(n, {car, tram}, 1);
+    const auto stopped = clear.restoreMotion(0, clearMotion, 1);
+    REQUIRE(stopped != Traffic::kNone);
+    REQUIRE(clear.depart(2, 1, 4, 7, {1, 1, 1}));
+    for (int i = 0; i < 700; ++i) clear.step(0.05f);
+    CHECK(clear.find(stopped));
+    CHECK(clear.takeArrivals() == std::vector<std::uint32_t>{2});
+
+    // Reconstruct a save taken during a handoff, with the road vehicle
+    // stopped before the crossing and the tram currently passing it.
+    auto yieldingMotion = clearMotion;
+    yieldingMotion.s = 3;
+    Traffic handoff(n, {car, tram}, 1);
+    const auto yielding = handoff.restoreMotion(0, yieldingMotion, 1);
+    REQUIRE(yielding != Traffic::kNone);
+    REQUIRE(handoff.depart(2, 1, 4, 7, {1, 1, 1}));
+    const auto crossingTram = handoff.cars().back().id;
+    for (int i = 0; i < 600 && positionOf(n, *handoff.find(crossingTram)).z < 4; ++i) handoff.step(0.05f);
+    REQUIRE(positionOf(n, *handoff.find(crossingTram)).z >= 4);
+    auto crossingMotion = handoff.saveMotion(crossingTram);
+    REQUIRE(crossingMotion);
+    crossingMotion->speed = 0;
+    crossingMotion->stalled = 10;
+    yieldingMotion.stalled = 0;
+    Traffic resumed(n, {car, tram}, 1);
+    const auto roadAgain = resumed.restoreMotion(0, yieldingMotion, 1);
+    REQUIRE(roadAgain != Traffic::kNone);
+    REQUIRE(resumed.restoreMotion(1, *crossingMotion, 2) != Traffic::kNone);
+    for (int i = 0; i < 160; ++i) resumed.step(0.05f);
+    REQUIRE(resumed.find(roadAgain));
+    // A handoff lets it approach the yield line, while keeping its bumper
+    // outside the stopped tram's body (the crossing is at x = 0).
+    CHECK(positionOf(n, *resumed.find(roadAgain)).x > -6);
+    CHECK(positionOf(n, *resumed.find(roadAgain)).x < -2.8f);
+    for (int i = 0; i < 1000 && !resumed.cars().empty(); ++i) resumed.step(0.05f);
+    CHECK(resumed.takeArrivals().size() == 2);
 
     traffic.stall(road, 40);
     REQUIRE(traffic.depart(2, 1, 4, 7, {1, 1, 1}));
@@ -902,8 +947,16 @@ TEST_CASE("the city's boats come in at the map's edges and sail out over another
     CHECK(world.lists().boatStarts.size() == 32);
     WorldVehicles::Unit ship;
     ship.front = ship.rear = 20;
+    ship.length = 4;
     world.setCompositions(WorldVehicles::Kind::Boat, {{ship}});
     world.setEnabled(true);
+    // FUN_1010f1e0: gone as many nodes before the end as its first unit is long.
+    for (int i = 0; i < 100 && world.vehicles().empty(); ++i) world.spawnBoat(); // some draws are too short a way
+    REQUIRE_FALSE(world.vehicles().empty());
+    {
+        const auto& v = world.vehicles().front();
+        CHECK(v.end == doctest::Approx(v.starts[v.route.size() - 1 - 4]));
+    }
     // At most the square root of the starts: 5.
     std::size_t most = 0;
     for (int i = 0; i < 6000; ++i) {
@@ -915,6 +968,141 @@ TEST_CASE("the city's boats come in at the map's edges and sail out over another
         }
     }
     CHECK(most == 5);
+}
+
+TEST_CASE("boats cannot appear or turn into an occupied berth") {
+    RoadNetwork n;
+    auto forward = RoadNetwork::tileLanes({node("t-a0", 0, 0, kEast), node("t-a1", 100, 0, kEast), node("t-a2", 200, 0, kEast)}, "");
+    auto backward = RoadNetwork::tileLanes({node("t-b0", 200, 3, kEast * -1), node("t-b1", 100, 3, kEast * -1), node("t-b2", 0, 3, kEast * -1)}, "");
+    n.addTile(forward, {}, 0, 9, RoadNetwork::Water);
+    n.addTile(backward, {}, 0, 9, RoadNetwork::Water);
+    n.connect();
+    Traffic::Model boat;
+    boat.units = {{0, 10, 10}};
+    Traffic traffic(n, {boat}, 1);
+    const auto a = segmentAt(n, 0, 0), b = segmentAt(n, 200, 3);
+    const auto first = traffic.launch(0, a, 40, {1, 1, 1});
+    REQUIRE(first != Traffic::kNone);
+    // Opposing berths are farther apart than road lanes but narrower than a hull.
+    CHECK(traffic.launch(0, b + 1, 60, {1, 1, 1}) == Traffic::kNone);
+    const auto second = traffic.launch(0, b, 0, {1, 1, 1});
+    REQUIRE(second != Traffic::kNone);
+    CHECK_FALSE(traffic.turnAround(first, b));
+    CHECK(positionOf(n, *traffic.find(first)).x == doctest::Approx(40));
+    traffic.remove(second);
+    traffic.setHulls({{{{200, 0, 3}}, {}, 4}});
+    CHECK_FALSE(traffic.turnAround(first, b));
+    traffic.setHulls({});
+    REQUIRE(traffic.turnAround(first, b));
+    CHECK(positionOf(n, *traffic.find(first)).x == doctest::Approx(200));
+}
+
+TEST_CASE("a boat waits for a line's boat across its way, and is taken away after a minute") {
+    using RN = RoadNetwork;
+    RoadNetwork network;
+    std::vector<std::pair<Vec3, std::uint16_t>> way;
+    for (int i = 0; i <= 40; ++i) way.push_back({{static_cast<float>(i) * 12, 0, 0}, static_cast<std::uint16_t>(i == 0 ? RN::kPathStart : i == 40 ? RN::kPathEnd : 0)});
+    network.addTile({flaggedLane(way)}, {}, 0, 9, RN::Water);
+    network.connect();
+    WorldVehicles world(network, 3, 4);
+    WorldVehicles::Unit ship;
+    ship.front = ship.rear = 10;
+    world.setCompositions(WorldVehicles::Kind::Boat, {{ship}});
+    REQUIRE(world.spawnBoat());
+    WorldVehicles::Hull hull;
+    hull.beam = 2.5f;
+    for (float z = -10; z <= 10; z += 2) hull.body.push_back({200, 0, z});
+    world.setLineBoats({hull});
+    float stood = 0;
+    for (int i = 0; i < 4000 && !world.vehicles().empty(); ++i) {
+        world.step(0.1f);
+        if (world.vehicles().empty()) break;
+        CHECK(world.vehicles()[0].s < 197.5f);
+        if (world.vehicles()[0].speed < 0.01f && world.vehicles()[0].s > 100) stood += 0.1f;
+    }
+    CHECK(world.vehicles().empty());
+    CHECK(stood == doctest::Approx(WorldVehicles::kLongestStand).epsilon(0.05));
+    // With the way free it sails on.
+    world.setLineBoats({});
+    REQUIRE(world.spawnBoat());
+    bool passed = false;
+    for (int i = 0; i < 2000 && !world.vehicles().empty(); ++i) {
+        world.step(0.1f);
+        passed |= !world.vehicles().empty() && world.vehicles()[0].s > 300;
+    }
+    CHECK(passed);
+}
+
+TEST_CASE("a level crossing: the train closes it and brakes for who is on it, the cars wait") {
+    using RN = RoadNetwork;
+    RoadNetwork rails;
+    std::vector<std::pair<Vec3, std::uint16_t>> way;
+    for (int i = 0; i <= 100; ++i) way.push_back({{static_cast<float>(i) * 6 - 300, 0, 0}, static_cast<std::uint16_t>(i == 0 ? RN::kPathStart | RN::kPathExternal : i == 100 ? RN::kPathEnd | RN::kPathExternal : 0)});
+    rails.addTile({flaggedLane(way)}, {}, 0, 30, RN::Rail);
+    rails.connect();
+    WorldVehicles world(rails, 3, 4);
+    WorldVehicles::Unit car;
+    car.length = 3;
+    car.braking = 0.1f;
+    world.setCompositions(WorldVehicles::Kind::CargoTrain, {{car, car}});
+    const std::size_t crossing = world.addCrossing({3, 0, 0});
+    bool train = false;
+    for (int i = 0; i < 50 && !train; ++i) train = world.spawnTrain();
+    REQUIRE(train);
+    // Someone on it: the gates close all the same, the train stops before it.
+    world.setCrossingUsed(crossing, true);
+    for (int i = 0; i < 1200; ++i) world.step(0.1f);
+    REQUIRE(world.vehicles().size() == 1);
+    CHECK(world.crossingTaken(crossing));
+    CHECK(world.vehicles()[0].speed < 0.1f);
+    CHECK(world.vehicles()[0].s < 300);
+    CHECK(world.vehicles()[0].s > 280);
+    world.setCrossingUsed(crossing, false);
+    bool before = true, over = false;
+    for (int i = 0; i < 3000 && !world.vehicles().empty(); ++i) {
+        world.step(0.1f);
+        if (world.vehicles().empty()) break;
+        const auto& v = world.vehicles()[0];
+        if (v.s - v.length() < 306) before &= world.crossingTaken(crossing);
+        else if (v.s - v.length() > 313) over |= !world.crossingTaken(crossing);
+    }
+    CHECK(before);
+    CHECK(over);
+
+    // The road: nobody drives onto a closed one, not even a reckless driver.
+    RoadNetwork roads;
+    const auto cross = RoadNetwork::tileLanes({node("t-a0", -6, 0, kEast), node("t-a1", 6, 0, kEast)}, "");
+    roads.addTile(cross, {}, 0, 8);
+    const auto road = RoadNetwork::tileLanes({node("t-a0", -60, 0, kEast), node("t-a1", 0, 0, kEast), node("t-a2", 60, 0, kEast)}, "");
+    for (const float side : {-1.0f, 1.0f}) roads.addTile(road, {side * 66, 0, 0}, 0, 8);
+    roads.connect();
+    for (const bool reckless : {false, true}) {
+        Traffic::Model model;
+        model.units = {{0, 2, 2}};
+        Traffic traffic(roads, {model}, 1);
+        const std::uint32_t on = segmentAt(roads, -6, 0);
+        const std::size_t c = traffic.addLevelCrossing({roads.segments()[on].lane});
+        traffic.closeLevelCrossing(c, true);
+        const auto id = traffic.launch(0, segmentAt(roads, -126, 0), 5, {1, 1, 1});
+        REQUIRE(id != Traffic::kNone);
+        REQUIRE(traffic.proceed(id, segmentAt(roads, 66, 0), 40));
+        if (reckless) traffic.setReckless(id);
+        for (int i = 0; i < 1200; ++i) traffic.step(0.05f);
+        REQUIRE(traffic.find(id));
+        CHECK(positionOf(roads, *traffic.find(id)).x < -6);
+        CHECK(positionOf(roads, *traffic.find(id)).x > -20);
+        CHECK_FALSE(traffic.levelCrossingUsed(c));
+        traffic.closeLevelCrossing(c, false);
+        bool used = false;
+        for (int i = 0; i < 600; ++i) {
+            traffic.step(0.05f);
+            used |= traffic.levelCrossingUsed(c);
+        }
+        CHECK(used);
+        CHECK_FALSE(traffic.levelCrossingUsed(c));
+        REQUIRE(traffic.find(id));
+        CHECK(positionOf(roads, *traffic.find(id)).x > 50);
+    }
 }
 
 TEST_CASE("service motion restores pose and continues without creating a driver") {

@@ -598,3 +598,24 @@ circulation passent 1 128 497 assertions, et les 153 tests unitaires passent
 la suite pendant ces validations ; leurs deux nouveaux tests passent 304
 assertions. Une relance intégrale sur l'ensemble des travaux réunis reste à
 effectuer.
+
+
+### Bateaux : contacts corrigés dans les essais, circulation encore ouverte
+
+Les contrôles suivent désormais les coques rigides affichées et leur déplacement,
+y compris l'arrière dans les virages. Une apparition ou un changement de sens au
+quai est refusé si la coque résultante touche un autre bateau. Les positions des
+navires autonomes sont actualisées avant le déplacement des bateaux de ligne.
+
+À Amsterdam, le test intensif de douze bateaux sur trois lignes ne relève plus
+les contacts reproduits, mais certaines unités n'atteignent pas les 1 000 m
+requis en 600 secondes. Avec six bateaux, les contrôles de contact et de distance
+passent. **Le chantier reste ouvert : éviter les contacts sans bloquer la
+circulation.** Le test intensif conserve son assertion de progression.
+
+La zone expérimentale de 80 m a été retirée après lecture du moteur. Celui-ci
+réserve les chemins et leurs conflits dans une grille commune aux véhicules.
+OpenCiM conserve deux réseaux pour les bateaux urbains et ceux des lignes : leur
+coordination par réservations reste à terminer. Les files bloquées ne sont pas
+une limite vanilla acceptée. Détails et fonctions : `docs/formats/grid.md`,
+section « Water traffic reservations ».

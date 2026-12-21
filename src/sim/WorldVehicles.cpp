@@ -280,10 +280,8 @@ bool WorldVehicles::spawnBoat() {
         }
     v.route = std::move(route);
     prepare(v);
-    // It comes in at the map's edge and sails out over the other until its
-    // stern is gone (*assumed*: the engine's end of a route there is not read).
     v.s = 0;
-    v.end = v.total + v.length();
+    v.end = boatEnd(v);
     if (!clear(v)) return false;
     v.id = nextId_++;
     vehicles_.push_back(std::move(v));
@@ -324,6 +322,24 @@ void WorldVehicles::step(float seconds) {
         if (j == kNoOne || first[j].other != i || !first[i].body || !first[j].body) continue;
         if (ahead(vehicles_[i], vehicles_[j])) first[i] = obstacle(i, bodies, ways, j);
     }
+    const std::vector<float> gates = holdCrossings(first);
+    // The boats of the lines, on a network of their own.
+    std::vector<float> lineBoats(vehicles_.size(), 1e30f);
+    if (!lineBoats_.empty())
+        for (std::size_t i = 0; i < vehicles_.size(); ++i) {
+            if (vehicles_[i].kind != Kind::Boat) continue;
+            for (std::size_t n = 0; n < ways[i].size() && lineBoats[i] > 1e29f; ++n)
+                for (const Hull& hull : lineBoats_) {
+                    const float room = clearance(Kind::Boat) + hull.beam;
+                    const auto near = [&](Vec3 q) { return std::hypot(q.x - ways[i][n].x, q.z - ways[i][n].z) < room; };
+                    // Its body, and the way it reaches first.
+                    if (std::any_of(hull.body.begin(), hull.body.end(), near) ||
+                        std::any_of(hull.way.begin(), hull.way.begin() + static_cast<std::ptrdiff_t>(std::min(hull.way.size(), n + 1)), near)) {
+                        lineBoats[i] = static_cast<float>(n) * kBodyStep;
+                        break;
+                    }
+                }
+        }
     // Several long trains can mutually block a junction. Let one clear an
     // existing overlap or back away slowly, only if its rigid body does not
     // increase the overlap with any other vehicle. The waiting timer is
@@ -422,10 +438,46 @@ void WorldVehicles::step(float seconds) {
         float target = limit;
         if (halting) target = std::min(target, std::max(0.5f, std::sqrt(2 * accel * std::max(0.0f, halt - v.s))));
         // Short of the first body ahead.
-        const float blocked = first[i].other == kNoOne ? 1e30f : v.s + std::max(0.0f, first[i].distance - 1);
+        const float ahead = std::min({first[i].other == kNoOne ? 1e30f : first[i].distance, gates[i], lineBoats[i]});
+        const float blocked = ahead > 1e29f ? 1e30f : v.s + std::max(0.0f, ahead - 1);
         if (blocked < 1e29f) target = std::min(target, std::sqrt(2 * accel * std::max(0.0f, blocked - v.s)));
         v.speed = v.speed < target ? std::min(target, v.speed + accel * seconds) : target;
+        const float before = v.s;
         v.s = std::min(v.s + v.speed * seconds, std::max(v.s, blocked));
+        if (v.kind == Kind::Boat && v.s > before) {
+            // A rigid ship's stern cuts across bends even when its bow is
+            // clear. Sweep the displayed hull before committing its move.
+            const float targetS = v.s;
+            const auto touches = [&](const std::vector<Vec3>& own) {
+                const auto near = [&](const std::vector<Vec3>& other, float room) {
+                    for (auto p : own) for (auto q : other)
+                        if (std::hypot(p.x - q.x, p.z - q.z) < room) return true;
+                    return false;
+                };
+                for (std::size_t j = 0; j < vehicles_.size(); ++j)
+                    if (j != i && vehicles_[j].kind == Kind::Boat && vehicles_[j].phase != Phase::Gone &&
+                        near(body(vehicles_[j]), 2 * clearance(Kind::Boat) + 0.5f)) return true;
+                for (const Hull& hull : lineBoats_)
+                    if (near(hull.body, clearance(Kind::Boat) + hull.beam + 0.5f)) return true;
+                return false;
+            };
+            float safe = before;
+            for (float at = before; at < targetS;) {
+                at = std::min(at + 1, targetS);
+                v.s = at;
+                if (touches(body(v))) break;
+                safe = at;
+            }
+            v.s = safe;
+            v.speed = seconds > 0 ? (safe - before) / seconds : 0;
+        }
+        if (v.kind == Kind::Boat) {
+            v.wait = v.s > before + 0.001f ? 0 : v.wait + seconds;
+            if (v.wait > kLongestStand) {
+                v.phase = Phase::Gone;
+                continue;
+            }
+        }
         if (halting && v.s >= halt - 0.05f) {
             v.s = halt;
             v.speed = 0;
@@ -450,6 +502,83 @@ void WorldVehicles::step(float seconds) {
     // Boats while there are fewer than the square root of the waterways' starts.
     const auto boats = static_cast<std::size_t>(std::sqrt(static_cast<double>(lists_.boatStarts.size())));
     if (count(Kind::Boat) < boats) spawnBoat();
+}
+
+std::size_t WorldVehicles::addCrossing(Vec3 centre) {
+    Crossing crossing;
+    const float half = 2 * cell_;
+    for (std::uint32_t i = 0; i < network_.segments().size(); ++i) {
+        const auto& s = network_.segments()[i];
+        const Vec3 d = (s.from + s.to) * 0.5f - centre;
+        if (s.way == RoadNetwork::Rail && std::abs(d.x) < half && std::abs(d.z) < half && std::abs(d.y) < 2) crossing.segments.insert(i);
+    }
+    crossings_.push_back(std::move(crossing));
+    return crossings_.size() - 1;
+}
+
+std::optional<std::pair<float, float>> WorldVehicles::crossingOn(const Vehicle& v, const Crossing& crossing) const {
+    std::optional<std::pair<float, float>> on;
+    for (std::size_t k = 0; k < v.route.size(); ++k) {
+        if (!crossing.segments.contains(v.route[k])) continue;
+        const float end = v.starts[k] + network_.segments()[v.route[k]].length;
+        if (!on) on = {v.starts[k], end};
+        on->second = end;
+    }
+    return on;
+}
+
+float WorldVehicles::hold(const Vehicle& v) const {
+    // FUN_1010de50: speed / (6 * braking) + 0.5, 1 and its length, in nodes.
+    const Unit& lead = v.units.front();
+    int nodes = static_cast<int>(v.speed / cell_ / (6 * lead.braking) + 0.5f) + 1 + lead.length;
+    if (v.s >= v.total) return 0;
+    std::size_t k = v.s <= 0 ? 0 : static_cast<std::size_t>(std::upper_bound(v.starts.begin(), v.starts.end(), v.s) - v.starts.begin()) - 1;
+    float at = v.starts[k] + network_.segments()[v.route[k]].length;
+    while (nodes-- > 0 && ++k < v.route.size()) at += network_.segments()[v.route[k]].length;
+    return at - v.s;
+}
+
+std::vector<float> WorldVehicles::holdCrossings(const std::vector<Obstacle>& first) {
+    std::vector<float> used(vehicles_.size(), 1e30f);
+    for (Crossing& crossing : crossings_) {
+        std::vector<std::uint32_t> trains;
+        for (std::size_t i = 0; i < vehicles_.size(); ++i) {
+            const Vehicle& v = vehicles_[i];
+            if ((v.kind != Kind::PassengerTrain && v.kind != Kind::CargoTrain) || v.phase == Phase::Gone) continue;
+            const auto on = crossingOn(v, crossing);
+            if (!on || v.s - v.length() > on->second) continue; // not its way, or behind it
+            const float left = on->first - v.s;
+            if (left <= 0) {
+                trains.push_back(v.id);
+                continue;
+            }
+            if (v.phase != Phase::Running || v.wait > 0) continue; // at a platform, or lets others pass
+            // Its nodes end where it halts, and at the first that another holds.
+            if (v.nextStop < v.stops.size() && v.stops[v.nextStop] < on->first) continue;
+            const bool behind = first[i].other != kNoOne && first[i].distance < left;
+            const bool had = std::find(crossing.trains.begin(), crossing.trains.end(), v.id) != crossing.trains.end();
+            // What it holds it keeps, unless it stands behind another train.
+            if (had ? behind && v.speed < 0.1f : behind || hold(v) < left) continue;
+            trains.push_back(v.id);
+            if (crossing.used) used[i] = std::min(used[i], left);
+        }
+        crossing.trains = std::move(trains);
+    }
+    return used;
+}
+
+float WorldVehicles::boatEnd(const Vehicle& v) const {
+    const std::size_t last = v.route.size() - 1, length = static_cast<std::size_t>(std::max(0, v.units.front().length));
+    return last > length ? v.starts[last - length] : v.total;
+}
+
+std::vector<WorldVehicles::Hull> WorldVehicles::boats() const {
+    std::vector<Hull> hulls;
+    for (const Vehicle& v : vehicles_) {
+        if (v.kind != Kind::Boat || v.phase == Phase::Gone || v.route.empty()) continue;
+        hulls.push_back({body(v), {}, normalize(pointAt(v, v.s) - pointAt(v, v.s - 1)) * v.speed, clearance(Kind::Boat)});
+    }
+    return hulls;
 }
 
 float WorldVehicles::clearance(Kind kind) {
@@ -510,6 +639,9 @@ WorldVehicles::Obstacle WorldVehicles::obstacle(std::size_t i, const std::vector
 }
 
 bool WorldVehicles::clear(const Vehicle& v, float gap) const {
+    if (v.kind == Kind::Boat)
+        for (auto p : body(v)) for (const Hull& hull : lineBoats_) for (auto q : hull.body)
+            if (std::hypot(p.x - q.x, p.z - q.z) < clearance(Kind::Boat) + hull.beam + 1) return false;
     // A newcomer only where no body lies under its own or just ahead of it.
     for (float d = -v.length(); d <= gap; d += kBodyStep) {
         const Vec3 p = pointAt(v, v.s + d);
@@ -902,7 +1034,7 @@ bool WorldVehicles::restoreNativeBoat(const GridMap& map, std::uint32_t head, Co
     // while the tug is 24 m long. Our progress is measured at the bow.
     v.s = v.starts[stern] + path->distance + leadLength;
     v.speed = record.speed * cell_;
-    v.end = v.total + v.length();
+    v.end = boatEnd(v);
     // A complete native route describes a vessel already in the water.
     // Preserve its recorded position even if another hull is too close for
     // a new spawn. The existing obstacle and braking logic separates them.

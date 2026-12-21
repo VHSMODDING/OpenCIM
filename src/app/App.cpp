@@ -340,6 +340,7 @@ void App::openMap(const std::string& path) {
         options.populationScale = populationScale;
         simulation_ = std::make_unique<Simulation>(*vfs_, *city_, options);
         hiddenItems_ = changedCells_ = 0;
+        movingHidden_ = false;
         std::vector<CityRenderer::AgentKind> kinds;
         for (const Simulation::Kind& k : simulation_->kinds()) kinds.push_back({k.def, k.walk ? &*k.walk : nullptr, k.fixed, k.motion.get(), k.mesh.get()});
         renderer_->setAgentKinds(kinds);
@@ -401,6 +402,10 @@ void App::clampCamera() {
 }
 
 void App::showChanges(const City& city, const Simulation& simulation) {
+    // Its moving pieces are drawn among the agents.
+    if (!movingHidden_)
+        for (const std::uint32_t item : simulation.animatedItems()) renderer_->hideItem(item);
+    movingHidden_ = true;
     for (; hiddenItems_ < simulation.removedItems().size(); ++hiddenItems_) renderer_->hideItem(simulation.removedItems()[hiddenItems_]);
     for (; changedCells_ < city.changedCells.size(); ++changedCells_) renderer_->updateGround(city, city.changedCells[changedCells_]);
 }
@@ -696,6 +701,7 @@ bool App::drawUiScene(int pixelsW, int pixelsH, float seconds) {
         renderer_->setCity(*grid->city());
         uiCity_ = grid->city()->serial;
         hiddenItems_ = changedCells_ = 0;
+        movingHidden_ = false;
     }
     if (newCity || uiKinds_ != grid->simulation()->kinds().size()) {
         std::vector<CityRenderer::AgentKind> kinds;

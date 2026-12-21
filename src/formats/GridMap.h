@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
+#include "formats/SavedAccidents.h"
 #include "formats/SavedServices.h"
 #include "formats/SavedWorld.h"
 #include "formats/CitizenSchedule.h"
@@ -60,6 +61,7 @@ struct GridMap {
     std::vector<std::string> labels; ///< street names; see docs for how they map to items
 
     std::optional<SavedServices> services;
+    std::optional<SavedAccidents> accidents; ///< only while there are any
     std::optional<SavedWorld> world;
     /// Preserve garage and road access lanes across a save/load, even with no active drivers.
     std::optional<bool> roadAccess;

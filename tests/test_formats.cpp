@@ -204,6 +204,69 @@ TEST_CASE("a map written by OpenCiM reads back") {
     CHECK(legacy.lines[0].vehicles[0].distance == 1200);
 }
 
+TEST_CASE("accidents under way survive saving, and invalid ones are refused") {
+    GridMap map = GridMap::parse(synthetic::grid(1, 1, {}, {}));
+    CHECK_FALSE(GridMap::parse(map.write()).accidents);
+    GridMap::SavedLine line;
+    line.vehicles.emplace_back();
+    line.vehicles[0].units = {"bus"};
+    VehicleMotion motion;
+    motion.path.resize(1); motion.route.resize(1); motion.planned = 1;
+    motion.crashed = true;
+    motion.aside = 0.5f; motion.asideRear = -0.25f;
+    motion.slide = {1, 0, 2}; motion.slideWay = {0, 0, 1};
+    line.vehicles[0].motion = motion;
+    map.lines = {line};
+    using Saved = SavedAccidents;
+    Saved state;
+    state.next = 8;
+    state.random = 0x123456789abcdefull;
+    state.trafficRandom = 42;
+    Saved::Accident accident;
+    accident.id = 7;
+    accident.position = {10, 1, 20};
+    accident.segment[2] = 4;
+    accident.halt = 3; accident.age = 55; accident.cleared = true;
+    accident.wrecks = {{Saved::Vehicle::Driver, 12, 0}, {Saved::Vehicle::Line, 0, 0}};
+    accident.units.push_back({9, 77, 5, 2, 1.5f, 8});
+    state.accidents.push_back(accident);
+    state.debris = {{{1, 2, 3}, 40, 77, 7}, {{4, 5, 6}, 20, Saved::kNone, 3}};
+    state.crashes.push_back({{Saved::Vehicle::Driver, 3, 0}, 11, {{Saved::Vehicle::Service, 77, 0}}});
+    state.rests.push_back({{Saved::Vehicle::Driver, 4, 0}, {7, 8, 9}});
+    map.accidents = state;
+    const GridMap back = GridMap::parse(map.write());
+    REQUIRE(back.accidents);
+    const Saved& b = *back.accidents;
+    CHECK(b.next == 8); CHECK(b.random == state.random); CHECK(b.trafficRandom == 42);
+    REQUIRE(b.accidents.size() == 1);
+    CHECK(b.accidents[0].segment == accident.segment);
+    CHECK(b.accidents[0].age == 55); CHECK(b.accidents[0].cleared);
+    REQUIRE(b.accidents[0].wrecks.size() == 2);
+    CHECK(b.accidents[0].wrecks[1].kind == Saved::Vehicle::Line);
+    REQUIRE(b.accidents[0].units.size() == 1);
+    CHECK(b.accidents[0].units[0].car == 77); CHECK(b.accidents[0].units[0].phase == 2); CHECK(b.accidents[0].units[0].work == 8);
+    REQUIRE(b.debris.size() == 2);
+    CHECK(b.debris[0].accident == 7);
+    CHECK(b.debris[1].accident == 0); // of an accident that is not there: its time clears it
+    REQUIRE(b.crashes.size() == 1); CHECK(b.crashes[0].wrecks.size() == 1);
+    REQUIRE(b.rests.size() == 1); CHECK(b.rests[0].position.z == 9);
+    REQUIRE(back.lines[0].vehicles[0].motion);
+    const VehicleMotion& m = *back.lines[0].vehicles[0].motion;
+    CHECK(m.crashed); CHECK_FALSE(m.reckless);
+    CHECK(m.aside == 0.5f); CHECK(m.asideRear == -0.25f);
+    CHECK(m.slide == motion.slide); CHECK(m.slideWay == motion.slideWay);
+    const auto refused = [&](auto change) {
+        GridMap bad = map;
+        change(bad);
+        CHECK_THROWS_AS(GridMap::parse(bad.write()), FormatError);
+    };
+    refused([](GridMap& g) { g.accidents->accidents[0].id = 8; }); // not given yet
+    refused([](GridMap& g) { g.accidents->accidents[0].units[0].phase = 9; });
+    refused([](GridMap& g) { g.accidents->accidents[0].wrecks[0].kind = 5; });
+    refused([](GridMap& g) { g.accidents->debris[0].left = std::numeric_limits<float>::quiet_NaN(); });
+    refused([](GridMap& g) { g.lines[0].vehicles[0].motion->slide[1] = std::numeric_limits<float>::infinity(); });
+}
+
 TEST_CASE("line operating hours survive saving, with old maps defaulting to 24 hours") {
     GridMap map = GridMap::parse(synthetic::grid(1, 1, {}, {}));
     GridMap::SavedLine line;

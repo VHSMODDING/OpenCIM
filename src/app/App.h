@@ -166,6 +166,7 @@ private:
     std::optional<City> city_;
     std::unique_ptr<Simulation> simulation_; ///< refers to city_
     std::size_t hiddenItems_ = 0, changedCells_ = 0; ///< how much showChanges() has shown
+    bool movingHidden_ = false;
     void buildMetro(const std::string& order); ///< one of AppOptions::metro            ///< of simulation_->removedItems(), already hidden
     LinePanel lines_;
     CompanyPanel company_;

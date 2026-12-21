@@ -206,6 +206,14 @@ TEST_CASE("a synthetic city is assembled from its scripts") {
     city.cover(city.placements.front(), false);
     CHECK(city.map.cell(3, 3).coverMask() == 0);
     CHECK(city.pavedMask[3 * 16 + 3] == 0);
+    ObjectDef rampDef = *city.placements.front().def;
+    rampDef.negHeight = 2;
+    Placement ramp = city.placements.front();
+    ramp.def = &rampDef;
+    city.cover(ramp, true);
+    CHECK(city.excavationMask[3 * 16 + 3] == 15);
+    city.cover(ramp, false);
+    CHECK(city.excavationMask[3 * 16 + 3] == 0);
     CHECK(city.groundHeight(10, 10) == doctest::Approx(6));
 }
 

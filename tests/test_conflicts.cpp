@@ -300,10 +300,6 @@ TEST_CASE("a tram terminus at the top of a slope crosses over on the slope's rai
         const auto& first = network.segments()[lane.firstSegment];
         if (first.from.x < 2080 || first.from.x > 2200 || std::abs(first.from.z - 1278) > 10) continue;
         ++crossovers;
-        {
-            const auto& last = network.segments()[lane.firstSegment + lane.segmentCount - 1];
-            MESSAGE("crossover lane " << l << " from " << first.from.x << "," << first.from.y << "," << first.from.z << " to " << last.to.x << "," << last.to.y << "," << last.to.z << " next " << last.nextCount);
-        }
         // It leads on to the other track, at its height.
         const auto& last = network.segments()[lane.firstSegment + lane.segmentCount - 1];
         CHECK(last.nextCount > 0);
@@ -315,23 +311,12 @@ TEST_CASE("a tram terminus at the top of a slope crosses over on the slope's rai
     REQUIRE(a != Transit::kNone);
     REQUIRE(b != Transit::kNone);
     REQUIRE(a != b);
+    CHECK(transit.sites()[a].alternative != RoadNetwork::kNone);
+    CHECK(transit.sites()[b].alternative == RoadNetwork::kNone);
     const std::uint32_t line = simulation.createLine(1);
     REQUIRE(simulation.addStop(line, a, 0));
     REQUIRE(simulation.addStop(line, b, 0));
     for (const auto& hop : transit.line(line)->hops) CHECK_FALSE(hop.route.empty());
-    for (const auto st : {a, b}) {
-        const auto& seg = network.segments()[transit.sites()[st].segment];
-        MESSAGE("site " << st << " seg " << transit.sites()[st].segment << " " << seg.from.x << "," << seg.from.y << "," << seg.from.z << " -> " << seg.to.x << "," << seg.to.z);
-    }
-    for (std::uint32_t i = 0; i < network.segments().size(); ++i) {
-        const auto& sg = network.segments()[i];
-        if (sg.way != RoadNetwork::Tram || std::abs(sg.to.z - 1278) > 10 || sg.to.x < 2080 || sg.to.x > 2200) continue;
-        if (sg.nextCount == 0 || sg.nextCount > 1 || i % 1 == 0) {
-            std::string n;
-            for (std::uint32_t k = 0; k < sg.nextCount; ++k) n += " " + std::to_string(network.next(sg, k));
-            MESSAGE(i << " lane " << sg.lane << " " << sg.from.x << "," << sg.from.y << "," << sg.from.z << " -> " << sg.to.x << "," << sg.to.y << "," << sg.to.z << " next" << n);
-        }
-    }
     std::uint16_t type = 0;
     while (type < transit.types().size() && (transit.types()[type].transport != 1 || !simulation.onSale(type))) ++type;
     REQUIRE(type < transit.types().size());
@@ -346,6 +331,8 @@ TEST_CASE("a tram terminus at the top of a slope crosses over on the slope's rai
             cab = car->reversed;
         }
     }
+    // The stop at x = 2166 on the south track is between the east dead end
+    // and its crossover's join: the tram serves it from the north track.
     CHECK(turns >= 4);
     MESSAGE(made->vehicles[0].metres << " m, " << turns << " turns");
 }

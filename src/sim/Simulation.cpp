@@ -2325,6 +2325,80 @@ std::size_t Simulation::setWorldVehicles(WorldVehicles::Kind kind, const std::ve
     return kept;
 }
 
+void Simulation::crossoverAgents() {
+    // The strip of tram.dds that the rails pieces use, 1.4 m wide, one
+    // texture length every 6 m (as scripts/make_tram_terminus.py draws the
+    // straight rails of the terminus).
+    constexpr float kHalfWidth = 0.7f, kVOut = -0.8125f, kVIn = -0.9375f, kUMetres = 6.0f, kLift = 0.03f;
+    const auto& segments = network_->segments();
+    for (const std::uint32_t l : network_->crossovers()) {
+        const RoadNetwork::Lane& lane = network_->lanes()[l];
+        if (lane.removed || !lane.segmentCount) continue;
+        float signature = static_cast<float>(l);
+        for (std::uint32_t i = lane.firstSegment; i < lane.firstSegment + lane.segmentCount; ++i) signature += segments[i].from.y + segments[i].to.y * 3;
+        auto it = std::find_if(crossovers_.begin(), crossovers_.end(), [&](const Crossover& c) { return c.lane == l; });
+        if (it == crossovers_.end()) it = crossovers_.insert(crossovers_.end(), Crossover{l, signature + 1, 0, {}});
+        if (it->signature != signature) {
+            // Each segment as a Hermite curve along its tangents, in 4 steps.
+            std::vector<Vec3> points;
+            for (std::uint32_t i = lane.firstSegment; i < lane.firstSegment + lane.segmentCount; ++i) {
+                const RoadNetwork::Segment& g = segments[i];
+                const Vec3 m0 = g.fromTangent * g.length, m1 = g.toTangent * g.length;
+                for (int k = i == lane.firstSegment ? 0 : 1; k <= 4; ++k) {
+                    const float t = static_cast<float>(k) / 4, t2 = t * t, t3 = t2 * t;
+                    points.push_back(g.from * (2 * t3 - 3 * t2 + 1) + m0 * (t3 - 2 * t2 + t) + g.to * (-2 * t3 + 3 * t2) + m1 * (t3 - t2));
+                }
+            }
+            auto mesh = std::make_shared<ObjectMesh>();
+            mesh->name = "tram crossover";
+            const Vec3 origin = points.front();
+            float u = 0;
+            Vec3 low{1e9f, 1e9f, 1e9f}, high{-1e9f, -1e9f, -1e9f};
+            for (std::size_t i = 0; i < points.size(); ++i) {
+                if (i) u += length(points[i] - points[i - 1]) / kUMetres;
+                const Vec3 d = points[std::min(i + 1, points.size() - 1)] - points[i ? i - 1 : 0];
+                const float n = std::max(std::hypot(d.x, d.z), 1e-4f);
+                const Vec3 across{-d.z / n * kHalfWidth, 0, d.x / n * kHalfWidth};
+                for (const auto& [side, v] : {std::pair{across, kVOut}, std::pair{across * -1.0f, kVIn}}) {
+                    Vertex vertex;
+                    vertex.position = points[i] - origin + side + Vec3{0, kLift, 0};
+                    vertex.normal = {0, 1, 0};
+                    vertex.color = 0x80808080;
+                    vertex.uv = {u, v};
+                    mesh->mesh.vertices.push_back(vertex);
+                    low = {std::min(low.x, vertex.position.x), std::min(low.y, vertex.position.y), std::min(low.z, vertex.position.z)};
+                    high = {std::max(high.x, vertex.position.x), std::max(high.y, vertex.position.y), std::max(high.z, vertex.position.z)};
+                }
+            }
+            for (std::uint32_t i = 0; i + 1 < points.size(); ++i) {
+                const std::uint32_t p = 2 * i;
+                mesh->mesh.indices.insert(mesh->mesh.indices.end(), {p, p + 2, p + 1, p + 1, p + 2, p + 3});
+            }
+            SubMesh part;
+            part.material = "/metro/objects/tracks/tram";
+            part.vertexCount = static_cast<std::uint32_t>(mesh->mesh.vertices.size());
+            part.indexCount = static_cast<std::uint32_t>(mesh->mesh.indices.size());
+            mesh->mesh.subMeshes.push_back(part);
+            mesh->boundsMin = low;
+            mesh->boundsMax = high;
+            ObjectDef& def = crossoverDefs_.emplace_back();
+            def.name = "tram crossover";
+            def.type = "GRID_ITEM_SMALL_TRAM";
+            def.meshPath = "addons/opencim/generated/crossover-" + std::to_string(crossoverDefs_.size()) + ".object";
+            const float reach = std::max({std::abs(low.x), std::abs(high.x), std::abs(low.z), std::abs(high.z)});
+            def.width = def.length = static_cast<int>(std::ceil(2 * reach / city_.map.cellSize)) + 1;
+            it->signature = signature;
+            it->origin = origin;
+            it->kind = static_cast<std::uint16_t>(kinds_.size());
+            kinds_.push_back({&def, {}, true, nullptr, std::move(mesh)});
+        }
+        Agent a;
+        a.kind = it->kind;
+        a.position = it->origin;
+        agents_.push_back(a);
+    }
+}
+
 void Simulation::collectAgents() {
     agents_.clear();
     vehicleSounds_.clear();
@@ -2417,6 +2491,7 @@ void Simulation::collectAgents() {
         a.position.y = city_.groundHeight(a.position.x, a.position.z);
         agents_.push_back(a);
     }
+    crossoverAgents();
     for (const LaidMetro& m : metroLaid_)
         if (!m.removed && m.shown) {
             Agent a;

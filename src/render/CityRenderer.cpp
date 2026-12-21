@@ -1229,6 +1229,7 @@ layout(location = 0) in vec2 aCell;
 uniform isampler2D uHeight;
 uniform vec2 uChunk;
 uniform float uCellSize;
+uniform bool uFillGaps;
 out vec3 vPosition;
 out vec3 vNormal;
 float heightAt(ivec2 c) {
@@ -1240,6 +1241,8 @@ void main() {
     vNormal = vec3(heightAt(c - ivec2(1, 0)) - heightAt(c + ivec2(1, 0)), 2.0 * uCellSize,
                    heightAt(c - ivec2(0, 1)) - heightAt(c + ivec2(0, 1)));
     gl_Position = uViewProjection * vec4(vPosition, 1.0);
+    if (uFillGaps && gl_Position.z <= gl_Position.w && gl_Position.z >= -gl_Position.w)
+        gl_Position.z = gl_Position.w;
 }
 )";
 
@@ -1253,6 +1256,7 @@ uniform sampler2D uFoundationTexture;
 uniform float uCellSize;
 uniform bool uUnderground;
 uniform bool uFoundation;
+uniform bool uFillGaps;
 
 float wear(ivec2 c) {
     uint a = texelFetch(uAttributes, clamp(c, ivec2(0), textureSize(uAttributes, 0) - 1), 0).r;
@@ -1314,7 +1318,10 @@ void main() {
         bool samplePaved = ((sampleInfo.g >> triangle) & 1u) != 0u;
         bool hole = (sampleCovered && !samplePaved) || (uUnderground && (sampleInfo.g & 0x100u) != 0u);
         bool sampleFoundation = sampleCovered && samplePaved && abs(faceNormal.y)<0.75;
-        if (!hole && uFoundation == sampleFoundation) coverage |= 1 << sampleIndex;
+        // A later pass fills visible gaps under imperfect surface meshes,
+        // but keeps intentional openings (the high nibble) unobstructed.
+        bool gap = sampleCovered && !samplePaved && (sampleInfo.g & (16u << triangle)) == 0u;
+        if (uFillGaps ? gap : (!hole && uFoundation == sampleFoundation)) coverage |= 1 << sampleIndex;
     }
     gl_SampleMask[0] = coverage;
     if (coverage == 0) discard;
@@ -2865,7 +2872,7 @@ void CityRenderer::setCity(const City& city) {
     for (std::size_t i = 0; i < map.cells.size(); ++i) {
         heights[i] = map.cells[i].height;
         attributes[i * 2] = map.cells[i].attributes;
-        attributes[i * 2 + 1] = city.pavedMask[i];
+        attributes[i * 2 + 1] = static_cast<std::uint16_t>(city.pavedMask[i] | (city.excavationMask[i] << 4));
     }
     heightTexture_ = mapTexture(GL_R16I, GL_RED_INTEGER, GL_SHORT, map.width, map.depth, heights.data());
     attributeTexture_ = mapTexture(GL_RG16UI, GL_RG_INTEGER, GL_UNSIGNED_SHORT, map.width, map.depth, attributes.data());
@@ -2887,10 +2894,13 @@ void CityRenderer::setCity(const City& city) {
     for (std::uint32_t z = 0; z < map.depth; z += kChunkCells)
         for (std::uint32_t x = 0; x < map.width; x += kChunkCells) {
             std::int16_t low = map.cell(x, z).height, high = low;
+            bool gapSurface = false;
             for (std::uint32_t j = z; j <= std::min(z + kChunkCells, map.depth - 1); ++j)
                 for (std::uint32_t i = x; i <= std::min(x + kChunkCells, map.width - 1); ++i) {
                     low = std::min(low, map.cell(i, j).height);
                     high = std::max(high, map.cell(i, j).height);
+                    const auto at = std::size_t(j) * map.width + i;
+                    gapSurface |= (map.cells[at].coverMask() & ~(city.pavedMask[at] | city.excavationMask[at])) != 0;
                 }
             const float half = kChunkCells * cellSize_ / 2, rise = static_cast<float>(high - low) * GridMap::kHeightUnit / 2;
             Chunk c;
@@ -2899,6 +2909,7 @@ void CityRenderer::setCity(const City& city) {
             c.center = {static_cast<float>(x) * cellSize_ + half, static_cast<float>(low) * GridMap::kHeightUnit + rise, static_cast<float>(z) * cellSize_ + half};
             c.radius = std::sqrt(2 * half * half + rise * rise);
             c.relief = rise * 2 > cellSize_ * 0.5f;
+            c.gapSurface = gapSurface;
             chunks_.push_back(c);
         }
 
@@ -3091,7 +3102,11 @@ void CityRenderer::updateGround(const City& city, const std::array<std::uint32_t
             const std::size_t i = std::size_t(z) * city.map.width + x;
             attributes_[i * 2] = city.map.cell(x, z).attributes;
             hasWater_ = hasWater_ || city.map.cell(x, z).water();
-            attributes_[i * 2 + 1] = static_cast<std::uint16_t>(city.pavedMask[i] | (attributes_[i * 2 + 1] & 0x100));
+            attributes_[i * 2 + 1] = static_cast<std::uint16_t>(city.pavedMask[i] | (city.excavationMask[i] << 4) | (attributes_[i * 2 + 1] & 0x100));
+            if ((city.map.cells[i].coverMask() & ~(city.pavedMask[i] | city.excavationMask[i])) != 0) {
+                const auto chunksX = (mapWidth_ + kChunkCells - 1) / kChunkCells;
+                chunks_[std::size_t(z / kChunkCells) * chunksX + x / kChunkCells].gapSurface = true;
+            }
             attributes.push_back(attributes_[i * 2]);
             attributes.push_back(attributes_[i * 2 + 1]);
         }
@@ -3198,6 +3213,8 @@ void CityRenderer::setAgentKinds(const std::vector<AgentKind>& kinds) {
                 b.mesh = &g;
                 b.parts = frame ? batches_.back().parts : loadParts(g, path, kind.def, 0);
             } else {
+                if (kind.mesh && !meshes_.contains(path) && !kind.mesh->mesh.indices.empty())
+                    upload(meshes_[path], *kind.mesh, kind.mesh->mesh, kind.mesh->mesh.vertices);
                 b.mesh = loadMesh(path);
                 if (b.mesh) b.parts = loadParts(*b.mesh, path, kind.def, 0);
                 configureStreetLamp(b, kind.def);
@@ -3435,7 +3452,7 @@ void CityRenderer::setCommon(const Shader& shader, const Mat4& viewProjection, c
     bindTexture(kStreetLightUnit, lamps ? streetLightTexture_ : textures_.white().id);
 }
 
-void CityRenderer::drawTerrain(const Camera& camera, const Frustum& frustum, RenderStats& stats) {
+void CityRenderer::drawTerrain(const Camera& camera, const Frustum& frustum, RenderStats& stats, bool fillGaps) {
     // One sampler for all ground materials leaves room for per-fragment
     // street lighting within OpenGL 4.1's sixteen-sampler guarantee.
     bindTexture(0, attributeTexture_);
@@ -3448,12 +3465,17 @@ void CityRenderer::drawTerrain(const Camera& camera, const Frustum& frustum, Ren
     bindTexture(kShadowUnit + 1, heightTexture_);
     terrainShader_.set("uHeight", kShadowUnit + 1);
     terrainShader_.set("uCellSize", cellSize_);
+    terrainShader_.set("uFillGaps", fillGaps ? 1 : 0);
     gl::BindVertexArray(terrainVao_);
-    glEnable(GL_POLYGON_OFFSET_FILL); // objects win over ground at the same height
-    glPolygonOffset(1, 1);
+    if (!fillGaps) {
+        glEnable(GL_POLYGON_OFFSET_FILL); // objects win over ground at the same height
+        glPolygonOffset(1, 1);
+    }
     for (const bool foundation : {false, true}) {
+        if (fillGaps && foundation) break;
         terrainShader_.set("uFoundation", foundation ? 1 : 0);
         for (const Chunk& c : chunks_) {
+            if (fillGaps && !c.gapSurface) continue;
             if (!frustum.sphereVisible(c.center, c.radius)) continue;
             const float distance = length(c.center - camera.eye()) - c.radius;
             // Coarse triangles bridge across the narrow quay and smear its
@@ -4087,6 +4109,19 @@ void CityRenderer::drawScene(const Camera& camera, float aspect, float seconds, 
         view.underground = options.underground && !chunks_.empty();
         cull(view, stats);
         drawObjects(false, options, stats);
+    }
+    if (options.terrain && options.objects && !options.underground && !options.wireframe && !chunks_.empty()) {
+        // Only pixels whose depth is still clear can show the sky through a
+        // covered surface. Fill those pixels at the far plane after opaque
+        // objects, preserving their geometry and the real tunnel openings.
+        setCommon(terrainShader_, vp, camera, options, shadow);
+        terrainShader_.set("uUnderground", 0);
+        terrainShader_.set("uWeatherTime", seconds);
+        glDepthFunc(GL_EQUAL);
+        glDepthMask(GL_FALSE);
+        drawTerrain(camera, frustum, stats, true);
+        glDepthMask(GL_TRUE);
+        glDepthFunc(GL_LESS);
     }
     if (options.water && !chunks_.empty()) {
         setCommon(waterShader_, vp, camera, options, shadow);

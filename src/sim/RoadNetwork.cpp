@@ -480,6 +480,38 @@ void RoadNetwork::connect() {
             Segment& t = segments_[next(segments_[i], k)];
             previous_[t.firstPrevious + t.previousCount++] = i;
         }
+    // Between a tram dead end and the point where its crossover joins the
+    // other track, that track is never driven: a stop there is served from
+    // the track beside it, the other way, as a metro platform is.
+    for (const std::uint32_t i : tramAlternatives_) stopSites_[i].alternative = kNone;
+    tramAlternatives_.clear();
+    const auto unreached = [&](std::uint32_t i) {
+        for (int n = 0; n < 64; ++n) {
+            const Segment& s = segments_[i];
+            if (s.previousCount != 1) return s.previousCount == 0;
+            i = previous_[s.firstPrevious];
+        }
+        return false;
+    };
+    for (std::uint32_t k = 0; k < stopSites_.size(); ++k) {
+        StopSite& site = stopSites_[k];
+        if (site.way != Tram || site.removed || site.alternative != kNone || !unreached(site.segment)) continue;
+        const Segment& at = segments_[site.segment];
+        const Vec3 middle = (at.from + at.to) * 0.5f;
+        float nearest = 12.0f;
+        for (int dx = -12; dx <= 12; ++dx)
+            for (int dz = -12; dz <= 12; ++dz)
+                if (const auto it = starts.find(key(cellOf(middle.x) + dx, cellOf(middle.z) + dz)); it != starts.end())
+                    for (const std::uint32_t j : it->second) {
+                        const Segment& t = segments_[j];
+                        const float d = flatDistance(middle, (t.from + t.to) * 0.5f);
+                        if (t.way != Tram || d >= nearest || std::abs(t.from.y - at.from.y) > 1.0f || dot(t.fromTangent, at.fromTangent) > -0.7f || unreached(j)) continue;
+                        nearest = d;
+                        site.alternative = j;
+                        site.alternativeHalt = std::min(site.halt, t.length - 0.2f);
+                    }
+        if (site.alternative != kNone) tramAlternatives_.insert(k);
+    }
 }
 
 RoadNetwork RoadNetwork::build(const Vfs& vfs, const City& city) {

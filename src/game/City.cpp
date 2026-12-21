@@ -155,8 +155,10 @@ City City::build(GridMap gridMap, ObjectCatalog objects, const Vfs& vfs, std::st
     static std::uint64_t loaded = 0;
     city.serial = ++loaded;
     city.pavedMask.assign(city.map.cells.size(), 0);
+    city.excavationMask.assign(city.map.cells.size(), 0);
     city.coverCounts_.resize(city.map.cells.size());
     city.pavementCounts_.resize(city.map.cells.size());
+    city.excavationCounts_.resize(city.map.cells.size());
     // A timeline can change the items of a saved map without updating its
     // original cover bits. Rebuild those bits from the actual objects so
     // demolished buildings cannot leave sky-coloured holes in the ground.
@@ -206,8 +208,11 @@ void City::cover(const Placement& p, bool covered) {
         };
         if (p.def->covers) adjust(coverCounts_[i][q]);
         if (pavesAt(map, p, x, z, q)) adjust(pavementCounts_[i][q]);
+        if (p.def->covers && (p.def->tunnel || p.def->negHeight > 0)) adjust(excavationCounts_[i][q]);
         const auto bit = static_cast<std::uint16_t>(0x100u << q);
         const auto pavementBit = static_cast<std::uint8_t>(1u << q);
+        if (excavationCounts_[i][q]) excavationMask[i] |= pavementBit;
+        else excavationMask[i] &= static_cast<std::uint8_t>(~pavementBit);
         if (coverCounts_[i][q]) {
             map.cells[i].attributes |= bit;
             if (pavementCounts_[i][q]) pavedMask[i] |= pavementBit;

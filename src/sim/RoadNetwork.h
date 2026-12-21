@@ -206,6 +206,7 @@ private:
     /// Lanes of OpenCiM's tram termini that cross from one track to the other
     /// over the pieces behind: connect() gives them the height of those rails.
     std::vector<std::uint32_t> crossovers_;
+    std::unordered_set<std::uint32_t> tramAlternatives_; ///< stop sites given an alternative by connect(), on the other track
     std::vector<StopSite> stopSites_;
     std::unordered_map<std::uint32_t, std::pair<std::uint32_t, std::uint32_t>> itemLanes_;
     std::unordered_map<std::uint32_t, std::vector<std::uint32_t>> nativeSegments_;

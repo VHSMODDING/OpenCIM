@@ -13,11 +13,11 @@ OpenCiM reimplements the game engine and loads the cities, vehicles, textures an
 </p>
 
 <p align="center">
-  <strong>OpenCiM 0.9.0 for macOS, Windows and Linux</strong><br>
+  <strong>OpenCiM 0.9.1 for macOS, Windows and Linux</strong><br>
   <a href="https://github.com/VHSMODDING/OpenCIM/releases/latest"><strong>Download</strong></a> · <a href="#download-and-install">Install</a> · <a href="COMPATIBILITY.md">Compatibility notes</a>
 </p>
 
-> **Status: work in progress (0.9.0).** The game runs in its own interface, driven by its scripts: menus, sandbox games, every kind of line (bus, tram, metro, boat, helicopter), the building tools, saving, scenarios and the campaign, and the map editor. Campaign integration tests complete 45 route objectives, seven line-count objectives, ten cash-balance objectives and additional fleet, modernization and company objectives, including Berlin’s final passenger-and-balance objective. Native saved citizen and vehicle states are partially supported. This is not a complete replacement for the original game yet. See [What works](#what-works) for the current limits.
+> **Status: work in progress (0.9.1).** The game runs in its own interface, driven by its scripts: menus, sandbox games, every kind of line (bus, tram, metro, boat, helicopter), the building tools, saving, scenarios and the campaign, and the map editor. Campaign integration tests complete 45 route objectives, seven line-count objectives, ten cash-balance objectives and additional fleet, modernization and company objectives, including Berlin’s final passenger-and-balance objective. Native saved citizen and vehicle states are partially supported. This is not a complete replacement for the original game yet. See [What works](#what-works) for the current limits.
 
 ## About this project
 
@@ -49,12 +49,12 @@ The [development journal](port-project.md) records the work as it progresses.
 
 | Platform | Download | Status |
 |---|---|---|
-| macOS 15 Sequoia or later, Apple Silicon (M1 and later) | `OpenCiM-0.9.0-macOS-AppleSilicon.zip` | Tested on macOS Sequoia and an M1 Pro, with compatibility gaps |
-| Windows 10 and 11, 64-bit | `OpenCiM-0.9.0-Windows-x64.zip` | Built automatically, not yet tested on a Windows computer |
-| macOS 15 Sequoia or later, Intel | `OpenCiM-0.9.0-macOS-Intel.zip` | x86-64 build, tests and rendering verified under Rosetta |
-| Linux, SteamOS, Steam Deck | `OpenCiM-0.9.0-Linux-x64.tar.gz` | Linux build workflow configured; runtime verification pending |
+| macOS 15 Sequoia or later, Apple Silicon (M1 and later) | `OpenCiM-0.9.1-macOS-AppleSilicon.zip` | Tested on macOS Sequoia and an M1 Pro, with compatibility gaps |
+| Windows 10 and 11, 64-bit | `OpenCiM-0.9.1-Windows-x64.zip` | Built automatically, not yet tested on a Windows computer |
+| macOS 15 Sequoia or later, Intel | `OpenCiM-0.9.1-macOS-Intel.zip` | x86-64 build, tests and rendering verified under Rosetta |
+| Linux, SteamOS, Steam Deck | `OpenCiM-0.9.1-Linux-x64.tar.gz` | Linux build workflow configured; runtime verification pending |
 
-Version **0.9.0** is under active development. See [COMPATIBILITY.md](COMPATIBILITY.md) for tested features and known differences from the original.
+Version **0.9.1** is under active development. See [COMPATIBILITY.md](COMPATIBILITY.md) for tested features and known differences from the original.
 
 ## Requirements
 
@@ -71,7 +71,7 @@ Download the file for your system from the [latest release](https://github.com/V
 ### macOS
 
 1. Unzip the download and move `OpenCiM.app` to the *Applications* folder.
-2. Open OpenCiM. The official macOS 0.9.0 archives are Developer ID signed and notarised by Apple. macOS may ask for confirmation on first launch.
+2. Open OpenCiM. The official macOS 0.9.1 archives are Developer ID signed and notarised by Apple. macOS may ask for confirmation on first launch.
 
 ### Windows
 

@@ -1858,3 +1858,14 @@ Still open:
 - A station or ramp that joined existing tracks listed each replaced track twice (once in `addTrack`, once in `stationChildren`), crediting its price twice. Each track now appears once in the removal and price lists.
 - Extended the Berlin underground construction test to save and reload the new line while a train is moving, compare its unit positions to within 1 mm, speed and active cab, then verify continued travel and cab changes. The line travels more than 8 km in the first 600 s with passengers aboard.
 - Final validation: macOS application compiled, full unit suite passed, and all nine final metro/station tests passed. The broader vehicle/station selection also found an unrelated London decorative-pedestrian save/reload regression (762/1,233 strollers restored), which remains open outside this metro work.
+
+### 2026-12-21 - Paris terrain holes after the timeline
+
+- Reproduced large sky-coloured holes beside the avenues towards the edge of Paris after applying the timeline to 1980. The map still carried cover bits of removed buildings and roads. The previous approximate footprint calculation also disagreed with the game's quarter-cell geometry, particularly on diagonal pieces.
+- City loading now reconstructs the cover and paving masks using the same rotated `cellShape` and script grid extents as the construction tools. Overlapping cover and pavement owners are counted per quarter, so removing a tram track, prop or building cannot uncover another owner's ground. All ordinary terrain attributes and heights are retained. Existing maps and saves acquire the corrected coverage on loading, and construction and demolition use it during play.
+- A depth-tested terrain pass fills any remaining uncovered pixels under surface meshes (for example around a road added on uneven terrain by the timeline). Only pixels still at clear depth qualify. Excavations and the metro stairs retain their openings, and the extra pass skips underground views and chunks without eligible surfaces.
+- Compared reconstructed cover against the 49 installed maps: 41 were exactly identical; eight had 5,323 cells with differing cover, predominantly missing cover in the originals. In Paris, the visual comparison at the same camera angle and settings reduced pixels in the light blue sky-colour range from 14,737 to 89. The perimeter and outer avenues were also inspected at a closer distance. The macOS application builds, the unit suite passes, and seven installation tests pass (1,899 assertions), including the Paris timeline, overlap/removal, metro construction and reload, and access to platforms.
+
+### 2026-12-21 - OpenCiM 0.9.1
+
+- Native driver and autonomous vehicle restoration, closer zoom, tram and metro construction and turnarounds, positional vehicle audio, regional sirens, terrain coverage and additional scenario objectives. The release uses the existing signed and notarized macOS publishing workflow.

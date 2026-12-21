@@ -19,6 +19,7 @@
 #include "sim/WorldVehicles.h"
 
 #include <array>
+#include <deque>
 #include <map>
 #include <memory>
 #include <optional>
@@ -42,6 +43,8 @@ public:
         bool fixed = false;            ///< a piece that stands (rails, tracks, stops, what the player built), not a vehicle
         /// Doors or a loop of a vehicle's skeleton; Agent::frame picks a pose of it.
         std::shared_ptr<const VehicleAnimation> motion;
+        /// A model made here, not read from the game files: the crossover of a tram terminus.
+        std::shared_ptr<const ObjectMesh> mesh;
     };
 
     /// The city must outlive the simulation.
@@ -404,6 +407,17 @@ private:
     void restoreServices();
     WorldVehicles::Composition worldComposition(const std::vector<std::string>& names);
     void closeMonth();
+    /// The rails of the tram termini's crossovers (RoadNetwork::crossovers),
+    /// drawn along their lanes: over the slopes behind a dead end as well.
+    struct Crossover {
+        std::uint32_t lane = 0;
+        float signature = 0; ///< of the lane's heights: made again when they change
+        std::uint16_t kind = 0;
+        Vec3 origin;
+    };
+    std::vector<Crossover> crossovers_;
+    std::deque<ObjectDef> crossoverDefs_;
+    void crossoverAgents();
     void collectAgents();
     float density(float x, float z) const; ///< share of built ground around, 0 to 1
 

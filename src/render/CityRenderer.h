@@ -97,6 +97,7 @@ public:
         const WalkCycle* walk = nullptr;
         bool fixed = false; ///< stands still like the map's objects (rails, tracks, stops): culled as they are
         const VehicleAnimation* motion = nullptr; ///< poses of a vehicle's doors or loop, Agent::frame from 1
+        const ObjectMesh* mesh = nullptr;         ///< the model when it is not in the game files (def->meshPath names it)
     };
     /// Call after setCity(). What the kinds point to is only read here.
     void setAgentKinds(const std::vector<AgentKind>& kinds);
@@ -272,7 +273,7 @@ private:
     /// `mesh`: the main or the lighter one of `object`; `vertices`: its own, or a pose.
     void upload(GpuMesh& target, const ObjectMesh& object, const Mesh& mesh, const std::vector<Vertex>& vertices);
     std::vector<Part> loadParts(const GpuMesh& mesh, const std::string& meshPath, const ObjectDef* def, unsigned variation, bool tint = false);
-    void drawTerrain(const Camera& camera, const Frustum& frustum, RenderStats& stats);
+    void drawTerrain(const Camera& camera, const Frustum& frustum, RenderStats& stats, bool fillGaps = false);
     void drawWater(float seconds, bool underground, const Camera& camera, RenderStats& stats);
     /// Blocks dug out for the underground view, from the tunnels there are now.
     void updateDug();
@@ -390,7 +391,7 @@ private:
     GLuint instanceBuffer_ = 0;
 
     struct TerrainLod { GLsizei offset = 0, count = 0; };
-    struct Chunk { Vec3 center; float radius = 0; std::uint32_t x = 0, z = 0; bool relief = false; };
+    struct Chunk { Vec3 center; float radius = 0; std::uint32_t x = 0, z = 0; bool relief = false, gapSurface = false; };
     GLuint terrainVao_ = 0, terrainVertices_ = 0, terrainIndices_ = 0;
     std::array<TerrainLod, 3> terrainLods_;
     std::vector<Chunk> chunks_;

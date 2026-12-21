@@ -50,6 +50,8 @@ public:
     std::vector<Placement> placements;
     /// Per cell, the covered triangles that show paving instead of an object.
     std::vector<std::uint8_t> pavedMask;
+    /// Covered quarters intentionally open below the surface (ramps and stairs).
+    std::vector<std::uint8_t> excavationMask;
     /// Every area cover() changed, in order.
     std::vector<std::array<std::uint32_t, 4>> changedCells;
     std::size_t unresolved = 0; ///< items whose name is in no environment script
@@ -65,7 +67,7 @@ public:
 
 private:
     // Multiple overlapping objects may own the same covered quarter.
-    std::vector<std::array<std::uint16_t, 4>> coverCounts_, pavementCounts_;
+    std::vector<std::array<std::uint16_t, 4>> coverCounts_, pavementCounts_, excavationCounts_;
     City(GridMap m, ObjectCatalog c) : map(std::move(m)), catalog(std::move(c)) {}
     static City build(GridMap map, ObjectCatalog catalog, const Vfs& vfs, std::string_view mapPath);
 };

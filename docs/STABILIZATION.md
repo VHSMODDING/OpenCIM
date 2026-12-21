@@ -517,3 +517,14 @@ La compilation macOS, la suite unitaire et les neuf tests finaux du métro
 passent. Une vérification plus large relève encore une régression de
 sauvegarde des passants décoratifs à Londres (762 sur 1 233 rétablis).
 Ce défaut de reprise globale reste ouvert.
+
+### Terrain aux abords de Paris
+
+Les trous blancs ont été reproduits après l'application de la chronologie
+jusqu'en 1980. Le sol conservait les masques des objets disparus. Le masque
+est recalculé depuis les véritables empreintes des objets sur les 49 cartes,
+et les superpositions restent comptabilisées individuellement. Les petites
+lacunes restantes autour de certaines routes sont comblées au rendu seulement
+lorsque la profondeur est encore celle du ciel, en préservant les ouvertures
+souterraines. Les captures de la périphérie parisienne ont été comparées
+avant et après. La suite unitaire et sept tests d'installation passent.

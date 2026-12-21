@@ -7,7 +7,9 @@ They replace the look and the lanes of the original's tram dead ends
 originals lie, the end at -x)
 (metro/objects/tracks/{small,large,avenue}_deadend.object). Same rails as
 the original (the strip of metro/objects/tracks/tram.dds, 1.4 m wide, one
-texture length every 6 m) on both tracks to the end, and a crossover: from
+texture length every 6 m) on both tracks to the end, and the lane of a
+crossover (its rails are drawn by OpenCiM along the lane, Simulation's
+crossoverAgents, as it lies over the pieces behind, slopes included): from
 the end of the track coming in, back onto the other track, joining it at a
 lane node of the track piece before. The tram stops at the end, changes cab
 and leaves over the crossover (RoadNetwork's tram turns).
@@ -43,7 +45,6 @@ KINDS = {
 HALF_WIDTH = 0.7            # of a rail strip
 V_OUT, V_IN = -0.8125, -0.9375  # the strip's row in tram.dds
 U_METRES = 6.0              # one texture length
-LIFT = 0.03                 # the crossover over the straight rails
 END_MARGIN = 0.5            # where a tram stops before the end
 
 
@@ -103,14 +104,8 @@ def build(kind):
     # Both tracks to the end of the piece, as the original dead end.
     for z in (-h, h):
         strip([(-half, z), (0.0, z), (half, z)], 0.0, verts, idx)
-    # The crossover: an S from the end of the track coming in (+h) back to
-    # the other track (-h) at the join.
-    steps = 24
-    curve = []
-    for i in range(steps + 1):
-        t = i / steps
-        curve.append((half + (join - half) * t, h - 2 * h * smooth(t)))
-    strip(curve, LIFT, verts, idx)
+    # The crossover's rails are not in the model: OpenCiM draws them along
+    # its lane, which takes the height of the rails it crosses (slopes too).
 
     # Drawn with the end at +x; the original dead ends have it at -x (their
     # open side, the connection 0x40 turned as the mesh lies, at +x): half a turn.

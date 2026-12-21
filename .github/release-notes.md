@@ -1,12 +1,9 @@
-## OpenCiM 0.9.0
+## OpenCiM 0.9.1
 
-- Transport lines now have configurable operating hours.
-- Citizens persist throughout the game and across saves and reloads.
-- Improved night lighting, building windows, stained glass and vehicle lights.
-- Fixed tram track placement and improved metro track connections.
-- Improved line statistics, optional Line Statistics Plus integration and building catalogue search.
-- Improved save restoration and campaign objectives, with all 32 installed original save packages tested.
+- Improved restoration of original saves, including drivers, trains, boats and aircraft.
+- Improved tram and metro track construction, terminal turnarounds and vehicle distribution.
+- Positional vehicle and ticket sounds, with regional emergency sirens.
+- Closer camera zoom and corrected terrain rendering, including the white patches around Paris.
+- Additional campaign objectives and simulation fixes.
 
-The macOS archives are now Developer ID signed and notarized by Apple.
-
-Original save compatibility remains partial.
+macOS packages are signed and notarized.

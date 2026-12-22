@@ -2,7 +2,8 @@
 
 A version is done when its features have been tested with the real game files.
 
-The active completion checklist is in [Stabilisation before 1.0](docs/STABILIZATION.md).
+The [1.0.0 engine build](docs/RELEASE-1.0.0.md) includes [Content API v1](docs/MODDING.md).
+The [stabilisation log](docs/STABILIZATION.md) tracks remaining compatibility checks.
 
 - [x] **0.0.1 Foundation**: build system, game detection, archives, log, tests
 - [x] **0.0.2 Asset Explorer**: format parsers, file explorer, city viewer, command-line tool
@@ -60,6 +61,8 @@ The active completion checklist is in [Stabilisation before 1.0](docs/STABILIZAT
   - [x] A right click on the city lets go of what is selected
   - [x] Fires as in the original: buildings catch fire at the engine's rate, burn 120 s with the fire object's flames, sparks, smoke and crackling, fire engines of the era stand in the nearest streets, the news ticker and the year's count of fires
 - [ ] **1.0**: complete game, stable modding interface
+  - [x] Version the engine as 1.0.0 and document and test Content API v1
+  - [ ] Finish gameplay and platform validation and the remaining script compatibility work
 - [ ] **Later: free road building in the map editor**
   - [ ] Curved small roads: straight, curved and freehand modes, snapping to dead ends, saved in the map
   - [ ] Car lanes and pedestrians on curves

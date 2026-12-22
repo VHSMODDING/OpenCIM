@@ -4,6 +4,7 @@
 #include "formats/GridMap.h"
 
 #include <cstdint>
+#include <array>
 #include <functional>
 #include <optional>
 #include <string>
@@ -83,12 +84,23 @@ struct Timeline {
         std::function<std::pair<int, int>(const std::string& name, int rotation)> extent;
         /// The items `there` and `added` of the map.
         std::function<Meeting(const GridMap& map, std::uint32_t there, std::uint32_t added)> meet;
+        /// Whether the item `added` deletes `other` as it is created (FUN_100c1570).
+        /// May set the height of `other` first, as the engine settles it on the ground.
+        std::function<bool(GridMap& map, std::uint32_t added, std::uint32_t other)> clears;
+        /// Shapes and locks the ground under the new item (FUN_100e9730).
+        std::function<void(GridMap& map, std::uint32_t added)> fit;
+        /// How far round `added` clears() reaches, in cells.
+        std::function<int(const GridMap& map, std::uint32_t added)> reach;
     };
 
     /// Applies the changes of the days in [from, to] to the map, as the engine's
     /// applyChanges does (FUN_10105560 with mode 0). Saved lines keep their stops.
     /// Without rules, what is added takes nothing away.
     Report apply(GridMap& map, std::uint32_t from, std::uint32_t to, const Rules& rules = {}) const;
+    /// One stroke of the ground brush on the map (FUN_10101800 in mode 0), as
+    /// apply() does. Returns the cells it may have changed: x0, z0, x1, z1
+    /// (past the last), empty when none.
+    static std::array<std::uint32_t, 4> stroke(GridMap& map, const Action& stroke);
     /// The actions of the days in [from, to] in the order the engine applies them:
     /// day after day, each day's groups from the last, each group from its last action.
     std::vector<std::pair<std::uint32_t, const Action*>> ordered(std::uint32_t from, std::uint32_t to) const;

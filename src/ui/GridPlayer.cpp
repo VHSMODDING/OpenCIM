@@ -472,6 +472,7 @@ GridPlayer::Project GridPlayer::projectRails() const {
     if (!at) return p;
     MetroLayout::RoadTool tool;
     tool.road = MetroLayout::Road::Tram;
+    tool.variation = static_cast<int>(whole(*this, "toolType"));
     show(p, engine.grid()->simulation()->planRoad(start_ ? *start_ : *at, *at, tool));
     return p;
 }

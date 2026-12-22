@@ -1,0 +1,9 @@
+$toolbar = MAIN.$toolbar;
+$buildMenu = MAIN.$buildMenu;
+// Tram track variants, beside the original track and stop tools.
+$tramLeft = $buildMenu.addButton("tram", "rails-left", macro :: $toolbar.selectTool(GRIDMODE_LAY_TRAM_TRACK, 0, 21), 0, 0, false, "addons/opencim/ui/");
+$tramRight = $buildMenu.addButton("tram", "rails-right", macro :: $toolbar.selectTool(GRIDMODE_LAY_TRAM_TRACK, 0, 22), 0, 0, false, "addons/opencim/ui/");
+$tramGrass = $buildMenu.addButton("tram", "rails-grass", macro :: $toolbar.selectTool(GRIDMODE_LAY_TRAM_TRACK, 0, 20), 0, 0, false, "addons/opencim/ui/");
+MAIN.$ui.setTooltip($tramLeft, "Voie reservee au tram a gauche dans le sens du trace : remplace la voie automobile, conserve la largeur. Voitures a sens unique, raccordement tram aux deux voies. Arrets du cote reserve.", 0, 1);
+MAIN.$ui.setTooltip($tramRight, "Voie reservee au tram a droite dans le sens du trace : remplace la voie automobile, conserve la largeur. Voitures a sens unique, raccordement tram aux deux voies. Arrets du cote reserve.", 0, 1);
+MAIN.$ui.setTooltip($tramGrass, "Rails sur herbe : remplace les deux voies centrales des grandes routes. Les deux voies automobiles exterieures et les trottoirs restent en place. Arrets des deux cotes.", 0, 1);

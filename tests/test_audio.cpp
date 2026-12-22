@@ -3,6 +3,8 @@
 #include "audio/Mixer.h"
 #include "audio/Sirens.h"
 #include "audio/SpatialSound.h"
+#include "core/Paths.h"
+#include "vfs/Vfs.h"
 
 #include <doctest/doctest.h>
 
@@ -33,6 +35,23 @@ float after(Mixer& m, float seconds) {
 } // namespace
 
 TEST_SUITE("audio") {
+
+TEST_CASE("script loops continue at exact buffer boundaries and report seconds") {
+    Mixer mixer;
+    const auto sound = std::make_shared<const Bytes>(constantWav(0.25f, 1));
+    CHECK(Mixer::duration(sound) == 1.0);
+    const auto id = mixer.start(sound, 1, true);
+    REQUIRE(id != 0);
+    std::vector<float> out(Mixer::kRate * Mixer::kChannels);
+    mixer.render(out.data(), Mixer::kRate);
+    CHECK(mixer.position(id) == 0);
+    mixer.render(out.data(), Mixer::kRate / 4);
+    CHECK(mixer.playing(id));
+    CHECK(out.front() == doctest::Approx(0.25f).epsilon(0.01));
+    CHECK(mixer.position(id) == doctest::Approx(0.25));
+    mixer.stop(id);
+    CHECK(mixer.position(id) == 0);
+}
 
 TEST_CASE("sounds fade in, follow the volume and loop") {
     Mixer m;
@@ -83,7 +102,42 @@ TEST_CASE("ticket cues are spatial and a followed vehicle is heard once at any d
     CHECK_FALSE(spatialGains(close, {0, 60, 0}, {}, 0));
 }
 
-TEST_CASE("regional emergency sirens produce distinct seamless stereo loops") {
+TEST_CASE("a passing siren drops in pitch, with no shift for a passenger") {
+    const Vec3 velocity{18, 0, 0};
+    CHECK(sirenPitch(velocity, {80, 0, 0}, false) == doctest::Approx(1.05538).epsilon(0.001));
+    CHECK(sirenPitch(velocity, {0, 10, 0}, false) == 1);
+    CHECK(sirenPitch(velocity, {-80, 0, 0}, false) < 0.96f);
+    CHECK(sirenPitch(velocity, {80, 0, 0}, true) == 1);
+}
+
+TEST_CASE("each regional service has a playable loop with a loop guard") {
+    Vfs vfs;
+    vfs.mountDirectory(contentDir() / "opencim" / "sirens", "addons/opencim/sirens/");
+    CHECK(sirenLoopPath("custom", Visit::Police).empty());
+    CHECK(sirenLoopPath("france", Visit::None).empty());
+    for (const char* region : {"france", "england", "london", "newyork", "california", "usa",
+                               "germany", "germany2", "ulm", "netherlands", "austria", "finland", "russia", "japan"}) {
+        for (const Visit duty : {Visit::Police, Visit::Injury, Visit::Fire}) {
+            const auto path = sirenLoopPath(region, duty);
+            CAPTURE(path);
+            REQUIRE(vfs.exists(path));
+            const auto pcm = Mixer::decode(vfs.read(path));
+            REQUIRE(pcm);
+            REQUIRE(pcm->frames > Mixer::kRate / 2);
+            CHECK(pcm->samples.front() == pcm->samples.back());
+            double energy = 0;
+            float peak = 0;
+            for (float sample : pcm->samples) {
+                peak = std::max(peak, std::abs(sample));
+                energy += sample * sample;
+            }
+            CHECK(peak <= 0.73f);
+            CHECK(std::sqrt(energy / pcm->samples.size()) > 0.18);
+        }
+    }
+}
+
+TEST_CASE("fallback emergency sirens produce distinct seamless stereo loops") {
     CHECK_FALSE(emergencySiren("france", Visit::None));
     const auto french = emergencySiren("france", Visit::Police);
     REQUIRE(french);
@@ -95,13 +149,31 @@ TEST_CASE("regional emergency sirens produce distinct seamless stereo loops") {
             REQUIRE(pcm);
             CHECK(pcm->frames >= 4 * Mixer::kRate);
             CHECK(pcm->samples.size() == pcm->frames * Mixer::kChannels);
-            CHECK(pcm->samples.front() == 0);
-            CHECK(pcm->samples.back() == 0);
+            CHECK(pcm->samples.front() == pcm->samples.back());
+            // A ringing horn can be anywhere on its waveform at the wrap.
+            // Its slope must not jump more than it does inside the loop.
+            const float before = pcm->samples.back() - pcm->samples[pcm->samples.size() - 3];
+            const float afterWrap = pcm->samples[2] - pcm->samples[0];
+            float curvature = 0;
+            for (std::size_t i = 2; i + 2 < pcm->samples.size(); i += 2)
+                curvature = std::max(curvature, std::abs(pcm->samples[i - 2] - 2 * pcm->samples[i] + pcm->samples[i + 2]));
+            CHECK(std::abs(before - afterWrap) <= curvature + 0.001f);
             float peak = 0;
             for (float sample : pcm->samples) peak = std::max(peak, std::abs(sample));
-            CHECK(peak > 0.1f);
-            CHECK(peak < 0.5f);
+            CHECK(peak == doctest::Approx(0.72f));
+            double energy = 0;
+            bool finite = true, mono = true;
+            for (std::size_t i = 0; i < pcm->frames; ++i) {
+                finite &= std::isfinite(pcm->samples[i * 2]);
+                mono &= pcm->samples[i * 2] == pcm->samples[i * 2 + 1];
+                energy += pcm->samples[i * 2] * pcm->samples[i * 2];
+            }
+            CHECK(finite);
+            CHECK(mono);
+            CHECK(std::sqrt(energy / static_cast<double>(pcm->frames)) > 0.25);
         }
+        CHECK(emergencySiren(region, Visit::Police)->samples != emergencySiren(region, Visit::Injury)->samples);
+        CHECK(emergencySiren(region, Visit::Injury)->samples != emergencySiren(region, Visit::Fire)->samples);
     }
     CHECK(french->samples != emergencySiren("france", Visit::Fire)->samples);
     CHECK(french->samples != emergencySiren("newyork", Visit::Police)->samples);
@@ -113,6 +185,40 @@ TEST_CASE("regional emergency sirens produce distinct seamless stereo loops") {
     CHECK(mixer.playing(voice));
     mixer.stop(voice);
     CHECK_FALSE(mixer.playing(voice));
+}
+
+TEST_CASE("French fallback tones keep their notes, cadence and ambulance pause") {
+    // Measure the fundamental in the rendered waveform, independently of the
+    // synthesizer's harmonic recipe and phase at the start of the buffer.
+    const auto power = [](const Mixer::Pcm& pcm, float start, float seconds, float hz) {
+        double real = 0, imaginary = 0;
+        const auto first = static_cast<std::size_t>(start * Mixer::kRate);
+        const auto count = static_cast<std::size_t>(seconds * Mixer::kRate);
+        for (std::size_t i = 0; i < count; ++i) {
+            const double phase = 2.0 * kPi * hz * static_cast<double>(i) / Mixer::kRate;
+            const float sample = pcm.samples[(first + i) * 2];
+            real += sample * std::cos(phase);
+            imaginary += sample * std::sin(phase);
+        }
+        return (real * real + imaginary * imaginary) / static_cast<double>(count * count);
+    };
+    for (const Visit duty : {Visit::Police, Visit::Fire}) {
+        const auto pcm = emergencySiren("france", duty);
+        const float high = duty == Visit::Police ? 580.0f : 488.0f;
+        const float halfPeriod = duty == Visit::Police ? 30.0f / 55 : 30.0f / 27;
+        CHECK(power(*pcm, 0.12f, 0.25f, 435) > 0.02);
+        CHECK(power(*pcm, 0.12f, 0.25f, high) < 0.001);
+        CHECK(power(*pcm, halfPeriod + 0.12f, 0.25f, high) > 0.02);
+        CHECK(power(*pcm, halfPeriod + 0.12f, 0.25f, 435) < 0.001);
+    }
+    const auto ambulance = emergencySiren("france", Visit::Injury);
+    CHECK(power(*ambulance, 0.1f, 0.25f, 420) > 0.02);
+    CHECK(power(*ambulance, 0.6f, 0.25f, 516) > 0.02);
+    CHECK(power(*ambulance, 1.1f, 0.25f, 420) > 0.02);
+    // Quiet for the latter half of each three-second phrase, then restarts.
+    for (std::size_t i = 2 * Mixer::kRate; i < 3 * Mixer::kRate; ++i)
+        REQUIRE(std::abs(ambulance->samples[i * 2]) < 0.0001f);
+    CHECK(power(*ambulance, 3.1f, 0.25f, 420) > 0.02);
 }
 
 }

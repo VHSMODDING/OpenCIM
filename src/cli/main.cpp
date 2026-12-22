@@ -37,6 +37,7 @@
 #include <numeric>
 #include <optional>
 #include <set>
+#include <tuple>
 #include <string>
 #include <vector>
 
@@ -91,6 +92,13 @@ Usage: opencim-cli [--game DIR] [--verbose] COMMAND
   timeline [MAP] [YEAR]
                      apply the timeline of a map (every map without MAP) up to
                      1 January of YEAR (2020), and report what its actions found
+  timeline-check BASE VANILLA [N]
+                     apply the timeline of BASE up to the day the original game
+                     saved VANILLA (a later map of the same city) and list the
+                     differences, N of them in detail
+  timeline-game MAP FROM TO [list]
+                     grow the city from day FROM to day TO as during a game and
+                     compare it with the city loaded on day TO
   scripts [TEXT]     parse every game script whose path contains TEXT, report failures
   walks MAP...       check the passengers of saved games against the walking distances of the engine
   jobs MAP...        compare who has a job in saved games and in OpenCiM
@@ -875,6 +883,133 @@ int timeline(const Vfs& vfs, const std::string& only, int year) {
     return status;
 }
 
+/// Compare what OpenCiM makes of BASE and its timeline with VANILLA, a map the
+/// original game saved later from the same city (a scenario's map): the items
+/// each has that the other has not, by kind, and the ground.
+int timelineCheck(const Vfs& vfs, const std::string& base, const std::string& vanilla, int detail) {
+    const Timeline mine = Timeline::parse(vfs.read(stripExtension(base) + ".timeline"));
+    const Timeline theirs = Timeline::parse(vfs.read(stripExtension(vanilla) + ".timeline"));
+    // As a game starts there: the timeline, then the roads mended (City::load).
+    const City city = City::load(vfs, base, theirs.savedDay);
+    const GridMap& map = city.map;
+    const GridMap want = GridMap::parse(vfs.read(vanilla));
+    const ObjectCatalog& catalog = city.catalog;
+    std::printf("%s days %u to %u\n", base.c_str(), mine.savedDay + 1, theirs.savedDay);
+    using Key = std::tuple<std::string, int, int, int, int>;
+    const auto keys = [](const GridMap& m) {
+        std::map<Key, int> k;
+        for (const GridMap::Item& i : m.items) ++k[{m.names[i.name], i.x, i.z, i.height, i.rotation & 3}];
+        return k;
+    };
+    if (detail < 0) { // every item of both, for study: side name x z height rotation flags type w l
+        for (const auto* m : {&map, &want})
+            for (const GridMap::Item& i : m->items) {
+                const ObjectDef* d = catalog.find(m->names[i.name]);
+                std::printf("%c\t%s\t%d\t%d\t%d\t%d\t%u\t%s\t%d\t%d\t%d\n", m == &map ? 'O' : 'V', m->names[i.name].c_str(), i.x, i.z, i.height, i.rotation & 3,
+                            i.flags, d ? d->type.c_str() : "?", d ? d->gridWidth : 1, d ? d->gridLength : 1, d && d->optional);
+            }
+        if (map.width == want.width && map.depth == want.depth)
+            for (std::size_t c = 0; c < map.cells.size(); ++c)
+                if (map.cells[c].height != want.cells[c].height || map.cells[c].attributes != want.cells[c].attributes)
+                    std::printf("C\t%zu\t%zu\t%d\t%d\t%x\t%x\n", c % map.width, c / map.width, map.cells[c].height, want.cells[c].height, map.cells[c].attributes,
+                                want.cells[c].attributes);
+        return 0;
+    }
+    const auto a = keys(map), b = keys(want);
+    std::map<std::string, std::pair<int, int>> byKind; // kind: (OpenCiM only, vanilla only)
+    std::vector<std::string> lines;
+    const auto kind = [&](const std::string& name) {
+        const ObjectDef* d = catalog.find(name);
+        if (!d) return std::string("?");
+        return d->type + (d->optional ? " (optional)" : "");
+    };
+    const auto note = [&](const Key& k, int n, bool ours) {
+        auto& [o, v] = byKind[kind(std::get<0>(k))];
+        (ours ? o : v) += n;
+        if (static_cast<int>(lines.size()) < detail)
+            lines.push_back(std::string(ours ? "  OpenCiM only: " : "  vanilla only: ") + std::get<0>(k) + " " + std::to_string(std::get<1>(k)) + "," +
+                            std::to_string(std::get<2>(k)) + " h" + std::to_string(std::get<3>(k)) + " r" + std::to_string(std::get<4>(k)) + " x" +
+                            std::to_string(n));
+    };
+    for (const auto& [k, n] : a) {
+        const auto it = b.find(k);
+        const int other = it == b.end() ? 0 : it->second;
+        if (n > other) note(k, n - other, true);
+    }
+    for (const auto& [k, n] : b) {
+        const auto it = a.find(k);
+        const int other = it == a.end() ? 0 : it->second;
+        if (n > other) note(k, n - other, false);
+    }
+    std::printf("  %zu items here, %zu in %s\n", map.items.size(), want.items.size(), vanilla.c_str());
+    for (const auto& [k, n] : byKind) std::printf("  %-40s OpenCiM only %6d, vanilla only %6d\n", k.c_str(), n.first, n.second);
+    if (map.width == want.width && map.depth == want.depth) {
+        std::size_t height = 0, cover = 0, surface = 0;
+        for (std::size_t i = 0; i < map.cells.size(); ++i) {
+            height += map.cells[i].height != want.cells[i].height;
+            cover += map.cells[i].coverMask() != want.cells[i].coverMask();
+            surface += (map.cells[i].attributes & 0x3f) != (want.cells[i].attributes & 0x3f);
+        }
+        std::printf("  cells: %zu heights, %zu covers, %zu surfaces differ\n", height, cover, surface);
+    }
+    for (const std::string& l : lines) std::puts(l.c_str());
+    return 0;
+}
+
+/// The city growing day after day during a game (Simulation::applyTimeline)
+/// against the same city loaded on the last day (City::load): what differs.
+int timelineGame(const Vfs& vfs, const std::string& base, std::uint32_t from, std::uint32_t to, bool list) {
+    const Timeline timeline = Timeline::parse(vfs.read(stripExtension(base) + ".timeline"));
+    City city = City::load(vfs, base, from);
+    Simulation sim(vfs, city, Simulation::Options{1, 0, false});
+    Simulation::TimelineReport total;
+    const auto t0 = std::chrono::steady_clock::now();
+    for (std::uint32_t day = from + 1; day <= to; ++day) {
+        if (!timeline.changes(day, day)) continue;
+        const auto r = sim.applyTimeline(timeline, day, &city);
+        sim.settleGround(city);
+        total.added += r.added, total.removed += r.removed, total.strokes += r.strokes, total.leftOut += r.leftOut, total.missing += r.missing;
+        total.valued += r.valued, total.skipped += r.skipped;
+    }
+    const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+    std::printf("%s days %u to %u during a game: %zu added, %zu removed, %zu strokes, %zu values, %zu left out, %zu not found, %zu skipped, %.1f s\n",
+                base.c_str(), from + 1, to, total.added, total.removed, total.strokes, total.valued, total.leftOut, total.missing, total.skipped, seconds);
+    const GridMap played = sim.saveMap();
+    const City loaded = City::load(vfs, base, to);
+    using Key = std::tuple<std::string, int, int, int, int>;
+    const auto keys = [](const GridMap& m) {
+        std::map<Key, int> k;
+        for (const GridMap::Item& i : m.items) ++k[{m.names[i.name], i.x, i.z, i.height, i.rotation & 3}];
+        return k;
+    };
+    const auto a = keys(played), b = keys(loaded.map);
+    std::map<std::string, std::pair<int, int>> byKind;
+    std::vector<std::string> lines;
+    const auto kind = [&](const std::string& name) {
+        const ObjectDef* d = city.catalog.find(name);
+        return d ? d->type + (d->optional ? " (optional)" : "") : std::string("?");
+    };
+    for (const auto& [k, n] : a)
+        if (const int o = b.contains(k) ? b.at(k) : 0; n > o) {
+            byKind[kind(std::get<0>(k))].first += n - o;
+            if (list) lines.push_back("  game only: " + std::get<0>(k) + " " + std::to_string(std::get<1>(k)) + "," + std::to_string(std::get<2>(k)) + " h" + std::to_string(std::get<3>(k)));
+        }
+    for (const auto& [k, n] : b)
+        if (const int o = a.contains(k) ? a.at(k) : 0; n > o) {
+            byKind[kind(std::get<0>(k))].second += n - o;
+            if (list) lines.push_back("  load only: " + std::get<0>(k) + " " + std::to_string(std::get<1>(k)) + "," + std::to_string(std::get<2>(k)) + " h" + std::to_string(std::get<3>(k)));
+        }
+    for (const auto& [k, n] : byKind) std::printf("  %-40s game only %6d, load only %6d\n", k.c_str(), n.first, n.second);
+    std::size_t height = 0, attributes = 0;
+    for (std::size_t i = 0; i < city.map.cells.size() && i < loaded.map.cells.size(); ++i) {
+        height += city.map.cells[i].height != loaded.map.cells[i].height;
+        attributes += (city.map.cells[i].attributes & 0x303f) != (loaded.map.cells[i].attributes & 0x303f);
+    }
+    std::printf("  cells: %zu heights, %zu ground attributes differ\n", height, attributes);
+    for (const std::string& l : lines) std::puts(l.c_str());
+    return 0;
+}
+
 int minimap(const Vfs& vfs, const std::string& path, const std::string& out, std::uint32_t mode, int seconds) {
     const City city = City::load(vfs, path);
     Simulation sim(vfs, city);
@@ -1082,6 +1217,11 @@ int run(std::vector<std::string> args) {
     }
     if (command == "line" && args.size() > 4) return buildLine(vfs, args);
     if (command == "timeline") return timeline(vfs, args.size() > 1 ? args[1] : std::string(), args.size() > 2 ? std::atoi(args[2].c_str()) : 2020);
+    if (command == "timeline-game" && args.size() > 3)
+        return timelineGame(vfs, args[1], static_cast<std::uint32_t>(std::stoul(args[2])), static_cast<std::uint32_t>(std::stoul(args[3])),
+                            args.size() > 4 && args[4] == "list");
+    if (command == "timeline-check" && args.size() > 2)
+        return timelineCheck(vfs, args[1], args[2], args.size() > 3 ? std::atoi(args[3].c_str()) : 0);
     if (command == "minimap" && args.size() > 2)
         return minimap(vfs, args[1], args[2], args.size() > 3 ? static_cast<std::uint32_t>(std::stoul(args[3], nullptr, 0)) : 0,
                        args.size() > 4 ? std::atoi(args[4].c_str()) : 0);

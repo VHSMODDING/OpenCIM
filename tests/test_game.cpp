@@ -9,6 +9,7 @@
 #include "game/ParticleEffect.h"
 #include "game/RealisticCity.h"
 #include "game/Terrain.h"
+#include "game/VehicleAnimation.h"
 #include "script/Parser.h"
 #include "ui/Clock.h"
 #include "ui/UpdateCheck.h"
@@ -215,6 +216,37 @@ TEST_CASE("a synthetic city is assembled from its scripts") {
     city.cover(ramp, false);
     CHECK(city.excavationMask[3 * 16 + 3] == 0);
     CHECK(city.groundHeight(10, 10) == doctest::Approx(6));
+}
+
+TEST_CASE("forest trees leave covered construction clear while retaining saved item indices") {
+    synthetic::TempDir dir;
+    const std::string mesh = asText(synthetic::object());
+    dir.write("metro.gs", synthetic::archive({
+        {"maps/town.grid", asText(synthetic::grid(16, 16, {"tree", "deck"},
+            {{0, 0, 3, 3}, {0, 0, 10, 10}, {0, 0, 8, 3},
+             {1, 1, 2, 2}, {1, 0, 8, 2, 4096}}))},
+        {"maps/town.scenario", "$locationSetup = \"metro/places/test\";"},
+        {"places/test/location.script", "$envsets = [ \"metro/env/a.script\" ];"},
+        {"env/a.script", "$g.loadGridObject(\"tree\", \"metro/objects/tree.object\");\n"
+                         "$g.loadGridObject(\"deck\", \"metro/objects/deck.object\");"},
+        {"scripts/environment.script", "// empty"},
+        {"objects/tree.object", mesh},
+        {"objects/tree.script", "this.type = GRID_ITEM_TREE; this.height = 5; this.flags = GRID_ITEM_OPTIONAL;"},
+        {"objects/deck.object", mesh},
+        {"objects/deck.script", "this.type = GRID_ITEM_BUILDING; this.width = 2; this.length = 4; "
+                                "this.flags = GRID_ITEM_COVER | GRID_ITEM_ENABLE_BASE;"},
+    }));
+    Vfs vfs;
+    REQUIRE(vfs.mountGame(dir.path) == 1);
+    const City city = City::load(vfs, "metro/maps/town.grid");
+    REQUIRE(city.map.items.size() == 5);
+    REQUIRE(city.placements.size() == 4);
+    // The rotated deck displaces the first tree. Clear land and the tree
+    // beneath the elevated deck remain; references still name saved items.
+    CHECK(city.placements[0].item == 1);
+    CHECK(city.placements[1].item == 2);
+    CHECK(city.placements[2].item == 3);
+    CHECK(city.placements[3].item == 4);
 }
 
 TEST_CASE("maps get their names from the game texts") {
@@ -591,4 +623,26 @@ TEST_CASE("the main menu's update bar compares versions and speaks the player's 
     CHECK(menu.find("opencim_update_label($updateText, MAIN.$language, $updateButton, $updateCredit);") != std::string::npos);
     CHECK(menu.find("Open Cities In Motion by VHSModding") != std::string::npos);
     CHECK(menu.find("$updateBar") < menu.find("$menuArea = new_control"));
+}
+
+TEST_CASE("rotor metadata keeps two independent shafts in model space") {
+    const std::string source = R"(
+        this.getMaterial("test assembly");
+        m.setShader("effects/propeller.shader");
+        m.setShaderParams(0, quat(1, 2, 3, 4));
+        m.setShaderParams(1, quat(-2, 0, 0, 1));
+        m.setShaderParams(2, quat(0, 4, -2, 1));
+        // m.setShaderParams(3, quat(0, 0, 1, 0));
+    )";
+    CHECK_FALSE(RotorRig::parse(source));
+    CHECK_FALSE(RotorRig::parse(source + "m.setShaderParams(3, quat(0,0,0,1));"));
+    CHECK_FALSE(RotorRig::parse(source + "m.setShaderParams(3, quat(0,nan,0,1));"));
+    CHECK_FALSE(RotorRig::parse(source + "this.getMaterial(0); m.setShaderParams(3, quat(0,1,0,1));"));
+    const auto rig = RotorRig::parse(source + "m.setShaderParams(3, quat(0, 1, 1, 1));");
+    REQUIRE(rig);
+    CHECK(rig->material == "test assembly");
+    CHECK(rig->shafts[0].pivot.x == -1);
+    CHECK(rig->shafts[0].axis.x == 1);
+    CHECK(length(rig->shafts[1].axis) == doctest::Approx(1));
+    CHECK(rig->shafts[0].radiansPerSecond > rig->shafts[1].radiansPerSecond);
 }

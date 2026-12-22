@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Checks against a real, legally installed copy of the game. Nothing is copied
 // from it. Set OPENCIM_GAME_DIR when Steam is not in its usual place.
+#include "Synthetic.h"
+#include "audio/Mixer.h"
+#include "audio/SpatialSound.h"
 #include "core/Paths.h"
 #include "core/Text.h"
 #include "formats/ObjectMesh.h"
@@ -100,6 +103,97 @@ TEST_CASE("Paris terrain coverage follows the buildings and roads of its timelin
     const GridMap saved = GridMap::parse(modern.map.write());
     CHECK(saved.cell(752, 306).coverMask() == 0);
     CHECK(saved.cell(830, 18).coverMask() == 15);
+}
+
+TEST_CASE("helicopter rotor groups are distinct from the passenger doors") {
+    const auto* vfs = game();
+    if (!vfs) return;
+    int count = 0;
+    for (const auto& [key, file] : vfs->files()) {
+        if (!key.ends_with(".script") || key.find("heli") == std::string::npos) continue;
+        const auto path = stripExtension(file.path) + ".object";
+        if (!vfs->exists(path)) continue;
+        const auto script = vfs->readText(key);
+        if (script.find("propeller.shader") == std::string::npos) continue;
+        CAPTURE(key);
+        const auto rig = RotorRig::parse(script);
+        REQUIRE(rig);
+        const auto model = ObjectMesh::parse(vfs->read(path));
+        std::array<float, 2> radius{};
+        for (const auto& part : model.mesh.subMeshes) {
+            if (part.material != rig->material) continue;
+            for (auto i = part.firstIndex; i < part.firstIndex + part.indexCount; ++i) {
+                const auto& vertex = model.mesh.vertices.at(model.mesh.indices.at(i));
+                const auto group = (vertex.color & 255) > 127 ? 1u : 0u;
+                const auto& shaft = rig->shafts[group];
+                radius[group] = std::max(radius[group], length(cross(vertex.position - shaft.pivot, shaft.axis)));
+            }
+        }
+        CHECK(radius[0] > 0.1f);
+        CHECK(radius[1] > 0.1f);
+        ++count;
+    }
+    MESSAGE(count << " helicopter rotor assemblies");
+    CHECK(count >= 3);
+}
+
+TEST_CASE("live water profiles survive a timeline and a map save") {
+    const auto* vfs = game();
+    if (!vfs) return;
+    auto city = City::load(*vfs, "metro/maps/berlin.grid");
+    Simulation sim(*vfs, city, Simulation::Options{1, 0, false});
+    const auto& cells = city.map.cells;
+    const auto it = std::find_if(cells.begin(), cells.end(), [](const auto& cell) { return cell.water(); });
+    REQUIRE(it != cells.end());
+    const auto index = static_cast<std::size_t>(it - cells.begin());
+    const auto kind = city.map.waterKind(index) == GridMap::WaterKind::Lake ? GridMap::WaterKind::Sea : GridMap::WaterKind::Lake;
+    Timeline::Action action;
+    action.type = Timeline::WaterProfile;
+    action.item.x = static_cast<std::int16_t>(index % city.map.width);
+    action.item.z = static_cast<std::int16_t>(index / city.map.width);
+    action.value = static_cast<std::uint32_t>(kind);
+    Timeline timeline;
+    const auto day = city.day + 1;
+    timeline.days.push_back({day, {{true, {}, {action}}}});
+    const auto report = sim.applyTimeline(Timeline::parse(timeline.write()), day, &city);
+    CHECK(report.skipped == 0);
+    CHECK(report.strokes == 1);
+    CHECK_FALSE(city.changedCells.empty());
+    CHECK(city.map.waterKind(index) == kind);
+    const auto saved = GridMap::parse(sim.saveMap().write());
+    CHECK(saved.waterKind(index) == kind);
+}
+
+TEST_CASE("building loops use spatial audio and survive a city save") {
+    const auto* vfs = game();
+    if (!vfs) return;
+    const auto city = City::load(*vfs, "metro/maps/berlin.grid");
+    Simulation sim(*vfs, city, Simulation::Options{1, 0, false});
+    std::unordered_set<std::uint32_t> ids;
+    std::unordered_set<std::string> paths;
+    for (const auto& emitter : sim.buildingSounds()) {
+        REQUIRE(emitter.sound);
+        CHECK(ids.insert(emitter.item).second);
+        const auto& sound = *emitter.sound;
+        const auto gains = spatialGains(sound, emitter.position, emitter.position, 0);
+        REQUIRE(gains);
+        CHECK(gains->left == doctest::Approx(gains->right));
+        CHECK_FALSE(spatialGains(sound, emitter.position, emitter.position + Vec3{400, 0, 0}, 0));
+        if (paths.insert(sound.path).second) {
+            CAPTURE(sound.path);
+            REQUIRE(vfs->exists(sound.path));
+            const auto pcm = Mixer::decode(vfs->read(sound.path));
+            REQUIRE(pcm);
+            CHECK(pcm->frames > 0);
+        }
+    }
+    REQUIRE(paths.size() >= 2);
+    const auto saved = GridMap::parse(sim.saveMap().write());
+    const auto restoredCity = City::fromMap(*vfs, saved, ObjectCatalog::forMap(*vfs, city.path), city.path);
+    Simulation restored(*vfs, restoredCity, Simulation::Options{1, 0, false});
+    CHECK(restored.buildingSounds().size() == ids.size());
+    for (const auto& emitter : restored.buildingSounds()) CHECK(paths.contains(emitter.sound->path));
+    MESSAGE(ids.size() << " building sources, " << paths.size() << " different sounds");
 }
 
 TEST_CASE("amusement rides contain continuously animated geometry") {
@@ -511,7 +605,26 @@ TEST_CASE("native campaign citizen identities and idle schedules are loaded from
             REQUIRE(driver.motion);
             CHECK(driver.motion->speed == doctest::Approx(city.map.nativeVehicles[record.vehicle - 1].speed * city.map.cellSize));
         }
+        REQUIRE(resumedMap.passengers.size() == saved.passengers.size());
+        std::unordered_map<std::uint32_t, const SavedPassenger*> resumedRiders;
+        for (const auto& rider : resumedMap.passengers) REQUIRE(resumedRiders.emplace(rider.ride.citizen, &rider).second);
         for (const auto& passenger : saved.passengers) {
+            const auto found = resumedRiders.find(passenger.ride.citizen);
+            REQUIRE(found != resumedRiders.end());
+            const auto& rider = *found->second;
+            CHECK(rider.vehicle == passenger.vehicle);
+            CHECK(rider.line == passenger.line);
+            CHECK(rider.stop == passenger.stop);
+            CHECK(rider.destination == passenger.destination);
+            CHECK(rider.pendingArrival == passenger.pendingArrival);
+            CHECK(rider.since == doctest::Approx(passenger.since));
+            CHECK(rider.ride.plan == passenger.ride.plan);
+            REQUIRE(rider.rest.size() == passenger.rest.size());
+            for (std::size_t leg = 0; leg < passenger.rest.size(); ++leg) {
+                CHECK(rider.rest[leg].line == passenger.rest[leg].line);
+                CHECK(rider.rest[leg].from == passenger.rest[leg].from);
+                CHECK(rider.rest[leg].to == passenger.rest[leg].to);
+            }
             const auto& record = city.map.nativeCitizens[passenger.ride.citizen];
             CHECK((record.flags & 0xf0) == 0x30);
             CHECK((passenger.vehicle != Transit::kNone) == (record.lineVehicle != 0));
@@ -2258,6 +2371,7 @@ TEST_CASE("with services traffic the emergency services come to an accident and 
             Seen& s = seen[a.id];
             longest = std::max(longest, a.age);
             s.cleared |= a.cleared;
+            if (a.cleared) CHECK(s.arrived >= 0);
             for (const auto& u : a.units) {
                 using Unit = Simulation::Accident::Unit;
                 s.ambulance |= u.duty == Visit::Injury;
@@ -2345,6 +2459,34 @@ TEST_CASE("a saved game takes its accidents up again: wrecks, debris and the ser
         REQUIRE(ready);
         GridMap map = GridMap::parse(simulation.saveMap().write());
         REQUIRE(map.accidents);
+        if (services) {
+            // A delayed response must not clear a crash, including after reload.
+            for (const bool waiting : {false, true}) {
+                GridMap delayed = map;
+                for (auto& a : delayed.accidents->accidents) {
+                    a.age = 600;
+                    if (waiting) {
+                        for (auto& u : a.units) {
+                            u.car = SavedAccidents::kNone;
+                            u.phase = Unit::Waiting;
+                            u.after = 10;
+                        }
+                    }
+                }
+                const City delayedCity = City::fromMap(*vfs, std::move(delayed), ObjectCatalog::forMap(*vfs, city.path), city.path);
+                Simulation late(*vfs, delayedCity, options);
+                late.setFires(false);
+                for (int i = 0; i < 20; ++i) late.update(0.05f);
+                REQUIRE(late.accidents().size() == simulation.accidents().size());
+                for (const auto& a : late.accidents()) {
+                    CHECK_FALSE(a.cleared);
+                    for (const auto id : a.wrecks) {
+                        REQUIRE(late.traffic().find(id));
+                        CHECK(late.traffic().find(id)->kept);
+                    }
+                }
+            }
+        }
         const City again = City::fromMap(*vfs, std::move(map), ObjectCatalog::forMap(*vfs, city.path), city.path);
         Simulation resumed(*vfs, again, options);
         resumed.setFires(false);
@@ -4636,6 +4778,17 @@ TEST_CASE("a Berlin campaign objective completes after building a working bus li
     CHECK(checkpoint.lines.back().active);
     REQUIRE(packaged.exists("checkpoint/level.scenario"));
     CHECK(packaged.readText("checkpoint/level.scenario").find("s01_task02") != std::string::npos);
+    // Exercise both script callbacks on isolated objectives after the real checkpoint.
+    const auto balance = eval("MAIN.$playerData.$scenarioData.$money").toInt();
+    REQUIRE(engine.act(R"(run:MAIN.$scenariopanel.hide();
+        MAIN.$scenario.$scenario.$objectives[98761] = map ["status", 0, "rewardCash", 12300, "rewardReputation", 0];
+        MAIN.$scenario.$scenario.$objectives[98762] = map ["status", 0, "rewardCash", 12300, "rewardReputation", 0];
+        MAIN.$scenario.objectiveFailed(98761);)"));
+    CHECK(eval(R"(MAIN.$scenario.$scenario.$objectives[98761]["status"])").toInt() == 2);
+    CHECK(eval("MAIN.$playerData.$scenarioData.$money").toInt() == balance);
+    REQUIRE(engine.act("run:MAIN.$scenario.objectiveCompleted(98762);"));
+    CHECK(eval(R"(MAIN.$scenario.$scenario.$objectives[98762]["status"])").toInt() == 1);
+    CHECK(eval("MAIN.$playerData.$scenarioData.$money").toInt() == balance + 12300);
     for (const auto& error : engine.interpreter().errors()) FAIL_CHECK(error);
 
     ui::UiEngine resumed(*vfs, user);
@@ -4687,6 +4840,19 @@ TEST_CASE("a Berlin campaign objective completes after building a working bus li
     CHECK(resumed.grid()->city()->path.find("scenario02") != std::string::npos);
     for (const auto& error : resumed.interpreter().errors()) FAIL_CHECK(error);
     std::filesystem::remove_all(user);
+}
+
+TEST_CASE("a native harbour resumes every independent vessel before the first tick") {
+    const auto* vfs = game();
+    if (!vfs) return;
+    for (const auto& [path, expected] : {std::pair{"metro/maps/scenario01/map.grid", 7u},
+                                        std::pair{"addons/usa/maps/usa02/map.grid", 10u}}) {
+        if (!vfs->exists(path)) continue;
+        CAPTURE(std::string(path));
+        const auto city = City::load(*vfs, path);
+        Simulation simulation(*vfs, city, Simulation::Options{1, 0, false});
+        CHECK(simulation.world().count(WorldVehicles::Kind::Boat) == expected);
+    }
 }
 
 TEST_CASE("native autonomous vehicles and private drivers resume across the installed campaign maps") {
@@ -4879,7 +5045,8 @@ TEST_CASE("native autonomous vehicles and private drivers resume across the inst
 TEST_CASE("original saved campaign packages resume through the load game menu") {
     Vfs* vfs = game();
     if (!vfs) return;
-    const auto user = std::filesystem::temp_directory_path() / "opencim-test-original-packages";
+    synthetic::TempDir workspace;
+    const auto user = workspace.path / "profile";
     std::size_t loadedPackages = 0, nativeAircraft = 0, restoredAircraft = 0;
     std::vector<std::string> bases;
     for (const auto& [key, entry] : vfs->files())
@@ -6208,6 +6375,12 @@ TEST_CASE("native Helsinki boats remain on their recorded journeys after saving 
             }
             CHECK(overlaps(boats, 6.0f) == 0);
         }
+        for (const auto& vessel : world.vehicles()) {
+            if (vessel.kind != WorldVehicles::Kind::Boat) continue;
+            const auto location = world.middle(vessel);
+            MESSAGE("remaining " << vessel.id << " at " << location.x << "," << location.z << " wait " << vessel.wait
+                << " speed " << vessel.speed << " progress " << vessel.s << "/" << vessel.end);
+        }
         CHECK(world.count(WorldVehicles::Kind::Boat) == 0);
     }
 }
@@ -6300,7 +6473,9 @@ TEST_CASE("vehicles do not run through each other") {
         // each other where waterways cross. Left: a few boats that stand
         // across each other's way, where one has to pass.
         CHECK(road * 1000 < roadSamples);
-        CHECK(rails <= 2);
+        // A stopped freight train must be clear of the entire passing
+        // consist, including wagons swinging out on the London curve.
+        CHECK(rails == 0);
         CHECK(water <= 12);
     }
 }
@@ -6734,3 +6909,71 @@ TEST_CASE("the Paris TTS tram goes on sale in 1980 rather than 1920") {
 }
 
 TEST_SUITE_END();
+
+TEST_CASE("native trams and their trailers open separate doors on both sides" * doctest::test_suite("installation")) {
+    const Vfs* vfs = game();
+    if (!vfs) return;
+    const auto catalog = ObjectCatalog::forLocation(*vfs, "metro/locations/germany");
+    int checked = 0, trailers = 0;
+    for (const auto& [name, def] : catalog.all()) {
+        if (def.transport != 1 && def.transport != 7 && def.trailerTransport != 1 && def.trailerTransport != 7) continue;
+        if (def.doorTimes.openLen == 0) continue;
+        INFO(name);
+        const auto motion = VehicleAnimation::load(*vfs, def);
+        REQUIRE(motion);
+        REQUIRE(motion->sets == 2);
+        CHECK(motion->side[0] == -motion->side[1]);
+        CHECK(motion->side[0] != 0);
+        REQUIRE(motion->frameCount() == 25);
+        const auto& mesh = motion->mesh.mesh;
+        std::array<double, 2> movement{};
+        for (int set = 0; set < 2; ++set) {
+            const auto& open = motion->frames[VehicleAnimation::openFrame(set) - 1];
+            REQUIRE(open.size() == mesh.vertices.size());
+            double wrong = 0;
+            for (std::size_t i = 0; i < open.size(); ++i) {
+                const float d = length(open[i].position - mesh.vertices[i].position);
+                REQUIRE(std::isfinite(d));
+                if (mesh.vertices[i].position.x * motion->side[set] > 0) movement[set] += d;
+                else wrong += d;
+            }
+            CHECK(movement[set] > 0.1);
+            CHECK(wrong < 0.05);
+        }
+        // Mirrored apertures open by the same amount, without moving the
+        // opposite doors or the cab, roof and running gear along with them.
+        if (motion->adaptedTramDoors) CHECK(movement[0] == doctest::Approx(movement[1]).epsilon(0.01));
+        for (const auto& part : mesh.subMeshes) {
+            CHECK(part.firstIndex + part.indexCount <= mesh.indices.size());
+            CHECK(part.firstVertex + part.vertexCount <= mesh.vertices.size());
+        }
+        for (const auto i : mesh.indices) REQUIRE(i < mesh.vertices.size());
+        if (name == "tram-01") {
+            // Its original inner wall hid the new left opening even when
+            // the door leaf itself moved. Both complete apertures must clear.
+            const auto blocked = [&](const std::vector<Vertex>& pose, float z, int side) {
+                for (std::size_t t = 0; t + 2 < mesh.indices.size(); t += 3) {
+                    const Vec3 a = pose[mesh.indices[t]].position;
+                    const Vec3 b = pose[mesh.indices[t + 1]].position;
+                    const Vec3 c = pose[mesh.indices[t + 2]].position;
+                    const float det = (b.y-a.y)*(c.z-a.z) - (b.z-a.z)*(c.y-a.y);
+                    if (std::abs(det) < 1e-8f) continue;
+                    const float u = ((1.3f-a.y)*(c.z-a.z) - (z-a.z)*(c.y-a.y)) / det;
+                    const float v = ((b.y-a.y)*(z-a.z) - (b.z-a.z)*(1.3f-a.y)) / det;
+                    if (u >= 0 && v >= 0 && u+v <= 1 && (a.x+(b.x-a.x)*u+(c.x-a.x)*v)*side > 0.5f) return true;
+                }
+                return false;
+            };
+            for (int set = 0; set < 2; ++set)
+                for (float z : {-2.5f, 2.5f}) {
+                    CHECK(blocked(mesh.vertices, z, motion->side[set]));
+                    CHECK_FALSE(blocked(motion->frames[VehicleAnimation::openFrame(set)-1], z, motion->side[set]));
+                }
+        }
+        ++checked;
+        trailers += def.trailerTransport == 1 || def.trailerTransport == 7;
+    }
+    CHECK(checked >= 14);
+    CHECK(trailers > 0);
+    MESSAGE(checked << " tram models, including " << trailers << " trailers");
+}

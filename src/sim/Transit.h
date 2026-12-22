@@ -146,6 +146,8 @@ public:
         std::vector<Passenger> aboard;
         bool failing = false;        ///< breaks down at the next stop
         float broken = 0;            ///< seconds until it is repaired
+        std::size_t stopsSinceLaunch = 0;
+        float dispatchWait = 0;
 
     };
     /// From one stop of a line to the next.
@@ -167,6 +169,7 @@ public:
         struct Use { std::size_t carried = 0; double waited = 0; };
         std::map<std::uint32_t, Use> use;
         std::vector<Hop> hops;
+        std::uint32_t shuttleSection = kNone; ///< shared section where the service reverses
         std::vector<Vehicle> vehicles;
         std::size_t carried = 0;
         double waited = 0; ///< seconds, all passengers together
@@ -396,7 +399,7 @@ private:
     /// Seconds a vehicle takes round the line, and between two of its stops.
     float loop(const Line& line) const;
     void withdraw(Vehicle& vehicle, Traffic& traffic);
-    void stand(Line& line, Vehicle& vehicle, float seconds, Traffic& traffic);
+    void stand(Line& line, Vehicle& vehicle, float seconds, Traffic& traffic, bool relief);
     /// Tells those who wait for a line that does not serve them any more.
     void disappoint(const Line& line);
 

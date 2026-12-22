@@ -646,3 +646,111 @@ Le défaut de débit du test intensif à vingt-quatre trams reste ouvert. Les
 seuils ne sont pas abaissés et aucun correctif expérimental de circulation
 n'est conservé. La préparation des archives ne vaut pas validation d'une
 publication ; les résultats de la suite complète sont consignés dans le relevé.
+
+### Tramways aux terminus de Berlin
+
+Après la 0.9.5, le tram annonce le changement de voie en fonction de sa
+distance de freinage. Il s'arrête en retrait si une voiture occupe encore
+le passage. Après trois secondes d'attente, il cesse de renouveler sa demande
+de priorité pour laisser sortir la file. Le contrôle de place reste actif.
+Le calcul des points occupés après changement de cabine est partagé entre
+les contrôles des véhicules voisins.
+
+Test d'installation à Berlin, 12 lignes et 24 trams pendant 1 200 secondes
+simulées, avec les fichiers du jeu et les seuils d'origine :
+
+| Mesure | Avant | Après | Critère |
+| --- | ---: | ---: | ---: |
+| Distance minimale par tram | 2 028,49 m | 2 831,14 m | > 2 500 m |
+| Secondes avec chevauchement détecté | 0 | 0 | 0 |
+| Vitesse moyenne des voitures | 13,37 m/s | 13,15 m/s | > 10 m/s |
+| Observations de voitures arrêtées depuis plus de 30 s | 2,08 % | 1,35 % | < 5 % |
+
+Le test échantillonne les positions chaque seconde. Un test unitaire distinct
+vérifie qu'une voiture arrêtée au-delà de la future cabine empêche le départ,
+puis que le tram rejoint son arrêt lorsque la voie se dégage.
+
+### Débordement des wagons à Londres
+
+À la seconde 595 du contrôle de Londres, deux unités de trains de marchandises
+se trouvaient à 1,44 m sur une courbe. Le calcul du dégagement vérifie aussi
+les wagons au pas suivant devant une rame immobilisée. Il laisse les rames
+déjà trop proches dans une sauvegarde se dégager.
+
+Sur les 600 secondes du test, aucun chevauchement relevé dans les groupes
+trains et avions ou bateaux à Berlin (scénario 1), Amsterdam et Londres.
+Les mesures routières restent non nulles (18 sur 66 282, 15 sur 50 372 et
+27 sur 133 232 respectivement), sous la limite de 1 pour 1 000. Le test
+de reprise des trains sur cinq sauvegardes passe ses 570 assertions.
+
+### Validation locale du 22 décembre 2026 après les corrections de navigation
+
+Le code reste en développement après la 0.9.5. Le relevé historique de la
+0.9.5 décrit une révision antérieure. Aucune publication 1.0 n'a été effectuée.
+
+- Sur Apple Silicon, la suite stricte avec `OPENCIM_REQUIRE_INSTALLATION=ON`
+  passe 182 tests unitaires (204 691 assertions) et 124 tests d'installation
+  (2 340 732 assertions) en 2 532 s. Aucun message de prérequis manquant.
+  Les filtres de chaque suite excluent les cas de l'autre suite.
+- Les 32 paquets de campagne se chargent par le menu. Le test de reprise
+  directe retrouve 25 631 conducteurs, 30 arrivées garées, 16 411 véhicules
+  stationnés, 407 trains, 301 bateaux et 51 avions. Les 407 trains conservent
+  les segments enregistrés devant eux. La couverture se limite à ces fichiers.
+- À Amsterdam, les douze bateaux dépassent chacun 1 000 m pendant chacun des
+  deux intervalles de 600 s avant et après sauvegarde. Aucun contact mesuré.
+  Les détours tiennent compte des réservations du bateau d'identifiant zéro.
+- Une sortie peut être connectée mais inaccessible à la coque. La reprise
+  essaie les sorties proches et conserve un itinéraire enregistré complet
+  lorsque la position actuelle est valide. Le moteur vérifie l'espace occupé
+  pendant le déplacement et peut chercher un détour. À Helsinki, les 55 bateaux
+  de chacune des deux sauvegardes sortent en 240 s, sans chevauchement aux
+  instants contrôlés. Le bateau de tête finit de sortir pendant que le suivant
+  laisse la poupe dégager le passage.
+- Après un changement de hauteur du terrain, les objets optionnels sont de
+  nouveau contrôlés contre leurs voisins. Les cinq conflits d'arbres avec
+  tunnels ou rampes ont disparu. Aucune paire en conflit impliquant un objet
+  ajouté en 1980 sur les quatre cartes testées.
+- Les 182 tests unitaires passent aussi avec le binaire Intel sous Rosetta.
+  Les deux archives macOS locales ont été extraites, leurs signatures ad hoc
+  vérifiées et leur contenu comparé au dossier source. Le rendu de Berlin
+  à midi et 23 h a été examiné sur ces deux versions à 110 m. Une vue à 320 m
+  a aussi été examinée sur Apple Silicon pendant la préparation. La compilation
+  croisée Windows x64 réussit avec des avertissements.
+- Le [contrat v1](MODDING.md) couvre les chemins, la priorité des fichiers,
+  les correctifs conditionnels et la découverte des scripts. Les paquets
+  intègrent le guide et la documentation des formats. Le contrôle de
+  l'installation CMake est décrit dans [CONTRIBUTING.md](../CONTRIBUTING.md).
+
+Restent ouverts la validation en jeu de tous les objectifs, des échecs et
+récompenses, les autres sauvegardes, les vérifications visuelles des véhicules,
+vitraux et extensions, les essais sur les systèmes cibles réels, la couverture
+des fonctions de script et la validation des paquets officiels.
+
+### Moteur 1.0.0 du 22 décembre 2026
+
+La version locale passe directement de 0.9.5 à 1.0.0. La suite stricte du
+binaire 1.0.0 passe 182 tests unitaires et 124 tests d'installation sur
+Apple Silicon, soit 2 545 543 assertions en 2 433 secondes. Les 182 tests
+unitaires passent sous Rosetta. Le contrôle des accidents qui avait échoué
+sur une révision intermédiaire passe dans cette suite. Les contrôles ouverts
+en tête de ce document restent suivis séparément du numéro de version.
+Voir le [relevé de validation](RELEASE-1.0.0.md).
+
+## Contrôle local du 22 décembre 2026 après les ajouts audio et véhicules
+
+Les 184 tests unitaires et 127 tests sur installation passent sur Apple Silicon
+en 1 352 secondes. Les 184 tests unitaires passent aussi sous Rosetta.
+
+- Les huit modèles d’hélicoptères passent les contrôles géométriques. Les
+  captures montrent les pales en mouvement sur deux configurations.
+- Les captures à midi et à 23 h couvrent les phares d’une berline, les
+  lanternes et les vitres de cabine d’une locomotive à vapeur.
+- Berlin conserve ses 14 sources sonores de bâtiments après sauvegarde.
+  Quatre fichiers distincts sont décodés. Les boucles audio des scripts
+  reprennent même si la lecture se termine exactement en fin de tampon.
+- Deux cartes de campagne conservent les passagers, leurs correspondances
+  et leurs temps d’attente après import, sauvegarde et reprise.
+- La campagne de Berlin atteint 128 arrivées et passe à la ville suivante.
+  Deux objectifs de test vérifient séparément les effets de l’échec et
+  de la réussite sur la trésorerie. La validation de tous les objectifs
+  en conditions de jeu reste ouverte.

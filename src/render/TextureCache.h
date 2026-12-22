@@ -34,8 +34,9 @@ public:
     /// R: sign pixels only; cached once, independent of animation time.
     GLuint signMask(const std::string& diffuse, const std::string& emission, SignProfile profile);
     /// Bright glass islands in a building's specular map, with a stable seed
-    /// shared by each connected pane. The result is cached, or zero on failure.
-    GLuint buildingWindows(const std::string& specular, int threshold = 155);
+    /// shared by each connected pane. Stained glass stores filtered colour
+    /// instead of the seed. The result is cached, or zero on failure.
+    GLuint buildingWindows(const std::string& specular, int threshold = 155, bool stained = false);
     /// Shared sampler for terrain materials; preserves mipmaps and anisotropy.
     GLuint array(const std::vector<std::string>& paths);
     const Texture& white() const { return white_; }

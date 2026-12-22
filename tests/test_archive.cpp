@@ -80,6 +80,41 @@ TEST_CASE("paths are normalised and cannot escape") {
     CHECK(vfs.files().size() == 1);
 }
 
+TEST_CASE("loose files and generated content reject invalid mount paths") {
+    synthetic::TempDir dir;
+    dir.write("value.txt", "hidden");
+    Vfs vfs;
+    vfs.mountDirectory(dir.path, "mods/../");
+    CHECK(vfs.files().empty());
+    CHECK_FALSE(vfs.exists("../different"));
+    CHECK_FALSE(vfs.exists("/"));
+    CHECK_THROWS_AS(vfs.mountMemory("../file", Bytes{}), FormatError);
+}
+
+TEST_CASE("content API v1 resolves overrides in filename and layer order") {
+    synthetic::TempDir dir;
+    const auto layer = [&](const char* path, const char* value) {
+        dir.write(path, synthetic::archive({{"city/value.txt", value}}, Mount::Complete, "addons/"));
+    };
+    layer("data/z.gs", "last base");
+    layer("data/a.gs", "first base");
+    const auto check = [&](const char* expected) {
+        Vfs vfs;
+        vfs.mountGame(dir.path / "data", dir.path / "content");
+        CHECK(vfs.readText("/Addons/City/Value.txt") == expected);
+    };
+    check("last base");
+    layer("data/addons/b.gs", "addon");
+    check("addon");
+    dir.write("data/addons/city/value.txt", "loose");
+    check("loose");
+    layer("content/a.gs", "bundled");
+    check("bundled");
+    dir.write("content/city/patch.txt", "");
+    dir.write("content/city/value.txt", "patch");
+    check("patch");
+}
+
 TEST_CASE("the last mount wins and loose add-ons are read") {
     synthetic::TempDir dir;
     dir.write("base.gs", synthetic::archive({{"mod/value.txt", "original"}, {"mod/kept.txt", "kept"}}, Mount::Complete, "addons/"));

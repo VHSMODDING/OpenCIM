@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "vfs/Vfs.h"
+#include "game/TramRoads.h"
 
 #include "core/Log.h"
 #include "core/Text.h"
@@ -63,9 +64,12 @@ void Vfs::mountDirectory(const fs::path& dir, std::string_view mountPoint) {
         if (!it->is_regular_file(fileEc)) continue;
         File f;
         f.path = std::string(mountPoint) + it->path().lexically_relative(dir).generic_string();
+        const std::string key = normalise(f.path);
+        if (key.empty()) continue;
         f.size = it->file_size(fileEc);
+        if (fileEc) continue;
         f.loose = it->path();
-        files_[normalise(f.path)] = std::move(f);
+        files_[key] = std::move(f);
     }
 }
 
@@ -118,22 +122,36 @@ std::size_t Vfs::mountGame(const fs::path& dataDir, const fs::path& content) {
         mounted += archives;
         log::info("OpenCiM content: " + std::to_string(archives) + " archives and the folders of " + content.string());
     }
+    if (!content.empty()) mountTramRoads(*this);
     log::info("mounted " + std::to_string(mounted) + " archives, " + std::to_string(files_.size()) + " files");
     return mounted;
 }
 
 const Vfs::File* Vfs::find(std::string_view path) const {
-    const auto it = files_.find(normalise(path));
+    const std::string key = normalise(path);
+    if (key.empty()) return nullptr;
+    const auto it = files_.find(key);
     return it == files_.end() ? nullptr : &it->second;
 }
 
 Bytes Vfs::read(const File& file) const {
+    if (file.memory) return *file.memory;
     if (file.archive) return file.archive->read(file.archive->entries()[file.entry]);
     std::ifstream in(file.loose, std::ios::binary);
     Bytes data(static_cast<std::size_t>(file.size));
     if (!in || !in.read(reinterpret_cast<char*>(data.data()), static_cast<std::streamsize>(data.size())))
         throw FormatError("cannot read " + file.loose.string());
     return data;
+}
+
+void Vfs::mountMemory(std::string path, Bytes data) {
+    const std::string key = normalise(path);
+    if (key.empty()) throw FormatError("unsafe generated file path");
+    File file;
+    file.path = std::move(path);
+    file.size = data.size();
+    file.memory = std::make_shared<const Bytes>(std::move(data));
+    files_[key] = std::move(file);
 }
 
 Bytes Vfs::read(std::string_view path) const {

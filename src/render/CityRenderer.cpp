@@ -31,7 +31,8 @@ constexpr const char* kGroundTextures[] = {
 static_assert(std::size(kGroundTextures) == CityRenderer::kGroundTextureCount);
 
 bool cathedralModel(const std::string& identity) {
-    return identity.find("cathedral") != std::string::npos ||
+    return identity.find("/church/church") != std::string::npos ||
+           identity.find("cathedral") != std::string::npos ||
            identity.find("notre") != std::string::npos || identity.find("st_isaacs") != std::string::npos;
 }
 
@@ -496,6 +497,12 @@ flat out vec4 vOverlay;
 flat out vec3 vOrigin;
 flat out float vLights;
 uniform float uTime;
+uniform bool uRotors;
+uniform vec4 uHub0, uHub1;
+uniform vec3 uAxis0, uAxis1;
+vec3 aroundAxis(vec3 v, vec3 axis, float c, float s) {
+    return v*c + cross(axis, v)*s + axis*dot(axis, v)*(1.0-c);
+}
 uniform float uSway; // trees: 1 sways them as the original's trees.shader, more in a storm
 void main() {
     vTint = iTint;
@@ -509,6 +516,16 @@ void main() {
     float cp = cos(iScalePitch.z), sp = sin(iScalePitch.z);
     mat3 turn = mat3(c, 0.0, -s, 0.0, 1.0, 0.0, s, 0.0, c) * mat3(1.0, 0.0, 0.0, 0.0, cp, sp, 0.0, -sp, cp);
     vec3 pos = aPosition;
+    if (uRotors) {
+        bool second = aVertexColour.r > 0.5;
+        vec4 hub = second ? uHub1 : uHub0;
+        vec3 axis = second ? uAxis1 : uAxis0;
+        float angle = hub.w * uTime;
+        float co = cos(angle), si = sin(angle);
+        pos = hub.xyz + aroundAxis(pos - hub.xyz, axis, co, si);
+        vLocal = pos;
+        vLocalNormal = aroundAxis(aNormal, axis, co, si);
+    }
     if (uSway > 0.0) {
         // metro/shaders/trees/alter.vertex: the higher, the more it moves.
         vec3 at = pos + iPositionYaw.xyz;
@@ -519,7 +536,7 @@ void main() {
         pos += offset * y;
     }
     vPosition = turn * (pos * vec3(iScalePitch.x, 1.0, iScalePitch.y)) + iPositionYaw.xyz;
-    vNormal = turn * aNormal;
+    vNormal = turn * vLocalNormal;
     vUv = aUv;
     vUv2 = aUv2;
     vSignAnimation = 1.0 - aVertexColour.r;
@@ -798,16 +815,25 @@ void main() {
     // The pane under this point, unfiltered: grainy glass in green, the
     // middle of the pane in the texture in blue and alpha (buildingWindows).
     vec4 pane = vec4(0.0);
+    vec3 stained = vec3(0.0);
     if (uWindows) {
-        glass = texture(uWindowMask, uv).r * (1.0 - smoothstep(0.35, 0.65, abs(flatNormal.y)));
-        ivec2 maskSize = textureSize(uWindowMask, 0);
-        pane = texelFetch(uWindowMask, clamp(ivec2(fract(uv) * vec2(maskSize)), ivec2(0), maskSize - 1), 0);
-        // Filtered coverage outside an island has no pane ID. Do not let
-        // that background choose a different light state around a dark pane.
-        glass *= step(0.5, pane.r);
-        // Inferred glass can be lighter than the old fixed luminance cutoff.
-        // Attenuate frames smoothly instead of cutting holes out of the pane.
-        if (pane.g > 0.5) glass *= mix(1.0, 0.45, smoothstep(0.18, 0.55, dot(texel.rgb, vec3(0.299, 0.587, 0.114))));
+        vec4 mask = texture(uWindowMask, uv);
+        float vertical = 1.0 - smoothstep(0.35, 0.65, abs(flatNormal.y));
+        glass = mask.r * vertical;
+        if (uCathedral) {
+            // The filtered colour already includes coverage at the stone edges.
+            stained = mask.gba * vertical;
+            color.rgb = color.rgb * (1.0 - 0.32 * glass) + stained * 0.17;
+        } else {
+            ivec2 maskSize = textureSize(uWindowMask, 0);
+            pane = texelFetch(uWindowMask, clamp(ivec2(fract(uv) * vec2(maskSize)), ivec2(0), maskSize - 1), 0);
+            // Filtered coverage outside an island has no pane ID. Do not let
+            // that background choose a different light state around a dark pane.
+            glass *= step(0.5, pane.r);
+            // Inferred glass can be lighter than the old fixed luminance cutoff.
+            // Attenuate frames smoothly instead of cutting holes out of the pane.
+            if (pane.g > 0.5) glass *= mix(1.0, 0.45, smoothstep(0.18, 0.55, dot(texel.rgb, vec3(0.299, 0.587, 0.114))));
+        }
         // Some night assets include bright interior details in the diffuse
         // image itself. During daylight, subdue those lit panes as glass.
         float interior = smoothstep(0.015, 0.16, max(emission.r, max(emission.g, emission.b)));
@@ -917,58 +943,16 @@ void main() {
             lit = mix(lit, neonEmission(signColour, uv), sign);
         }
         lit += beacon * beaconFlash * 2.8;
-        if (uWindows && ((uMaps & 4) == 0 || uCathedral) && uDarkness > 0.0 && glass > 0.0) {
+        if (uWindows && uCathedral) {
+            float transmission = smoothstep(0.02, 0.40, dot(texel.rgb, vec3(0.299, 0.587, 0.114)));
+            lit += stained * uDarkness * (0.32 + 0.54 * transmission);
+        } else if (uWindows && (uMaps & 4) == 0 && uDarkness > 0.0 && glass > 0.0) {
             // The connected pane ID is constant over the entire window.
             // Reconstructing a world-space room from UV derivatives made
             // individual pixels cross room boundaries and split lit panes.
             float lit_ = windowOn;
             vec3 lamp = mix(vec3(1.0, 0.65, 0.29), vec3(0.94, 0.91, 0.77), hash12(room + 2.7));
             lamp = mix(lamp, partyColour, party);
-            if (uCathedral) {
-                // Large coloured medallions and narrow leaded borders give
-                // each window an organised pattern. The smaller glass pieces
-                // vary within that pattern rather than changing colour at random.
-                vec2 design = fract(uv) * vec2(115.0, 130.0);
-                vec2 centre = pane.ba * vec2(115.0, 130.0);
-                vec2 motif = design - centre;
-                float band = abs(fract(motif.y / 3.6 + 0.5) - 0.5) * 3.6;
-                float oval = length(vec2(motif.x * 0.8, band));
-                float medallion = 1.0 - smoothstep(1.05, 1.25, oval);
-                float rim = smoothstep(0.92, 1.04, oval) * (1.0 - smoothstep(1.28, 1.4, oval));
-                float centreLight = 1.0 - smoothstep(0.25, 0.64, oval);
-                vec3 cobalt = vec3(0.20, 0.38, 0.70);
-                vec3 ruby = vec3(0.85, 0.18, 0.12);
-                vec3 gold = vec3(1.0, 0.66, 0.22);
-                vec3 ivory = vec3(1.0, 0.91, 0.69);
-                float alternate = mod(floor(motif.y / 3.6 + 0.5), 2.0);
-                vec3 stained = mix(cobalt, ruby, medallion);
-                stained = mix(stained, gold, rim);
-                stained = mix(stained, mix(ivory, vec3(0.30, 0.73, 0.39), alternate * 0.65), centreLight);
-
-                vec2 tile = floor(design), point = fract(design);
-                float nearest = 100.0, second = 100.0;
-                vec2 piece = vec2(0.0);
-                for (int y = -1; y <= 1; ++y) for (int x = -1; x <= 1; ++x) {
-                    vec2 cell = tile + vec2(x, y);
-                    vec2 seed = vec2(x, y) + 0.2 + 0.6 * vec2(hash12(cell), hash12(cell + 47.3));
-                    float distance_ = length(seed - point);
-                    if (distance_ < nearest) {
-                        second = nearest;
-                        nearest = distance_;
-                        piece = cell;
-                    } else second = min(second, distance_);
-                }
-                float footprint = max(length(dFdx(design)), length(dFdy(design)));
-                float seam = smoothstep(0.025, 0.075, second - nearest);
-                float variation = 0.82 + 0.34 * hash12(piece + 12.7);
-                // Filter both colour and leadwork when smaller than a pixel.
-                // This keeps the windows stable as the camera pulls away.
-                float distant = smoothstep(0.3, 1.1, footprint);
-                stained = mix(stained * variation, stained, distant);
-                seam = mix(seam, 0.84, distant);
-                float transmission = dot(texel.rgb, vec3(0.299, 0.587, 0.114));
-                lamp = stained * (0.24 + 0.76 * seam) * transmission * 3.7;
-            }
             // Retain the texture's frame and shading instead of painting solid squares.
             float detail = 0.72 + 0.85 * dot(texel.rgb, vec3(0.299, 0.587, 0.114));
             lit += lamp * glass * lit_ * uDarkness * detail;
@@ -2489,10 +2473,17 @@ std::vector<CityRenderer::Part> CityRenderer::loadParts(const GpuMesh& mesh, con
     Material replacement;
     if (!variation.empty() && vfs_.exists(variation)) replacement = Material::parse(vfs_.read(variation));
 
+    std::shared_ptr<const RotorRig> rotors;
+    if (def && (def->transport == 4 || def->name == meshPath)) {
+        const auto script = stripExtension(meshPath) + ".script";
+        if (vfs_.exists(script))
+            if (auto rig = RotorRig::parse(vfs_.readText(script))) rotors = std::make_shared<RotorRig>(std::move(*rig));
+    }
     std::vector<Part> parts;
     for (const SubMesh& s : mesh.subMeshes) {
         if (!s.indexCount) continue;
         Part part;
+        if (rotors && s.material == rotors->material) part.rotors = rotors;
         part.first = s.firstIndex;
         part.count = static_cast<GLsizei>(s.indexCount);
         part.diffuse = part.occlusion = textures_.white().id;
@@ -3332,7 +3323,11 @@ void CityRenderer::setAgentKinds(const std::vector<AgentKind>& kinds) {
             } else {
                 if (kind.mesh && !meshes_.contains(path) && !kind.mesh->mesh.indices.empty())
                     upload(meshes_[path], *kind.mesh, kind.mesh->mesh, kind.mesh->mesh.vertices);
-                b.mesh = loadMesh(path);
+                if (kind.motion && kind.motion->adaptedTramDoors) {
+                    auto& g = meshes_[path + "#tram-doors-rest"];
+                    if (!g.vao) upload(g, kind.motion->mesh, kind.motion->mesh.mesh, kind.motion->mesh.mesh.vertices);
+                    b.mesh = &g;
+                } else b.mesh = loadMesh(path);
                 if (b.mesh) b.parts = loadParts(*b.mesh, path, kind.def, 0);
                 configureStreetLamp(b, kind.def);
                 if (b.emergencyVehicle && b.mesh) configureEmergencyVehicle(b, path);
@@ -3791,11 +3786,11 @@ void CityRenderer::cull(const View& view, RenderStats& stats) {
                 if (i.y < -1e5f) continue;
                 // Underground, of what moves: tunnel pieces and what is clearly below the ground.
                 if (view.underground && b.agents && !b.tunnel && i.y > surface(i.x, i.z) - 2) continue;
-                // Above, what lies under the ground or the river bed is not
-                // drawn: the ground hides it on land, but through the water a
-                // tunnel or a station's box would show. Ramps reach the surface
-                // and are kept.
-                if (!view.underground && (b.tunnel || b.agents) && i.y < lid(i.x, i.z) - 2.5f &&
+                // Keep static tunnel interiors: they are visible through the
+                // excavated portal even when their entire bounds are buried.
+                // Terrain and the river bed provide their depth occlusion.
+                // Moving agents below the surface can still be omitted.
+                if (!view.underground && b.agents && !b.tunnel && i.y < lid(i.x, i.z) - 2.5f &&
                     (b.agents || i.y + b.mesh->boundsMax.y < lid(i.x, i.z) - 0.25f))
                     continue;
                 Vec3 center;
@@ -3848,11 +3843,23 @@ bool CityRenderer::shadowsUsable(const Camera& camera, float needed, const Rende
     return needed * 2 > shadowReach_ && length(camera.target - shadowCentre_) + needed <= shadowReach_;
 }
 
-void CityRenderer::drawCasters(RenderStats& stats) {
+static void setRotors(const Shader& shader, const RotorRig* rig) {
+    shader.set("uRotors", rig ? 1 : 0);
+    if (!rig) return;
+    for (std::size_t i = 0; i < 2; ++i) {
+        const auto& shaft = rig->shafts[i];
+        const Vec3 p = shaft.pivot;
+        shader.set(i ? "uHub1" : "uHub0", p.x, p.y, p.z, shaft.radiansPerSecond);
+        shader.set(i ? "uAxis1" : "uAxis0", shaft.axis);
+    }
+}
+
+void CityRenderer::drawCasters(RenderStats& stats, float seconds) {
     glViewport(0, 0, shadowSize_, shadowSize_);
     glEnable(GL_POLYGON_OFFSET_FILL);
     glPolygonOffset(1.5f, 2);
     shadowShader_.use();
+    shadowShader_.set("uTime", seconds);
     shadowShader_.set("uViewProjection", shadowMatrix_);
     shadowShader_.set("uDiffuse", 0);
     shadowShader_.set("uSeason", 0.0f, 0.0f, shadowBare_, 0.0f);
@@ -3863,6 +3870,7 @@ void CityRenderer::drawCasters(RenderStats& stats) {
         for (const Part& part : b.parts) {
             if (part.pass != Part::Pass::Opaque) continue;
             if (part.alphaTest) bindTexture(0, part.diffuse);
+            setRotors(shadowShader_, part.rotors.get());
             shadowShader_.set("uTree", part.seasonalLeaves && !part.winterCanopy ? 1 : 0);
             shadowShader_.set("uTinted", part.tinted ? 1 : 0);
             shadowShader_.set("uAlphaTest", part.alphaTest ? 1 : 0);
@@ -3958,7 +3966,7 @@ void CityRenderer::updateSurfaceMap(const Camera& camera, RenderStats& stats) {
     glEnable(GL_DEPTH_TEST);
 }
 
-GLuint CityRenderer::updateShadows(const Camera& camera, const RenderOptions& options, RenderStats& stats) {
+GLuint CityRenderer::updateShadows(const Camera& camera, const RenderOptions& options, RenderStats& stats, float seconds) {
     if (options.shadowSize != shadowSize_) resizeShadows(options.shadowSize);
     if (!mapShadows_.target || !(options.objects || options.agents)) return 0;
 
@@ -3999,7 +4007,7 @@ GLuint CityRenderer::updateShadows(const Camera& camera, const RenderOptions& op
         cull(view, unused);
         gl::BindFramebuffer(GL_FRAMEBUFFER, mapShadows_.target);
         glClear(GL_DEPTH_BUFFER_BIT);
-        drawCasters(stats);
+        drawCasters(stats, seconds);
         stats.shadowsRedrawn = true;
     }
 
@@ -4014,7 +4022,7 @@ GLuint CityRenderer::updateShadows(const Camera& camera, const RenderOptions& op
     gl::BindFramebuffer(GL_DRAW_FRAMEBUFFER, liveShadows_.target);
     gl::BlitFramebuffer(0, 0, shadowSize_, shadowSize_, 0, 0, shadowSize_, shadowSize_, GL_DEPTH_BUFFER_BIT, GL_NEAREST);
     gl::BindFramebuffer(GL_FRAMEBUFFER, liveShadows_.target);
-    drawCasters(stats);
+    drawCasters(stats, seconds);
     return liveShadows_.texture;
 }
 
@@ -4127,7 +4135,7 @@ void CityRenderer::drawObjects(bool translucent, const RenderOptions& options, R
             if (windows && !part.windowSpecular.empty()) {
                 if (!part.windows) {
                     gl::ActiveTexture(GL_TEXTURE0);
-                    part.windows = textures_.buildingWindows(part.windowSpecular, part.windowThreshold);
+                    part.windows = textures_.buildingWindows(part.windowSpecular, part.windowThreshold, b.cathedral);
                     bound.fill(std::numeric_limits<GLuint>::max());
                 }
                 part.windowSpecular.clear(); // a failed analysis must not be retried every frame
@@ -4153,6 +4161,7 @@ void CityRenderer::drawObjects(bool translucent, const RenderOptions& options, R
             const bool sign = a.windows && part.signMask && options.light.darkness > 0;
             if (sign) bind(6, part.signMask);
             objectShader_.set("uSignStyle", sign ? part.signStyle : 0);
+            setRotors(objectShader_, part.rotors.get());
             objectShader_.set("uSignFrameRate", a.windows ? part.signFrameRate : 0.0f);
             const bool vehicleFallback = headlamps && !part.illumination && (part.specular || b.classicHeadlamps[3] > 0) && options.light.darkness > 0;
             const bool cabinFallback = a.headlights && b.publicVehicle && !part.illumination && part.specular && options.light.darkness > 0;
@@ -4874,7 +4883,7 @@ RenderStats CityRenderer::draw(const Camera& camera, int width, int height, floa
         gl::BufferSubData(GL_ARRAY_BUFFER, 0, static_cast<GLsizeiptr>(vertices.size() * sizeof(Vertex)), vertices.data());
     }
     // Underground the sun does not reach: no shadows (assumed).
-    const GLuint shadowMap = options.underground ? 0 : updateShadows(camera, options, stats);
+    const GLuint shadowMap = options.underground ? 0 : updateShadows(camera, options, stats, seconds);
     const bool wetGround = !options.underground && (options.atmosphere.wetness > 0.001f || options.atmosphere.puddles > 0.001f);
     if (wetGround && !chunks_.empty()) updateSurfaceMap(camera, stats);
     if (options.underground && !chunks_.empty()) updateDug();

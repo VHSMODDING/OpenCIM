@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#include <cstdio>
 #include "sim/Simulation.h"
+#include "game/TramRoads.h"
 
 #include "core/Log.h"
 #include "core/Text.h"
@@ -193,6 +195,7 @@ Simulation::Simulation(const Vfs& vfs, const City& city, const Options& options)
     for (std::uint32_t i = 0; i < city.placements.size(); ++i) {
         const Placement& p = city.placements[i];
         if (p.def->type != "GRID_ITEM_BUILDING") continue;
+        if (p.def->engineSound.any()) audibleBuildings_.push_back(i);
         const mappicture::Footprint f = mappicture::footprint(p, map.cellSize);
         if (f.width <= 3 || f.length <= 3) continue;
         const Places& places = p.def->places;
@@ -358,7 +361,7 @@ Simulation::Simulation(const Vfs& vfs, const City& city, const Options& options)
         paying_ = true;
     }
     if(map.services) restoreServices();
-    if(map.world && !world_->restore(*map.world,[this](const auto& names){return worldComposition(names);}))
+    if(map.world && !world_->restore(*map.world,[this](const auto& modelNames){return worldComposition(modelNames);}))
         log::warning("save: some autonomous vehicles could not be restored");
     if (!map.world && nativeTrafficRestored_) restoreNativeWorld();
     meetBoats(); // Also establish ownership while loading a paused game.
@@ -1544,6 +1547,10 @@ void Simulation::build(const MetroLayout::Plan& plan) {
     network_->addFlights(city_.map.cellSize);
     network_->connect();
     traffic_->grow();
+    if (std::any_of(plan.pieces.begin(), plan.pieces.end(), [](const auto& p) { return isTramRoad(p.def->variation); })) {
+        traffic_->reconcileRemovedLanes();
+        citizens_->refreshRoadAccess(*network_);
+    }
     transit_->rerouted();
     for (const std::uint32_t index : platforms) {
         const Vec3 position = metroLaid_[index].place.position;
@@ -1602,10 +1609,11 @@ void Simulation::indexTimeline() {
     for (std::uint32_t i = 0; i < map.items.size(); ++i) timelineCells_[cellKey(map.items[i].x, map.items[i].z)].push_back(i);
 }
 
-std::optional<Simulation::Thing> Simulation::timelineFind(const Timeline::ItemRef& ref, bool exact) const {
+std::optional<Simulation::Thing> Simulation::timelineFind(const Timeline::ItemRef& ref, bool exact, const std::unordered_set<Thing>* skip) const {
     const auto it = timelineCells_.find(cellKey(ref.x, ref.z));
     if (it == timelineCells_.end()) return std::nullopt;
     for (const Thing t : it->second) {
+        if (skip && skip->contains(t)) continue; // going already: the next one of that name there
         Timeline::ItemRef have;
         if (t & kBuiltThing) {
             const LaidMetro& m = metroLaid_[t & ~kBuiltThing];
@@ -1621,7 +1629,7 @@ std::optional<Simulation::Thing> Simulation::timelineFind(const Timeline::ItemRe
     return std::nullopt;
 }
 
-Simulation::TimelineReport Simulation::applyTimeline(const Timeline& timeline, std::uint32_t to) {
+Simulation::TimelineReport Simulation::applyTimeline(const Timeline& timeline, std::uint32_t to, City* ground) {
     TimelineReport report;
     if (to <= timelineDay_) return report;
     const auto actions = timeline.ordered(timelineDay_ + 1, to);
@@ -1643,22 +1651,39 @@ Simulation::TimelineReport Simulation::applyTimeline(const Timeline& timeline, s
             if (sameItem(refs[i], ref, exact)) return static_cast<std::uint32_t>(i);
         return std::nullopt;
     };
-    std::vector<Timeline::ItemRef> taken; // what new things took the place of
-    const auto take = [&](Thing t, bool replaced) {
+    const auto take = [&](Thing t) {
         for (const std::uint32_t id : metro_->familyOf(t, true))
-            if (alive(id) && going.insert(id).second) {
-                plan.removed.push_back(id);
-                if (replaced) taken.push_back(metro_->refOf(id));
-            }
+            if (alive(id) && going.insert(id).second) plan.removed.push_back(id);
     };
-    const auto flush = [&](bool mending = false) {
+    // The ground under what comes is shaped and locked as it is created
+    // (FUN_100e9730), before what it deletes is looked for.
+    const auto fit = [&](const MetroLayout::Piece& piece, std::uint32_t flags) {
+        if (!ground) return false;
+        MetroLayout::Held h;
+        h.def = piece.def;
+        h.x = piece.x, h.z = piece.z, h.rotation = piece.rotation & 3, h.height = piece.height;
+        h.flags = piece.def->flags | flags;
+        std::uint32_t lock = h.flags;
+        bool onBridge = false;
+        const ObjectDef* up = piece.parent != MetroLayout::kNone ? plan.pieces[piece.parent].def
+                              : piece.parentId != MetroLayout::kNone ? metro_->defOfId(piece.parentId) : nullptr;
+        if (up) {
+            if (piece.def->typeCode >= 10 && piece.def->typeCode <= 12) lock = (lock | 0xc000) & up->flags;
+            onBridge = (up->flags & 0xc000) != 0;
+        }
+        std::uint32_t x0 = UINT32_MAX, z0 = UINT32_MAX, x1 = 0, z1 = 0;
+        MetroLayout::fitGround(h, lock, onBridge, ground->map, [&](std::uint32_t x, std::uint32_t z) {
+            x0 = std::min(x0, x), z0 = std::min(z0, z), x1 = std::max(x1, x + 1), z1 = std::max(z1, z + 1);
+        });
+        // A corner moves the cells round it.
+        if (!x1) return false;
+        ground->changedCells.push_back({x0 ? x0 - 1 : 0, z0 ? z0 - 1 : 0, std::min(x1 + 1, ground->map.width), std::min(z1 + 1, ground->map.depth)});
+        return true;
+    };
+    const auto flush = [&] {
         if (plan.pieces.empty() && plan.removed.empty()) return;
         // The stops on what goes: the engine warns of a zoning conflict and
         // demolishes them (forcedDemolish, FUN_10105560 in mode 1).
-        std::vector<std::uint32_t> staying; // on a road that only changes its shape
-        if (mending)
-            for (const auto& [stop, position, way] : stopsOnRemoved(plan))
-                if (replacedUnder(plan, position, way)) staying.push_back(stop);
         for (const std::uint32_t id : plan.removed) {
             std::vector<std::uint32_t> sites;
             if (const std::uint32_t site = siteOf(id); site != Transit::kNone) sites.push_back(site);
@@ -1667,7 +1692,6 @@ Simulation::TimelineReport Simulation::applyTimeline(const Timeline& timeline, s
             if (count)
                 for (const std::uint32_t site : stopsOn(first, count)) sites.push_back(site);
             for (const std::uint32_t site : sites) {
-                if (std::find(staying.begin(), staying.end(), site) != staying.end()) continue;
                 if (std::find(report.droppedStops.begin(), report.droppedStops.end(), site) != report.droppedStops.end()) continue;
                 if (site < transit_->stops().size() && transit_->stops()[site].built) report.droppedStops.push_back(site);
                 if (siteOf(id) != site) dropStop(site);
@@ -1724,16 +1748,88 @@ Simulation::TimelineReport Simulation::applyTimeline(const Timeline& timeline, s
                 ++report.leftOut;
                 break;
             }
-            for (const std::uint32_t id : arrival.taken) take(id, true);
+            piece.texture = static_cast<int>(a->item.flags & 3);
+            piece.flags = a->item.flags & ~3u;
+            piece.loose = !(a->item.flags & kPartFlag); // FUN_10105a50 goes up to the whole only through parts
+            // What it deletes is looked for on the ground as it is now.
+            if (fit(piece, a->item.flags)) {
+                arrival = metro_->arrival(piece, a->item.flags, plan.pieces, going);
+                // The ground it shaped may let it delete a piece of the day's plan too.
+                if (arrival.planned) {
+                    flush();
+                    hang();
+                    arrival = metro_->arrival(piece, a->item.flags, plan.pieces, going);
+                }
+            }
+            for (const std::uint32_t id : arrival.taken) take(id);
+            // The optional items round it stand on the ground as it is now: a
+            // piece of the plan moves; another item is laid again at that height.
+            for (const auto& [id, height] : arrival.settled) {
+                if (id >= MetroLayout::kPlanned) {
+                    plan.pieces[id - MetroLayout::kPlanned].height = height;
+                    refs[id - MetroLayout::kPlanned].height = static_cast<std::int16_t>(height);
+                    continue;
+                }
+                if (going.contains(id) || !alive(id)) continue;
+                const auto at = metro_->held(id);
+                // Alone: what hangs on something, or has something hanging on it, stays.
+                if (!at.def || at.parent != MetroLayout::kNone || metro_->familyOf(id, true).size() > 1) continue;
+                Timeline::ItemRef ref = metro_->refOf(id);
+                if (!(id & kBuiltThing)) ref.flags = city_.map.items[id].flags;
+                else if (metroLaid_[id & ~kBuiltThing].ref) ref = *metroLaid_[id & ~kBuiltThing].ref;
+                going.insert(id);
+                plan.removed.push_back(id);
+                MetroLayout::Piece moved{at.def, at.x, at.z, height, at.rotation};
+                moved.texture = static_cast<int>(ref.flags & 3);
+                moved.flags = ref.flags & ~3u;
+                ref.height = static_cast<std::int16_t>(height);
+                plan.pieces.push_back(moved);
+                refs.push_back(ref);
+            }
             plan.pieces.push_back(piece);
             refs.push_back(a->item);
             ++report.added;
             break;
         }
+        case Timeline::Value: {
+            // FUN_101041e0: the item's own flags, its texture variation among
+            // them; the editor records it after the item it paints.
+            if (const auto k = pending(a->item, true)) {
+                plan.pieces[*k].texture = static_cast<int>(a->value & 3);
+                ++report.valued;
+            } else if (const auto t = timelineFind(a->item, true); t && (*t & kBuiltThing)) {
+                metroLaid_[*t & ~kBuiltThing].place.variation = a->value & 3;
+                ++report.valued;
+            } else {
+                ++report.skipped; // an item of the map keeps the texture it was drawn with
+            }
+            break;
+        }
+        case Timeline::WaterProfile:
+            if (!ground || a->value > 2) {
+                ++report.skipped;
+                break;
+            }
+            flush();
+            if (const auto area = ground->map.setWaterKind(a->item.x, a->item.z, static_cast<GridMap::WaterKind>(a->value))) {
+                ground->changedCells.push_back(*area);
+                ++report.strokes;
+            }
+            break;
+        case Timeline::Ground:
+            if (!ground) {
+                ++report.skipped;
+                break;
+            }
+            // The brush works on the ground as the pieces before it left it.
+            flush();
+            if (const auto area = Timeline::stroke(ground->map, *a); area[2] > area[0] && area[3] > area[1]) ground->changedCells.push_back(area);
+            ++report.strokes;
+            break;
         case Timeline::Remove: {
             if (pending(a->item, false)) flush();
-            if (const auto t = timelineFind(a->item, false); t && !going.contains(*t)) {
-                take(*t, false);
+            if (const auto t = timelineFind(a->item, false, &going)) {
+                take(*t);
                 ++report.removed;
             } else {
                 ++report.missing;
@@ -1751,19 +1847,13 @@ Simulation::TimelineReport Simulation::applyTimeline(const Timeline& timeline, s
             }
             break;
         default:
-            ++report.skipped; // ground strokes, water and flags: not during the game here
+            ++report.skipped; // water: not during the game here
             break;
         }
     }
     flush();
-    // The roads that led to what went are closed (the bulldozer's rule).
-    if (!taken.empty()) {
-        plan = metro_->planMend(taken);
-        for (const MetroLayout::Piece& p : plan.pieces)
-            refs.push_back({p.def->name, static_cast<std::int16_t>(p.x), static_cast<std::int16_t>(p.height), static_cast<std::int16_t>(p.z),
-                            static_cast<std::int16_t>(p.rotation), 0});
-        flush(true);
-    }
+    // What a new road or building took the place of goes as it is (FUN_10105a50
+    // removes it, FUN_100bff60): the roads that led there are not closed.
     return report;
 }
 
@@ -2362,7 +2452,10 @@ void Simulation::restoreAccidents(const std::unordered_map<std::uint32_t, std::u
             if (base == serviceBases_.end()) continue;
             Accident::Unit unit{static_cast<Visit>(u.duty), service(u.car), static_cast<std::uint32_t>(base - serviceBases_.begin()), u.after, u.work,
                                 static_cast<Accident::Unit::Phase>(u.phase)};
-            if (unit.car == Traffic::kNone && unit.phase != Accident::Unit::Waiting) unit.phase = Accident::Unit::Done;
+            if (unit.car == Traffic::kNone && unit.phase != Accident::Unit::Waiting) {
+                const bool needed = !a.cleared && (unit.phase == Accident::Unit::Coming || unit.phase == Accident::Unit::Working);
+                unit.phase = needed ? Accident::Unit::Waiting : Accident::Unit::Done;
+            }
             a.units.push_back(unit);
         }
         if (a.units.empty()) continue;
@@ -2489,7 +2582,11 @@ void Simulation::stepAccident(Accident& a, float seconds) {
     int ahead = 0; // those already in the queue before the wrecks
     for (Unit& u : a.units) {
         const Traffic::Car* car = u.car == Traffic::kNone ? nullptr : traffic_->find(u.car);
-        if (u.car != Traffic::kNone && !car) u.phase = Unit::Done;
+        if (u.car != Traffic::kNone && !car) {
+            const bool needed = !a.cleared && (u.phase == Unit::Coming || u.phase == Unit::Working);
+            u.phase = needed ? Unit::Waiting : Unit::Done;
+            u.car = Traffic::kNone;
+        }
         const ServiceBase& base = serviceBases_[u.base];
         const float exit = network_->segments()[base.segment].length;
         switch (u.phase) {
@@ -2516,7 +2613,7 @@ void Simulation::stepAccident(Accident& a, float seconds) {
             }
             if (!traffic_->proceed(id, segment, std::max(0.0f, halt)) && !traffic_->proceed(id, a.segment, a.halt)) {
                 traffic_->remove(id);
-                u.phase = Unit::Done;
+                u.after = 5; // retry dispatch; a failed route is not an intervention
                 break;
             }
             u.car = id;
@@ -2529,10 +2626,6 @@ void Simulation::stepAccident(Accident& a, float seconds) {
             // Close enough on foot when the street is full.
             if (!car->halted && ((distance < 45 && car->waiting > 4) || (distance < 120 && car->waiting > 25))) traffic_->haltHere(u.car);
             if (car->halted) u.phase = Unit::Working;
-            else if (car->waiting > 120 || a.age > kLongestAccident) {
-                traffic_->remove(u.car);
-                u.phase = Unit::Done;
-            }
             break;
         }
         case Unit::Working: {
@@ -2559,7 +2652,9 @@ void Simulation::stepAccident(Accident& a, float seconds) {
     const bool working = std::any_of(a.units.begin(), a.units.end(), [](const Unit& u) {
         return u.phase == Unit::Waiting || u.phase == Unit::Coming || (u.phase == Unit::Working && u.work > 0);
     });
-    if (working && a.age < kLongestAccident) return;
+    // Keep the scene until the dispatched services have actually worked here,
+    // even when a long trip or a traffic jam delays their arrival.
+    if (working) return;
     a.cleared = true;
     for (const std::uint32_t car : a.wrecks) traffic_->keepWreck(car, false);
 }
@@ -3022,6 +3117,11 @@ void Simulation::collectAgents() {
     agents_.clear();
     firefighters_.clear();
     vehicleSounds_.clear();
+    buildingSounds_.clear();
+    for (auto index : audibleBuildings_) {
+        const Placement& p = city_.placements[index];
+        if (!gone(p.item)) buildingSounds_.push_back({p.item, p.position, &p.def->engineSound});
+    }
     // Doors of the line vehicles standing at a stop, by car.
     struct Standing { Transit::Doors doors; std::uint32_t stop; };
     std::unordered_map<std::uint32_t, Standing> standing;
@@ -3041,6 +3141,11 @@ void Simulation::collectAgents() {
         middle = middle * (1.0f / static_cast<float>(agents_.size() - first));
         const bool tunnel = middle.y < city_.groundHeight(middle.x, middle.z) - 3; // the engine reads its lane's tunnel flag
         vehicleSounds_.push_back({id, def, middle, speed, load, waiting, tunnel, false, siren});
+        if (siren != Visit::None) {
+            const Agent& a = agents_[first];
+            const Vec3 front{-std::sin(a.yaw) * std::cos(a.pitch), std::sin(a.pitch), -std::cos(a.yaw) * std::cos(a.pitch)};
+            vehicleSounds_.back().velocity = front * (a.backwards ? -speed : speed);
+        }
     };
     for (const auto& c : traffic_->cars()) {
         const std::size_t first = agents_.size();
@@ -3061,7 +3166,7 @@ void Simulation::collectAgents() {
                 continue;
             }
             if (it == standing.end()) continue;
-            const int set = openSet(c, a, motion);
+            const int set = openSet(c, a, motion, it->second.stop);
             a.frame = VehicleAnimation::doorFrame(set, it->second.doors.closing, it->second.doors.fraction);
         }
         Visit siren = Visit::None;
@@ -3186,14 +3291,18 @@ void Simulation::collectAgents() {
         agents_.push_back(a);
     }
     crossoverAgents();
-    for (const LaidMetro& m : metroLaid_)
+    for (std::uint32_t index = 0; index < metroLaid_.size(); ++index) {
+        const LaidMetro& m = metroLaid_[index];
         if (!m.removed && m.shown) {
+            if (m.place.def && m.place.def->type == "GRID_ITEM_BUILDING" && m.place.def->engineSound.any())
+                buildingSounds_.push_back({kBuiltThing | index, m.place.position, &m.place.def->engineSound});
             Agent a;
             a.kind = m.kind;
             a.position = m.place.position;
             a.yaw = m.place.yaw;
             agents_.push_back(a);
         }
+    }
     for (const DoorWalk& w : doorWalks_) {
         if (w.delay > 0) continue;
         float left = w.walked;
@@ -3245,15 +3354,20 @@ void Simulation::walkDoors() {
             if (!def) continue;
             const VehicleAnimation* motion = kinds_[unit.kind].motion.get();
             const bool sided = motion && !motion->loopFrames && motion->sets > 0;
-            const int side = sided ? motion->side[static_cast<std::size_t>(openSet(*car, unit, motion))] : 0;
+            const int side = sided ? motion->side[static_cast<std::size_t>(openSet(*car, unit, motion, use.stop))] : 0;
             const float c = std::cos(unit.yaw), s = std::sin(unit.yaw);
             const auto at = [&](Vec3 v) { return Vec3{v.x * c + v.z * s, v.y, v.z * c - v.x * s} + unit.position; };
-            for (const ObjectDef::DoorPath& path : def->doorPaths) {
+            const bool hasSide = side != 0 && std::any_of(def->doorPaths.begin(), def->doorPaths.end(), [&](const ObjectDef::DoorPath& p) {
+                return p.enter == use.enter && ((use.enter ? p.from : p.to).x > 0 ? 1 : -1) == side;
+            });
+            for (ObjectDef::DoorPath path : def->doorPaths) {
                 if (path.enter != use.enter) continue;
+                if (motion && motion->tramDoors && !hasSide) {
+                    path.from.x = -path.from.x;
+                    path.to.x = -path.to.x;
+                }
                 const Vec3 outer = use.enter ? path.from : path.to;
-                if (side != 0 && std::any_of(def->doorPaths.begin(), def->doorPaths.end(), [&](const ObjectDef::DoorPath& p) {
-                        return p.enter == use.enter && ((use.enter ? p.from : p.to).x > 0 ? 1 : -1) == side;
-                    })) {
+                if (hasSide || (side != 0 && motion && motion->tramDoors)) {
                     if ((outer.x > 0 ? 1 : -1) != side) continue;
                     all.push_back({use.enter ? Door{at(path.from), at(path.to)} : Door{at(path.to), at(path.from)}, 0.0f});
                     nearest = 0;
@@ -3461,8 +3575,16 @@ float Simulation::walkStairs(std::uint32_t citizen, std::uint8_t kind, Vec3 at, 
     return w.length / std::max(0.1f, w.speed);
 }
 
-int Simulation::openSet(const Traffic::Car& car, const Agent& unit, const VehicleAnimation* motion) const {
+int Simulation::openSet(const Traffic::Car& car, const Agent& unit, const VehicleAnimation* motion, std::uint32_t stop) const {
     if (!motion || motion->sets <= 0) return 0;
+    if (motion->tramDoors && stop < transit_->sites().size()) {
+        const Vec3 offset = transit_->sites()[stop].position - unit.position;
+        const float localX = offset.x * std::cos(unit.yaw) - offset.z * std::sin(unit.yaw);
+        if (std::abs(localX) > 0.05f) {
+            const int side = localX > 0 ? 1 : -1;
+            return motion->side[0] == side ? 0 : 1;
+        }
+    }
     // The flag of the path it came in by: the last flagged segment of its
     // way up to where its front stands.
     bool alternative = false;

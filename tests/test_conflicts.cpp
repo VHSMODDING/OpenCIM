@@ -8,6 +8,7 @@
 #include "game/MapList.h"
 #include "sim/Metro.h"
 #include "sim/Simulation.h"
+#include "game/VehicleAnimation.h"
 #include "steam/SteamLocator.h"
 #include "vfs/Vfs.h"
 
@@ -289,8 +290,17 @@ TEST_CASE("a tram line on rails with two dead ends shuttles, turning at each end
     REQUIRE(simulation.layRails(west, east));
     const Transit& transit = simulation.transit();
     const std::uint32_t a = transit.nearestSite(west + Vec3{15, 0, 0}, 30, true);
-    const std::uint32_t b = transit.nearestSite(east - Vec3{15, 0, 0}, 30, true);
     REQUIRE(a != Transit::kNone);
+    // Put the second stop on the opposite side of the street, so the
+    // return journey actually serves a stop with the other cab leading.
+    std::uint32_t b = Transit::kNone;
+    float nearest = 30;
+    for (std::uint32_t n = 0; n < transit.sites().size(); ++n) {
+        const auto& site = transit.sites()[n];
+        if (site.way != RoadNetwork::Tram || std::cos(site.yaw - transit.sites()[a].yaw) > -0.8f) continue;
+        const float distance = Transit::distance(site.position, east - Vec3{15, 0, 0});
+        if (distance < nearest) { nearest = distance; b = n; }
+    }
     REQUIRE(b != Transit::kNone);
     REQUIRE(a != b);
     const std::uint32_t line = simulation.createLine(1);
@@ -305,6 +315,7 @@ TEST_CASE("a tram line on rails with two dead ends shuttles, turning at each end
     const Transit::Line* made = transit.line(line);
     REQUIRE(made->vehicles.size() == 1);
     int turns = 0;
+    std::array<int, 2> opened{};
     bool cab = false, through = false;
     for (int i = 0; i < 900; ++i) {
         simulation.update(1);
@@ -312,11 +323,28 @@ TEST_CASE("a tram line on rails with two dead ends shuttles, turning at each end
             turns += car->reversed != cab;
             cab = car->reversed;
             through = through || car->throughTurn;
+            const auto& vehicle = made->vehicles[0];
+            if (Transit::doors(vehicle) && vehicle.stop < transit.sites().size()) {
+                for (const Agent& agent : simulation.agents()) {
+                    if (agent.effectId != car->id * 257u + 1u || agent.frame == 0) continue;
+                    const auto* motion = simulation.kinds()[agent.kind].motion.get();
+                    REQUIRE(motion);
+                    REQUIRE(motion->tramDoors);
+                    const int set = (agent.frame - 1) / (2 * VehicleAnimation::kSteps);
+                    REQUIRE(set < 2);
+                    const Vec3 offset = transit.sites()[vehicle.stop].position - agent.position;
+                    const float localX = offset.x * std::cos(agent.yaw) - offset.z * std::sin(agent.yaw);
+                    CHECK(localX * motion->side[set] > 0);
+                    ++opened[car->reversed ? 1 : 0];
+                }
+            }
         }
     }
     // It changes cab at each end, never driving round the turn.
     CHECK(turns >= 4);
     CHECK_FALSE(through);
+    CHECK(opened[0] > 0);
+    CHECK(opened[1] > 0);
     // The rails are 120 m long: more than 360 m is there and back at least once and a half.
     CHECK(made->vehicles[0].metres > 360);
     MESSAGE(made->vehicles[0].metres << " m, " << turns << " turns, " << made->carried << " passengers");
@@ -612,6 +640,12 @@ TEST_CASE("boats share waterways and docks without touching") {
             CHECK(resumed.traffic().find(after->vehicles[k].car));
             CAPTURE(line);
             CAPTURE(k);
+            const auto* boat = resumed.traffic().find(after->vehicles[k].car);
+            if (boat) {
+                const auto point = resumed.network().position(boat->path[boat->at], boat->s);
+                MESSAGE("boat " << boat->id << " at " << point.x << "," << point.z << " waiting " << boat->waiting
+                        << " halted " << boat->halted << " speed " << boat->speed);
+            }
             CHECK(after->vehicles[k].metres - before->vehicles[k].metres > 1000);
             travelled += after->vehicles[k].metres - before->vehicles[k].metres;
         }
@@ -747,35 +781,28 @@ TEST_CASE("a tram terminus at the top of a slope crosses over on the slope's rai
     MESSAGE(made->vehicles[0].metres << " m, " << turns << " turns");
 }
 
-/// The ways out of the roads that new buildings took away which still lead there.
-std::size_t cutRoads(const Vfs& vfs, const std::string& map, const City& city, std::uint32_t day) {
-    GridMap grid = GridMap::parse(vfs.read(map));
-    const auto taken = Timeline::parse(vfs.read(map.substr(0, map.rfind('.')) + ".timeline")).apply(grid, 1, day, timelineRules(city.catalog, vfs)).taken;
-    const auto plan = MetroLayout(city, &vfs).planMend(taken);
-    std::size_t roads = 0;
-    for (const auto& ref : taken)
-        if (const ObjectDef* def = city.catalog.find(ref.name)) roads += MetroLayout::wayType(def->type) > 0;
-    MESSAGE(map << ": " << taken.size() << " items taken away, " << roads << " of them roads or rails, " << plan.removed.size() << " neighbours left to close");
-    return plan.removed.size();
-}
-
 TEST_CASE("what a timeline builds takes the place of what stands there") {
     // FUN_10105a50. The timelines do not say what a new building or road goes
     // over: without the rule, houses stand on roads (80 pairs in Amsterdam in 1980).
     const Vfs* vfs = gameFiles();
     if (!vfs) return;
     for (const char* map : {"metro/maps/amsterdam.grid", "metro/maps/berlin.grid", "metro/maps/vienna.grid", "metro/maps/helsinki.grid"}) {
-        CAPTURE(map);
+        CAPTURE(std::string(map));
         // Up to 1980 at once, as a new game does.
         const City city = City::load(*vfs, map, 21915);
         // The original maps have a few of their own (a guard in his sentry box).
         std::size_t built = 0;
         const auto pairs = MetroLayout(city, vfs).mapConflicts();
-        for (const auto& [a, b] : pairs) built += city.map.items[a].timelineAdded || city.map.items[b].timelineAdded;
+        for (const auto& [a, b] : pairs) {
+            const auto& first = city.map.items[a];
+            const auto& second = city.map.items[b];
+            if (!first.timelineAdded && !second.timelineAdded) continue;
+            ++built;
+            MESSAGE(city.map.names[first.name] << " at " << first.x << "," << first.z << " height " << first.height
+                    << " overlaps " << city.map.names[second.name] << " at " << second.x << "," << second.z << " height " << second.height);
+        }
         MESSAGE(map << " in 1980: " << built << " pairs with a new item, " << pairs.size() - built << " of the map's own");
         CHECK(built == 0);
-        // The roads cut by a new building are closed, as with the bulldozer.
-        CHECK(cutRoads(*vfs, map, city, 21915) == 0);
     }
     // The same day after day, during a game.
     const City city = City::load(*vfs, "metro/maps/amsterdam.grid", 10000);

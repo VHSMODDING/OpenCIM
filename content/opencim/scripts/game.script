@@ -108,3 +108,6 @@ thread :: {
 event this.onDestroy::() {
   if ($serviceDrop) delete $serviceDrop;
 }
+
+// The tram rail variants are available during normal play, independently of Build Mod.
+$streets = load "/addons/opencim/scripts/streets.script";

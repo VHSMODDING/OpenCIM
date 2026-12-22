@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(OpenCiM VERSION 0.9.5 LANGUAGES C CXX
+project(OpenCiM VERSION 1.0.0 LANGUAGES C CXX
         DESCRIPTION "Open source engine reimplementation for Cities in Motion")
 
 option(OPENCIM_BUILD_APP "Build the graphical application (needs SDL3 and OpenGL)" ON)
@@ -67,6 +67,7 @@ add_library(opencim_engine STATIC
   src/vfs/GsArchive.cpp
   src/vfs/GsWriter.cpp
   src/vfs/Vfs.cpp
+  src/game/TramRoads.cpp
   src/formats/Bmp.cpp
   src/formats/Dds.cpp
   src/formats/GridMap.cpp
@@ -211,7 +212,11 @@ if(OPENCIM_BUILD_APP)
   endif()
 endif()
 install(TARGETS opencim-cli RUNTIME DESTINATION bin)
-install(FILES LICENSE README.md THIRD_PARTY.md DESTINATION share/doc/opencim)
+install(DIRECTORY content DESTINATION bin PATTERN ".DS_Store" EXCLUDE)
+install(FILES LICENSE README.md THIRD_PARTY.md COMPATIBILITY.md DESTINATION share/doc/opencim)
+install(DIRECTORY docs/formats DESTINATION share/doc/opencim/docs)
+install(FILES docs/MODDING.md DESTINATION share/doc/opencim/docs)
+install(FILES "docs/RELEASE-${PROJECT_VERSION}.md" DESTINATION share/doc/opencim/docs OPTIONAL)
 install(DIRECTORY "${opencim_notices}/" DESTINATION share/doc/opencim/third-party-licenses)
 
 if(OPENCIM_BUILD_TESTS)

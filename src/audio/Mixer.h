@@ -29,6 +29,8 @@ public:
     /// A sound of its own, outside the channels: plays once or loops. Returns
     /// its id, 0 when the data is not a known format.
     std::uint32_t start(std::shared_ptr<const Bytes> sound, float volume, bool loop);
+    static double duration(std::shared_ptr<const Bytes> sound);
+    double position(std::uint32_t id) const;
     void stop(std::uint32_t id);
     void setVoiceVolume(std::uint32_t id, float volume);
     bool playing(std::uint32_t id) const;

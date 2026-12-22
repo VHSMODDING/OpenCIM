@@ -245,7 +245,42 @@ public:
             return false;
         }
         for (const std::uint32_t i : displaced) remove(i, true);
+        if (rules_.fit) rules_.fit(map_, added);
+        clear(added);
         return true;
+    }
+
+    /// FUN_100c1570: the optional items the new item deletes as it is created.
+    void clear(std::uint32_t added) {
+        if (!rules_.clears || !rules_.extent) return;
+        const GridMap::Item& item = map_.items[added];
+        const auto [w, l] = rules_.extent(map_.names[item.name], item.rotation);
+        const int m = rules_.reach ? rules_.reach(map_, added) : 1;
+        std::vector<std::uint32_t> gone;
+        // The blocks of 16 cells round the extent, one more on each side (FUN_100c1570).
+        for (int z = std::max(0, ((item.z - m) >> 4) - 1); z <= ((item.z + l + m) >> 4) + 1; ++z)
+            for (int x = std::max(0, ((item.x - m) >> 4) - 1); x <= ((item.x + w + m) >> 4) + 1; ++x) {
+                const auto it = blocks_.find(key(static_cast<std::uint16_t>(x), static_cast<std::uint16_t>(z)));
+                if (it == blocks_.end()) continue;
+                for (const std::uint32_t i : it->second) {
+                    if (!alive_[i] || i == added || std::find(gone.begin(), gone.end(), i) != gone.end()) continue;
+                    const auto previous = map_.items[i].height;
+                    bool hidden = rules_.clears(map_, added, i);
+                    // Settling a prop on the new ground can move it into a
+                    // neighbouring structure, even outside the new footprint.
+                    if (!hidden && previous != map_.items[i].height) {
+                        forBlocks(i, [&](const auto& neighbours) {
+                            for (const auto j : neighbours) {
+                                if (hidden) break;
+                                if (alive_[j] && root(j) != root(i))
+                                    hidden = rules_.meet(map_, j, i) == Timeline::Meeting::LeftOut;
+                            }
+                        });
+                    }
+                    if (hidden) gone.push_back(i);
+                }
+            }
+        for (const std::uint32_t i : gone) remove(i);
     }
 
     std::vector<Timeline::ItemRef> taken; ///< what settle() took away
@@ -286,10 +321,15 @@ public:
         const int r = a.radius;
         const int r2 = r * r;
         const auto weight = [&](int d2) {
-            // (sin((t + 0.5) pi) + 1) / 2, t the squared distance over the squared radius.
-            const float t = static_cast<float>(d2) / static_cast<float>(std::max(1, r2));
-            return (std::sin((t + 0.5f) * 3.14159265f) + 1.0f) * 0.5f;
+            // (sin((t + 0.5) pi) + 1) / 2, t the squared distance over the squared
+            // radius. As the engine's x87 code (0x10101904): the argument in double,
+            // pi a float constant, the sine and the weight stored as floats.
+            const double angle = (static_cast<double>(d2) / static_cast<double>(std::max(1, r2)) + 0.5) * static_cast<double>(3.14159274f);
+            const auto s = static_cast<float>(std::sin(angle));
+            return static_cast<float>((static_cast<double>(s) + 1.0) * 0.5);
         };
+        // The amount the engine adds (_ftol: towards zero).
+        const auto amount = [](int value, float w) { return static_cast<int>(static_cast<double>(static_cast<float>(value)) * static_cast<double>(w)); };
         // The cells on both sides of the middle count as at distance 0.
         const auto near = [](int d) { return d >= 1 ? d - 1 : d; };
         const int kind = a.brush;
@@ -302,7 +342,7 @@ public:
                         if (!c || d2 > r2 || (c->attributes & 0x1000)) continue;
                         const float w = weight(d2);
                         if (kind == 0x14) {
-                            c->height = static_cast<std::int16_t>(std::max(-0x600, c->height + static_cast<int>(static_cast<float>(a.strength) * w)));
+                            c->height = static_cast<std::int16_t>(std::max(-0x600, c->height + amount(a.strength, w)));
                         } else if (!(c->attributes & 0x28)) {
                             // Grass wear; the engine draws (rand() & 31) + 68 where 84 stands.
                             const int worn = static_cast<int>(84.0f * static_cast<float>(a.strength) * w * -0.0001f);
@@ -319,7 +359,7 @@ public:
                         if (!c) continue;
                         const int d2 = near(dz) * near(dz) + near(dx) * near(dx);
                         if (kind == 0x13 && d2 <= r2 && !(c->attributes & 0x1000))
-                            c->height = static_cast<std::int16_t>(c->height + static_cast<int>(static_cast<float>(a.strength - c->height) * weight(d2)));
+                            c->height = static_cast<std::int16_t>(c->height + amount(a.strength - c->height, weight(d2)));
                         if (dx * dx + dz * dz > (r + 1) * (r + 1) || dz > r || dx > r) continue;
                         std::uint16_t& at = c->attributes;
                         if (kind >= 1 && kind <= 8) at = static_cast<std::uint16_t>((at & 0xFF98) | (kind - 1) | 8); // yard paving
@@ -379,6 +419,20 @@ private:
 };
 
 } // namespace
+
+std::array<std::uint32_t, 4> Timeline::stroke(GridMap& map, const Action& a) {
+    if (a.type != Ground || a.points.empty()) return {0, 0, 0, 0};
+    Brush(map).stroke(a);
+    // The cells round each point the brush reaches, and one more for smoothing.
+    const int r = a.radius + 3;
+    int x0 = INT32_MAX, z0 = INT32_MAX, x1 = INT32_MIN, z1 = INT32_MIN;
+    for (const auto& [px, pz] : a.points) {
+        x0 = std::min(x0, px - r), z0 = std::min(z0, pz - r);
+        x1 = std::max(x1, px + r + 1), z1 = std::max(z1, pz + r + 1);
+    }
+    const auto clampTo = [](int v, std::uint32_t n) { return static_cast<std::uint32_t>(std::clamp(v, 0, static_cast<int>(n))); };
+    return {clampTo(x0, map.width), clampTo(z0, map.depth), clampTo(x1, map.width), clampTo(z1, map.depth)};
+}
 
 Timeline Timeline::parse(ByteView data) {
     ByteReader file(data);

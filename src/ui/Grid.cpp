@@ -470,7 +470,6 @@ bool Grid::applyToMap(Interpreter& in, const Timeline& timeline, std::uint32_t f
     log::info("timeline: days " + std::to_string(from) + " to " + std::to_string(to) + " on the map, " + std::to_string(report.added) + " added, " +
               std::to_string(report.removed) + " removed, " + std::to_string(report.strokes) + " strokes, " + std::to_string(report.missing) + " not found");
     auto city = std::make_unique<City>(City::fromMap(engine.vfs(), std::move(map), city_->catalog, city_->path));
-    city->mend(engine.vfs(), report.taken);
     city->day = city_->day;
     const std::string path = path_;
     return load(in, path, std::nullopt, std::move(city));
@@ -478,11 +477,11 @@ bool Grid::applyToMap(Interpreter& in, const Timeline& timeline, std::uint32_t f
 
 Value Grid::applyTimeline(Interpreter& in, const Timeline& timeline, std::uint32_t to, std::uint32_t ahead) {
     if (!sim_ || !city_) return Value::undefined();
-    const auto report = sim_->applyTimeline(timeline, to);
-    if (report.added || report.removed || report.labelled)
+    const auto report = sim_->applyTimeline(timeline, to, city_.get());
+    if (report.added || report.removed || report.labelled || report.strokes)
         log::info("timeline: day " + std::to_string(to) + ", " + std::to_string(report.added) + " added, " + std::to_string(report.removed) + " removed, " +
-                  std::to_string(report.labelled) + " labels, " + std::to_string(report.missing) + " not found, " + std::to_string(report.skipped) +
-                  " left out");
+                  std::to_string(report.labelled) + " labels, " + std::to_string(report.strokes) + " strokes, " + std::to_string(report.missing) +
+                  " not found, " + std::to_string(report.skipped) + " skipped, " + std::to_string(report.leftOut) + " left out");
     for (const std::uint32_t site : report.droppedStops) in.fire(shared_from_this(), "forcedDemolish", Value(), {object(stop(site))});
     if (!ahead) return Value::undefined();
     const auto site = sim_->timelineConflict(timeline, to + 1, to + ahead);

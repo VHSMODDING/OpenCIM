@@ -229,6 +229,53 @@ TEST_CASE("emergency traffic uses a clear lane change and retains collision spac
     CHECK((agents.front().lights & 8) == 0);
 }
 
+TEST_CASE("emergency traffic passes a stopped vehicle only when the opposing lane is clear") {
+    RoadNetwork network;
+    for (const auto& points : std::vector<std::vector<PathNode>>{
+             {node("a", 0, 0, kEast), node("b", 20, 0, kEast)},
+             {node("a", 20, 0, kEast), node("b", 180, 0, kEast)},
+             {node("a", 180, 3, kEast * -1), node("b", 0, 3, kEast * -1)}}) {
+        RoadNetwork::TileLane lane;
+        lane.points = points;
+        network.addTile({lane}, {}, 0, 8);
+    }
+    network.connect();
+    const auto segment = [&](std::size_t lane) { return network.lanes()[lane].firstSegment; };
+    Traffic::Model model;
+    model.units = {{0, 2, 2}};
+    Traffic traffic(network, {model}, 5);
+    const auto blocker = traffic.launch(0, segment(1), 30, {1, 1, 1});
+    const auto opposing = traffic.launch(0, segment(2), 120, {1, 1, 1});
+    const auto emergency = traffic.launch(0, segment(0), 10, {1, 1, 1}, true);
+    REQUIRE(blocker != Traffic::kNone);
+    REQUIRE(opposing != Traffic::kNone);
+    REQUIRE(emergency != Traffic::kNone);
+    REQUIRE(traffic.proceed(emergency, segment(1), 140));
+    bool passed = false;
+    for (int frame = 0; frame < 1600; ++frame) {
+        if (frame == 400) traffic.remove(opposing);
+        traffic.step(0.05f);
+        const auto* car = traffic.find(emergency);
+        REQUIRE(car);
+        const Vec3 front = positionOf(network, *car) + Vec3{0, 0, car->aside};
+        passed |= car->aside > 2.5f;
+        for (const auto id : {blocker, opposing}) {
+            const auto* other = traffic.find(id);
+            if (!other) continue;
+            const Vec3 head = positionOf(network, *other);
+            const float rear = head.x + (id == opposing ? 4.0f : -4.0f);
+            if (std::abs(front.z - head.z) < 1.85f) {
+                const float gap = std::max(front.x - 4 - std::max(head.x, rear), std::min(head.x, rear) - front.x);
+                CHECK(gap >= 0);
+            }
+        }
+        if (frame < 400) CHECK(front.x < 60);
+        if (car->halted) break;
+    }
+    CHECK(passed);
+    CHECK(traffic.find(emergency)->halted);
+}
+
 TEST_CASE("path flags cut and mark the lanes") {
     const auto lanes = RoadNetwork::tileLanes({node("t-a0", 0, 0, kEast), node("t-a1", 6, 0, kEast), node("t-a2", 12, 0, kEast), node("t-a3", 18, 0, kEast),
                                                node("t-e0", 0, 0, kEast), node("t-e1", 6, 0, kEast), node("t-e2", 12, 3, kEast), node("s-a0", 0, 9, kEast), node("s-a1", 6, 9, kEast)},
@@ -312,6 +359,44 @@ TEST_CASE("cars cross without touching and all arrive") {
     CHECK(arrived == 40);
     CHECK(traffic.cars().empty());
     CHECK(closest > 2.8f); // 4 m long cars, 2 m wide, crossing at a right angle
+}
+
+TEST_CASE("a tram waits for a stopped car beyond the new cab on a terminus crossover") {
+    RoadNetwork n;
+    const auto lane = [&](Vec3 from, Vec3 to, RoadNetwork::Way way) {
+        const Vec3 direction = normalize(to - from);
+        RoadNetwork::TileLane piece;
+        piece.points = {node("a", from.x, from.z, direction), node("b", to.x, to.z, direction)};
+        n.addTile({piece}, {}, 0, 10, way);
+    };
+    lane({-60, 0, 0}, {0, 0, 0}, RoadNetwork::Tram);
+    lane({0, 0, 6}, {-24, 0, 6}, RoadNetwork::Tram);
+    lane({-24, 0, 6}, {-60, 0, 6}, RoadNetwork::Tram);
+    lane({-16, 0, 3}, {-16, 0, 40}, RoadNetwork::Road);
+    n.connect();
+    REQUIRE(n.trackTurn(0, 1));
+    REQUIRE(n.lanes()[1].crossingCount > 0);
+    Traffic::Model tram, car;
+    tram.units = {{0, 4, 4}};
+    car.units = {{0, 2, 2}};
+    Traffic traffic(n, {tram, car}, 1);
+    const auto road = traffic.launch(1, 3, 5, {});
+    const auto rail = traffic.launch(0, 0, 20, {});
+    REQUIRE(road != Traffic::kNone);
+    REQUIRE(rail != Traffic::kNone);
+    REQUIRE(traffic.proceed(rail, 2, 20));
+    for (int i = 0; i < 500; ++i) traffic.step(0.05f);
+    REQUIRE(traffic.find(rail));
+    CHECK(positionOf(n, *traffic.find(rail)).x > -6);
+    CHECK(positionOf(n, *traffic.find(rail)).x < -1);
+    CHECK(traffic.find(rail)->speed < 0.1f);
+    CHECK_FALSE(traffic.find(rail)->reversed);
+    traffic.remove(road);
+    for (int i = 0; i < 400; ++i) traffic.step(0.05f);
+    REQUIRE(traffic.find(rail));
+    CHECK(traffic.find(rail)->reversed);
+    CHECK(traffic.find(rail)->halted);
+    CHECK(positionOf(n, *traffic.find(rail)).x == doctest::Approx(-44).epsilon(0.01));
 }
 
 TEST_CASE("road and tram crossings remain protected during a long wait") {

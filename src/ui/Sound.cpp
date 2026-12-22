@@ -30,8 +30,13 @@ public:
         if (name == "relative") return Value(relative_);
         if (name == "pitch") return Value(static_cast<double>(pitch_));
         if (name == "playing") return Value(playing());
-        if (name == "length") return Value(0.0);
-        if (name == "currentPos") return Value(0.0);
+        if (name == "length" || name == "currentPos") {
+            const auto* output = engine.soundOutput();
+            if (!output || !data_) return Value(0.0);
+            if (name == "currentPos") return Value(id_ ? output->position(id_) : 0.0);
+            if (duration_ < 0) duration_ = output->duration(data_);
+            return Value(duration_);
+        }
         if (name == "filename") return Value(path_);
         return Module::get(in, name);
     }
@@ -53,6 +58,7 @@ public:
             stop();
             path_ = arg(a, 0).toString();
             while (!path_.empty() && path_.front() == '/') path_.erase(0, 1);
+            duration_ = -1;
             data_ = engine.soundData(path_);
             result = Value(data_ != nullptr);
         } else if (name == "play") {
@@ -68,6 +74,8 @@ public:
             auto c = std::make_shared<Sound>(engine, className().c_str());
             c->path_ = path_;
             c->data_ = data_;
+            c->pitch_ = pitch_;
+            c->duration_ = duration_;
             c->volume_ = volume_;
             c->relative_ = relative_;
             c->attach(parent());
@@ -92,6 +100,7 @@ private:
         id_ = 0;
     }
 
+    double duration_ = -1;
     std::string path_;
     std::shared_ptr<const Bytes> data_;
     std::uint32_t id_ = 0;

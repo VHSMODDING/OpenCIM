@@ -64,8 +64,6 @@ public:
     /// Ground height in metres, interpolated between cell corners.
     float groundHeight(float x, float z) const;
     Vec3 center() const;
-    /// Closes the roads that led to what a timeline took away (MetroLayout::planMend).
-    void mend(const Vfs& vfs, const std::vector<Timeline::ItemRef>& taken);
 
 private:
     // Multiple overlapping objects may own the same covered quarter.

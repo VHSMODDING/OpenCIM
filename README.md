@@ -9,15 +9,15 @@ OpenCiM reimplements the game engine and loads the cities, vehicles, textures an
 <p align="center">
   <img src="https://img.shields.io/badge/macOS-Apple_Silicon-black?style=plastic&amp;logo=apple&amp;logoColor=white" alt="macOS Apple Silicon">
   <img src="https://img.shields.io/badge/Windows-10_%7C_11-0078D6?style=plastic&amp;logo=windows&amp;logoColor=white" alt="Windows 10 and 11">
-  <img src="https://img.shields.io/badge/status-in_development-orange?style=plastic" alt="Status: in development">
+  <img src="https://img.shields.io/badge/engine-1.0.0-blue?style=plastic" alt="Engine version 1.0.0">
 </p>
 
 <p align="center">
-  <strong>OpenCiM 0.9.5 — in preparation</strong><br>
+  <strong>OpenCiM 1.0.0</strong><br>
   <a href="https://github.com/VHSMODDING/OpenCIM/releases/latest"><strong>Download</strong></a> · <a href="#download-and-install">Install</a> · <a href="COMPATIBILITY.md">Compatibility notes</a>
 </p>
 
-> **Status: work in progress (0.9.5).** The game runs in its own interface, driven by its scripts: menus, sandbox games, every kind of line (bus, tram, metro, boat, helicopter), the building tools, saving, scenarios and the campaign, and the map editor. Campaign integration tests complete 45 route objectives, eight line-count objectives, ten cash-balance objectives and additional fleet, modernization and company objectives, including Berlin’s final passenger-and-balance objective. Native saved citizen and vehicle states are partially supported. This is not a complete replacement for the original game yet. See [What works](#what-works) for the current limits.
+> **OpenCiM engine 1.0.0.** The game runs in its own interface, driven by its scripts: menus, sandbox games, every kind of line (bus, tram, metro, boat, helicopter), the building tools, saving, scenarios and the campaign, and the map editor. Campaign integration tests complete 45 route objectives, eight line-count objectives, ten cash-balance objectives and additional fleet, modernization and company objectives, including Berlin’s final passenger-and-balance objective. Native saved citizen and vehicle states are partially supported. This is not a complete replacement for the original game yet. See [What works](#what-works) for the current limits.
 
 ## About this project
 
@@ -47,14 +47,14 @@ The [development journal](port-project.md) records the work as it progresses.
 
 ## Status
 
-| Platform | Download | Status |
+| Platform | Release archive name | Status |
 |---|---|---|
-| macOS 15 Sequoia or later, Apple Silicon (M1 and later) | `OpenCiM-0.9.5-macOS-AppleSilicon.zip` | Tested on macOS Sequoia and an M1 Pro, with compatibility gaps |
-| Windows 10 and 11, 64-bit | `OpenCiM-0.9.5-Windows-x64.zip` | Built automatically, not yet tested on a Windows computer |
-| macOS 15 Sequoia or later, Intel | `OpenCiM-0.9.5-macOS-Intel.zip` | x86-64 build, tests and rendering verified under Rosetta |
-| Linux, SteamOS, Steam Deck | `OpenCiM-0.9.5-Linux-x64.tar.gz` | Linux build workflow configured; runtime verification pending |
+| macOS 15 Sequoia or later, Apple Silicon (M1 and later) | `OpenCiM-1.0.0-macOS-AppleSilicon.zip` | Tested on macOS Sequoia and an M1 Pro, with compatibility gaps |
+| Windows 10 and 11, 64-bit | `OpenCiM-1.0.0-Windows-x64.zip` | Cross-compiled on macOS, pending testing on Windows |
+| macOS 15 Sequoia or later, Intel | `OpenCiM-1.0.0-macOS-Intel.zip` | x86-64 build, tests and rendering verified under Rosetta |
+| Linux, SteamOS, Steam Deck | `OpenCiM-1.0.0-Linux-x64.tar.gz` | Linux build workflow configured; runtime verification pending |
 
-Version **0.9.5** includes a known limitation with tram throughput at heavily loaded junctions. See [release validation](docs/RELEASE-0.9.5.md) and [COMPATIBILITY.md](COMPATIBILITY.md) for validation results and known differences from the original.
+Version **1.0.0** introduces [Content API v1](docs/MODDING.md) and fixes the Berlin tram terminus slowdown. See [release validation](docs/RELEASE-1.0.0.md) and [COMPATIBILITY.md](COMPATIBILITY.md) for validation results and known differences from the original.
 
 ## Requirements
 
@@ -167,7 +167,8 @@ Trams can use the map's rails, and rails can be laid along roads. Metro tracks c
 | Audio | Music, district and weather ambience, positional vehicle sounds, ticket payments and regional emergency sirens |
 | OpenCiM options | Off by default: free camera, day and night, seasons and weather, realistic capacities, boarding by every door, services traffic, realistic city and realistic time |
 | Original saved games | All 32 installed native saves load, with citizen identities, drivers, walkers, line vehicles and passengers. Direct tests restore all recorded private drivers, parked vehicles and autonomous trains, boats and aircraft. Full interoperability and native animal state remain incomplete |
-| Not yet implemented | Complete building sound support, helicopter rotor animation, and full mod support |
+| Vehicles and ambience | Helicopter rotors animate from model metadata. Buildings with a configured loop emit spatial sound |
+| Remaining gaps | Building-specific sound events and full mod compatibility |
 
 OpenCiM's own saves retain the company, lines, operating hours, citizen identities and schedules, ongoing trips, parked vehicles, autonomous traffic, and service state through versioned extensions.
 
@@ -204,10 +205,10 @@ Read [ARCHITECTURE.md](ARCHITECTURE.md) for the engine structure, [docs/formats]
 
 ## Roadmap
 
-1. Validate Windows, Linux and Steam Deck support.
-2. Reach the scenarios' objectives by playing and load the original saved games (0.8).
-3. Finish the living city: citizens as the player sees and follows them (0.9).
-4. Work towards full game compatibility and a stable modding interface (1.0).
+1. Verify graphics and controls on Windows, Linux, Steam Deck and Intel Macs.
+2. Exercise the remaining campaign objectives, failure conditions and rewards.
+3. Expand native save coverage and verify vehicle lighting across more maps.
+4. Extend script compatibility while preserving Content API v1.
 
 See [ROADMAP.md](ROADMAP.md) for completed milestones and the detailed plan.
 

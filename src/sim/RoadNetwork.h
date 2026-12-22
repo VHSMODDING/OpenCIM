@@ -74,6 +74,7 @@ public:
         bool intersection = false;
         Way way = Way::Road;
         bool removed = false; ///< nothing leads to it any more
+        std::uint32_t singleTrack = kNone; ///< connected reserved tram lanes sharing one physical track
     };
 
     /// Lanes of one tile, in the tile's own coordinates.
@@ -213,6 +214,8 @@ private:
     /// Lanes of OpenCiM's tram termini that cross from one track to the other
     /// over the pieces behind: connect() gives them the height of those rails.
     std::vector<std::uint32_t> crossovers_;
+    std::unordered_set<std::uint32_t> reservedTramLanes_; ///< opposing paths on a single reserved physical track
+    std::vector<std::pair<std::uint32_t, std::uint32_t>> reservedTramPairs_;
     std::unordered_set<std::uint32_t> tramAlternatives_; ///< stop sites given an alternative by connect(), on the other track
     std::vector<StopSite> stopSites_;
     std::unordered_map<std::uint32_t, std::pair<std::uint32_t, std::uint32_t>> itemLanes_;

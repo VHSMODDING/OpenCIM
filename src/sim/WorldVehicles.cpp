@@ -397,6 +397,19 @@ bool WorldVehicles::spawnBoat() {
     return true;
 }
 
+// Keep the reservation policy and the actual reverse manoeuvre in sync.
+bool WorldVehicles::yieldingBoat(const Vehicle& boat) const {
+    // A ship already leaving must finish swinging its stern clear. A
+    // following vessel may need to back up more than one normal interval.
+    if (boat.s >= boat.total || boat.wait < 10) return false;
+    if (std::fmod(boat.wait, 20.0f) >= 10) return true;
+    for (const auto& other : vehicles_) {
+        if (other.kind != Kind::Boat || other.phase != Phase::Running || other.s < other.total || other.wait < 3) continue;
+        if (ocim::length(middle(boat) - middle(other)) < other.length()) return true;
+    }
+    return false;
+}
+
 void WorldVehicles::waterVessels(std::vector<WaterVessel>& vessels) const {
     if (!waterReservations_) return;
     const auto& water = network_;
@@ -404,7 +417,7 @@ void WorldVehicles::waterVessels(std::vector<WaterVessel>& vessels) const {
         if (c.kind != WorldVehicles::Kind::Boat || c.phase == WorldVehicles::Phase::Gone || c.units.empty()) continue;
         const auto& model = c.units.front();
         WaterReservations::Vessel v{(std::uint64_t{1} << 32) | c.id, c.length(),
-            1 + std::max(model.length, static_cast<int>(c.length() / 6.0f + 0.99f)) + static_cast<int>(c.speed / cell_ / (6 * std::max(0.01f, model.braking)) + 0.5f), c.phase != WorldVehicles::Phase::Running || (c.wait >= 10 && std::fmod(c.wait, 20.0f) >= 10), {}};
+            1 + std::max(model.length, static_cast<int>(c.length() / 6.0f + 0.99f)) + static_cast<int>(c.speed / cell_ / (6 * std::max(0.01f, model.braking)) + 0.5f), c.phase != WorldVehicles::Phase::Running || yieldingBoat(c), {}};
         v.exitNodes = std::max(model.length, static_cast<int>(c.length() / 6.0f + 0.99f));
         int ahead = 0, room = 0;
         for (std::size_t k = 0; k < c.route.size(); ++k) {
@@ -510,6 +523,35 @@ void WorldVehicles::step(float seconds, bool reservationsReady) {
         }
         return depth;
     };
+    // The nose follows the rails, but rigid wagons swing out on bends.
+    // Include a lateral obstruction in the same wait graph as a head-on
+    // obstacle, so a train can still back away from a blocked junction.
+    for (std::size_t i = 0; i < vehicles_.size(); ++i) {
+        auto& v = vehicles_[i];
+        if (!rail(v) || ways[i].empty() || (first[i].body && first[i].distance <= 1)) continue;
+        const float advance = (v.speed + std::max(0.2f, v.units.front().acceleration * cell_) * seconds) * seconds;
+        std::vector<Vec3> next;
+        for (std::size_t j = 0; j < vehicles_.size(); ++j) {
+            // Moving trains already negotiate priority through their paths.
+            // Protect a stationary consist without preventing it from leaving.
+            if (i == j || !rail(vehicles_[j]) || vehicles_[j].speed > 0 || bodies[j].empty()) continue;
+            const float room = clearance(v.kind) + clearance(vehicles_[j].kind);
+            const float reach = v.length() + vehicles_[j].length() + advance + room;
+            const Vec3 delta = bodies[i].front() - bodies[j].front();
+            if (std::abs(delta.x) > reach || std::abs(delta.z) > reach) continue;
+            if (next.empty()) {
+                const float old = v.s;
+                v.s += advance;
+                next = body(v);
+                v.s = old;
+            }
+            // Existing overlaps from imported saves must be allowed to clear.
+            if (penetration(next, bodies[j], room) > 0 && penetration(bodies[i], bodies[j], room) == 0) {
+                first[i] = {0, j, true};
+                break;
+            }
+        }
+    }
     const auto safeMove = [&](std::size_t i, float distance) {
         auto& v = vehicles_[i];
         if (distance == 0) return false;
@@ -546,7 +588,7 @@ void WorldVehicles::step(float seconds, bool reservationsReady) {
     }
     for (std::size_t i = 0; i < vehicles_.size(); ++i) {
         auto& v = vehicles_[i];
-        if (v.kind != Kind::Boat || v.phase != Phase::Running || v.wait < 10 || std::fmod(v.wait, 20.0f) < 10) continue;
+        if (v.kind != Kind::Boat || v.phase != Phase::Running || !yieldingBoat(v)) continue;
         if (safeMove(i, -std::min(yieldSpeed * seconds, std::max(0.0f, v.s + v.length())))) {
             v.wait += seconds;
             v.speed = 0;
@@ -595,26 +637,54 @@ void WorldVehicles::step(float seconds, bool reservationsReady) {
             continue;
         }
         if (v.phase != Phase::Running || resolving[i]) continue;
-        if (v.kind == Kind::Boat && !lists_.boatEnds.empty() && v.wait >= 20 &&
-            std::fmod(v.wait, 20.0f) < 2 * seconds && v.s >= 0 && v.s < v.total) {
+        if (v.kind == Kind::Boat && !lists_.boatEnds.empty() && v.wait >= 3 &&
+            std::fmod(v.wait, 3.0f) < seconds && v.s >= 0 && v.s < v.total) {
             auto costs = boatRouteCosts(v.length() + kHoldGap);
             for (std::size_t j = 0; j < vehicles_.size(); ++j) {
                 if (j == i || vehicles_[j].kind != Kind::Boat) continue;
-                for (auto k : vehicles_[j].route) costs[segs[k].lane] = 1000;
-            }
-            const auto at = static_cast<std::size_t>(std::upper_bound(v.starts.begin(), v.starts.end(), v.s) - v.starts.begin()) - 1;
-            const auto end = lists_.boatEnds[random_.below(static_cast<std::uint32_t>(lists_.boatEnds.size()))];
-            if (ocim::length(segs[end].to - segs[v.route.front()].from) >= kBoatReach) {
-                auto detour = network_.route(v.route[at], end, 0, &costs, false, false);
-                if (!detour.empty()) {
-                    Vehicle candidate = v;
-                    candidate.route.resize(at);
-                    candidate.route.insert(candidate.route.end(), detour.begin(), detour.end());
-                    prepare(candidate);
-                    candidate.end = boatEnd(candidate);
-                    if (waterClear(candidate)) v = std::move(candidate);
+                // Released water behind the stern is available again.
+                const auto& other = vehicles_[j];
+                for (std::size_t k = 0; k < other.route.size(); ++k) {
+                    const auto& segment = segs[other.route[k]];
+                    if (other.starts[k] + segment.length < other.s - other.length()) continue;
+                    if (other.starts[k] > other.s + other.length() + kHoldGap) break;
+                    costs[segment.lane] = 1000;
                 }
             }
+            const auto at = static_cast<std::size_t>(std::upper_bound(v.starts.begin(), v.starts.end(), v.s) - v.starts.begin()) - 1;
+            // Keep a diversion local. A random exit can send a vessel that
+            // was already leaving back across the whole harbour.
+            const auto from = pointAt(v, v.s);
+            auto ends = lists_.boatEnds;
+            std::sort(ends.begin(), ends.end(), [&](auto a, auto b) {
+                return ocim::length(segs[a].to - from) < ocim::length(segs[b].to - from);
+            });
+            float best = v.end - v.s + kBoatReach;
+            std::optional<Vehicle> replacement;
+            int attempts = 0;
+            for (const auto end : ends) {
+                if (ocim::length(segs[end].to - from) > best || attempts >= 8) break;
+                // Only an entry segment establishes the original departure
+                // point. Imported routes may start midway through a journey.
+                const auto& origin = segs[v.route.front()];
+                if ((origin.flags & RoadNetwork::kPathStart) && ocim::length(segs[end].to - origin.from) < kBoatReach) continue;
+                if (costs[segs[end].lane]) continue;
+                ++attempts;
+                auto detour = network_.route(v.route[at], end, 0, &costs, false, false);
+                if (detour.empty()) continue;
+                Vehicle candidate = v;
+                candidate.route.resize(at);
+                candidate.route.insert(candidate.route.end(), detour.begin(), detour.end());
+                if (candidate.route == v.route) continue;
+                if (std::any_of(detour.begin() + 1, detour.end(), [&](auto k) { return costs[segs[k].lane] >= 1000; })) continue;
+                prepare(candidate);
+                candidate.end = boatEnd(candidate);
+                if (candidate.end - candidate.s < best && waterClear(candidate)) {
+                    best = candidate.end - candidate.s;
+                    replacement = std::move(candidate);
+                }
+            }
+            if (replacement) v = std::move(*replacement);
         }
         const Unit& lead = v.units.front();
         // The limit of the segment under the front, times the model's speed; in
@@ -681,7 +751,8 @@ void WorldVehicles::step(float seconds, bool reservationsReady) {
             for (float at = before; at < targetS;) {
                 at = std::min(at + 1, targetS);
                 v.s = at;
-                if (touches(body(v))) break;
+                const auto hull = body(v);
+                if (touches(hull) || !hullOnWater(hull)) break;
                 safe = at;
             }
             v.s = safe;
@@ -689,6 +760,7 @@ void WorldVehicles::step(float seconds, bool reservationsReady) {
         }
         if (v.kind == Kind::Boat) {
             v.wait = v.s > before + 0.001f ? 0 : v.wait + seconds;
+
 
 
         }
@@ -793,17 +865,22 @@ bool WorldVehicles::waterClear(Vehicle v) const {
     if (!blockedWater_.empty()) {
         for (float at = v.s; at <= v.end; at += std::min(cell_, 2.0f)) {
             v.s = at;
-            const auto hull = body(v);
-            for (std::size_t i = 0; i < hull.size(); ++i) {
-                const Vec3 direction = normalize(hull[std::min(i + 1, hull.size() - 1)] - hull[i ? i - 1 : 0]);
-                const Vec3 side{direction.z, 0, -direction.x};
-                for (float offset : {-clearance(Kind::Boat), 0.0f, clearance(Kind::Boat)}) {
-                    const Vec3 p = hull[i] + side * offset;
-                    const int x = static_cast<int>(std::floor(p.x / cell_)), z = static_cast<int>(std::floor(p.z / cell_));
-                    if (x >= 0 && z >= 0 && x < static_cast<int>(width_) && z < static_cast<int>(depth_) &&
-                        blockedWater_[static_cast<std::size_t>(z) * width_ + static_cast<std::size_t>(x)]) return false;
-                }
-            }
+            if (!hullOnWater(body(v))) return false;
+        }
+    }
+    return true;
+}
+
+bool WorldVehicles::hullOnWater(const std::vector<Vec3>& hull) const {
+    if (blockedWater_.empty()) return true;
+    for (std::size_t i = 0; i < hull.size(); ++i) {
+        const Vec3 direction = normalize(hull[std::min(i + 1, hull.size() - 1)] - hull[i ? i - 1 : 0]);
+        const Vec3 side{direction.z, 0, -direction.x};
+        for (float offset : {-clearance(Kind::Boat), 0.0f, clearance(Kind::Boat)}) {
+            const Vec3 p = hull[i] + side * offset;
+            const int x = static_cast<int>(std::floor(p.x / cell_)), z = static_cast<int>(std::floor(p.z / cell_));
+            if (x >= 0 && z >= 0 && x < static_cast<int>(width_) && z < static_cast<int>(depth_) &&
+                blockedWater_[static_cast<std::size_t>(z) * width_ + static_cast<std::size_t>(x)]) return false;
         }
     }
     return true;
@@ -885,14 +962,16 @@ bool WorldVehicles::clear(const Vehicle& v, float gap) const {
         for (auto p : body(v)) for (const Hull& hull : lineBoats_) for (auto q : hull.body)
             if (std::hypot(p.x - q.x, p.z - q.z) < clearance(Kind::Boat) + hull.beam + 1) return false;
     // A newcomer only where no body lies under its own or just ahead of it.
-    for (float d = -v.length(); d <= gap; d += kBodyStep) {
-        const Vec3 p = pointAt(v, v.s + d);
-        for (const Vehicle& other : vehicles_) {
-            if (other.phase == Phase::Gone || other.route.empty()) continue;
-            const float room = clearance(v.kind) + clearance(other.kind) + (v.kind == Kind::Boat ? 1.0f : 0.0f);
-            for (const Vec3& q : body(other))
+    // Compute each train's bogie poses once per check, not once per
+    // two-metre sample along the entire arriving train.
+    std::vector<Vec3> path;
+    for (float d = -v.length(); d <= gap; d += kBodyStep) path.push_back(pointAt(v, v.s + d));
+    for (const Vehicle& other : vehicles_) {
+        if (other.phase == Phase::Gone || other.route.empty()) continue;
+        const float room = clearance(v.kind) + clearance(other.kind) + (v.kind == Kind::Boat ? 1.0f : 0.0f);
+        for (const Vec3& q : body(other))
+            for (const Vec3& p : path)
                 if (std::abs(p.y - q.y) < 4 && (p.x - q.x) * (p.x - q.x) + (p.z - q.z) * (p.z - q.z) < room * room) return false;
-        }
     }
     return true;
 }
@@ -1255,29 +1334,40 @@ bool WorldVehicles::restoreNativeBoat(const GridMap& map, std::uint32_t head, Co
     std::sort(ends.begin(), ends.end(), [&](auto a, auto b) {
         return ocim::length(segments[a].to - last) < ocim::length(segments[b].to - last);
     });
-    for (auto end : ends) {
-        remaining = network_.route(path->segments.back(), end, 0, nullptr, false, false);
-        if (!remaining.empty()) break;
-    }
-    if (remaining.empty()) return false;
     v.route = std::move(behind);
     const auto stern = v.route.size() - 1;
     v.route.insert(v.route.end(), path->segments.begin() + static_cast<std::ptrdiff_t>(path->at + 1), path->segments.end());
-    v.route.insert(v.route.end(), remaining.begin() + 1, remaining.end());
-    if (v.units.front().height > 1)
-        for (auto segment : v.route)
-            for (const Vec3& at : {segments[segment].from, segments[segment].to}) {
-                const int x = static_cast<int>(at.x / cell_), z = static_cast<int>(at.z / cell_);
-                if (x >= 0 && z >= 0 && lowCells_.contains(static_cast<std::uint32_t>(z) * width_ + static_cast<std::uint32_t>(x))) return false;
-            }
-    prepare(v);
-    // Watercraft store the stern of each unit. In a tug and barge pair
-    // the recorded separation is the length of the barge (35 or 38 m),
-    // while the tug is 24 m long. Our progress is measured at the bow.
-    v.s = v.starts[stern] + path->distance + leadLength;
-    v.speed = record.speed * cell_;
-    v.end = boatEnd(v);
-    if (!waterClear(v)) return false;
+    const auto recordedSize = v.route.size();
+    // Preserve the saved path. A nearby exit can be connected yet unusable
+    // by this hull, so check the entire continuation before accepting it.
+    std::optional<Vehicle> savedCourse;
+    bool navigable = false;
+    for (auto end : ends) {
+        remaining = network_.route(path->segments.back(), end, 0, nullptr, false, false);
+        if (remaining.empty()) continue;
+        v.route.resize(recordedSize);
+        v.route.insert(v.route.end(), remaining.begin() + 1, remaining.end());
+        prepare(v);
+        // The saved distance measures the stern, whereas progress uses the bow.
+        v.s = v.starts[stern] + path->distance + leadLength;
+        v.speed = record.speed * cell_;
+        v.end = boatEnd(v);
+        if (!savedCourse && path->segments.size() - path->at - 1 == record.routeAhead.size()) {
+            // Validate the actual hull independently of the intended route.
+            // A recorded journey may need a detour around a later obstacle.
+            Vehicle pose = v;
+            pose.end = pose.s;
+            if (waterClear(pose)) savedCourse = v;
+        }
+        if (waterClear(v)) {
+            navigable = true;
+            break;
+        }
+    }
+    if (!navigable) {
+        if (!savedCourse) return false;
+        v = std::move(*savedCourse);
+    }
     // A complete native route describes a vessel already in the water.
     // Preserve its recorded position even if another hull is too close for
     // a new spawn. The existing obstacle and braking logic separates them.

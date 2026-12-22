@@ -13,6 +13,12 @@ struct SpatialGains { float left, right; };
 
 constexpr float kWorldSoundDistance = 300.0f;
 
+inline float sirenPitch(Vec3 velocity, Vec3 toListener, bool followed) {
+    if (followed) return 1;
+    const float approach = std::clamp(dot(velocity, normalize(toListener)), -40.0f, 40.0f);
+    return 343.0f / (343.0f - approach);
+}
+
 /// Distance falloff and stereo placement, with a second listener following
 /// one emitter. A followed emitter is heard once at the listener's centre.
 inline std::optional<SpatialGains> spatialGains(const ObjectDef::Sound& sound, Vec3 at, Vec3 eye, float yaw, bool focused = false) {

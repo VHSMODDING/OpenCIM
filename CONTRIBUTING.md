@@ -62,9 +62,23 @@ ctest --test-dir build -C Release --output-on-failure
 
 ## Releases
 
+Before tagging, use a build with the game and its extensions installed.
+The following check fails when an installation test reports missing files.
+Use a fresh staging directory to detect missing package files.
+
+```sh
+cmake -S . -B build -DOPENCIM_REQUIRE_INSTALLATION=ON
+cmake --build build --config Release --parallel
+ctest --test-dir build -C Release --no-tests=error --output-on-failure
+cmake --install build --config Release --prefix build/stage
+cmake -E chdir build/stage cmake -P ../../cmake/CheckInstall.cmake
+```
+
+Set `OPENCIM_REQUIRE_INSTALLATION=OFF` for development without game files.
+
 A tag `vX.Y.Z` pushed to GitHub runs `.github/workflows/release.yml`: it builds `OpenCiM.app` for Apple Silicon and Intel, and Windows and Linux x64 folders, each with `content`, and publishes them with the notes of `.github/release-notes.md`. Update the version in `CMakeLists.txt` and the notes before tagging.
 
-For notarized macOS builds, the release maintainer can run `bash scripts/setup-macos-signing.sh v0.9.5` from the repository. It creates a certificate request if needed, guides the maintainer through obtaining a Developer ID Application certificate and an Apple app-specific password, sets encrypted GitHub Actions secrets, and rebuilds the selected release. An existing certificate can be supplied as the first argument (`.p12`). The workflow signs both executables with the hardened runtime, notarizes and staples the app before packaging. If signing credentials have yet to be configured, the macOS builds use ad hoc signatures.
+For notarized macOS builds, the release maintainer can run `bash scripts/setup-macos-signing.sh v1.0.0` from the repository. It creates a certificate request if needed, guides the maintainer through obtaining a Developer ID Application certificate and an Apple app-specific password, sets encrypted GitHub Actions secrets, and rebuilds the selected release. An existing certificate can be supplied as the first argument (`.p12`). The workflow signs both executables with the hardened runtime, notarizes and staples the app before packaging. If signing credentials have yet to be configured, the macOS builds use ad hoc signatures.
 
 
 ## Facts about formats
@@ -103,4 +117,4 @@ build directory and an output directory). The script checks the configured
 version, architecture, executables and dependency notices, creates the app
 bundle and verifies its ad hoc signature. Archives are named `*-local.zip`;
 they are not notarised. Use the release workflow for official signed packages.
-The current release gate is documented in [0.9.5 validation](docs/RELEASE-0.9.5.md).
+The current release gate is documented in [1.0.0 validation](docs/RELEASE-1.0.0.md).

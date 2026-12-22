@@ -13,6 +13,15 @@ namespace ocim {
 
 struct ObjectDef;
 
+/// Two local axes selected by the low byte of each rotor vertex's colour.
+struct RotorRig {
+    struct Shaft { Vec3 pivot, axis; float radiansPerSecond = 0; };
+    std::array<Shaft, 2> shafts{};
+    std::string material;
+
+    static std::optional<RotorRig> parse(std::string_view script);
+};
+
 /// The skeleton animation of a vehicle (this.loadSkeleton in its script),
 /// computed once as still meshes: its doors opening and closing, or a loop
 /// played all the time (`.playAnimation("default", speed, true)`, the steam
@@ -27,8 +36,10 @@ struct VehicleAnimation {
     static constexpr int kSteps = 6; ///< meshes for each opening and each closing
     ObjectMesh mesh;
     std::vector<std::vector<Vertex>> frames; ///< after frame 0: the rest pose is the mesh itself
-    /// Door sets of the script (0 to 2), and the side each opens on: +1 the
-    /// model's right (+x), -1 its left, 0 unknown.
+    bool tramDoors = false; ///< select the opening side by the actual roadside stop
+    bool adaptedTramDoors = false; ///< runtime door apertures on both sides of a native tram
+    /// Native or adapted door sets (0 to 2), and the side each opens on:
+    /// +1 the model's right (+x), -1 its left, 0 unknown.
     int sets = 0;
     std::array<int, 2> side{0, 0};
     /// A loop instead of doors: frames 1 to loopFrames, `loopSeconds` a turn.

@@ -191,6 +191,12 @@ std::optional<std::string> UiEngine::readFile(const std::string& pathIn) const {
     // The initial traffic warm-up is only needed for maps without a saved
     // population schedule. A complete citizen snapshot resumes at its time.
     if (!vfs_.exists(path)) return std::nullopt;
+    const auto streetMenu = [&](std::string script) {
+        const auto at = script.find("$toolbar.addButton(\"traffic\"");
+        if (at != std::string::npos && vfs_.exists("addons/opencim/scripts/streets.script"))
+            script.insert(at, vfs_.readText("addons/opencim/scripts/streets.script") + "\n");
+        return script;
+    };
     if (toLower(path) == "metro/scripts/presimulate.script")
         return std::string("if (MAIN.$grid.hasSavedSchedules) { $loadingPos = 1.0; return; }\n") + vfs_.readText(path);
 
@@ -209,7 +215,7 @@ std::optional<std::string> UiEngine::readFile(const std::string& pathIn) const {
     if (toLower(path).ends_with("ui/menus/graphics.script")) return extendGraphicsMenu(vfs_.readText(path));
     if (toLower(path).ends_with("metro/ui/menus/sandbox.script")) return extendSandboxMenu(vfs_.readText(path));
     if (toLower(path).ends_with("metro/scripts/main.script")) return extendMainMenuActions(extendMainScript(vfs_.readText(path)));
-    if (toLower(path).ends_with("metro/scripts/editor.script")) return extendWaterEditor(vfs_.readText(path));
+    if (toLower(path).ends_with("metro/scripts/editor.script")) return extendWaterEditor(streetMenu(vfs_.readText(path)));
     if (toLower(path).ends_with("metro/scripts/controls.script")) return extendCameraControls(vfs_.readText(path));
     if (toLower(path).ends_with("metro/scripts/ui.script")) return addCameraFollow(extendGameUi(vfs_.readText(path)));
     if (toLower(path).ends_with("metro/ui/secondaryview/secondaryview.script")) return extendSecondaryView(vfs_.readText(path));

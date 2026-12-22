@@ -22,11 +22,14 @@ public:
         const GsArchive* archive = nullptr; ///< null for a loose file
         std::size_t entry = 0;
         std::filesystem::path loose;
+        std::shared_ptr<const Bytes> memory;
     };
 
     /// `mountPoint` (ending with '/') replaces the folder the archive names itself.
     void mountArchive(const std::filesystem::path& path, std::string_view mountPoint = {});
     void mountDirectory(const std::filesystem::path& dir, std::string_view mountPoint = {});
+    /// Generated content, read through the same tree as the installed files.
+    void mountMemory(std::string path, Bytes data);
 
     /// Mounts every archive of a data folder, then its "addons" folder: its
     /// archives, then its loose files. An add-on archive that does not name its

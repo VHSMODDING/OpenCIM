@@ -157,8 +157,9 @@ jobs:
           fi
           codesign --verify --deep --strict "$app"
           cp README.md LICENSE THIRD_PARTY.md COMPATIBILITY.md dist/
+          mkdir -p dist/docs
+          cp -R docs/MODDING.md docs/formats dist/docs
           if [[ -f "docs/RELEASE-$version.md" ]]; then
-            mkdir -p dist/docs
             cp "docs/RELEASE-$version.md" dist/docs/
           fi
           cd dist
@@ -203,8 +204,9 @@ jobs:
           Copy-Item build/Release/opencim.exe, build/Release/opencim-cli.exe $dir
           Copy-Item -Recurse content "$dir/content"
           Copy-Item README.md, LICENSE, THIRD_PARTY.md, COMPATIBILITY.md $dir
+          New-Item -ItemType Directory -Force "$dir/docs" | Out-Null
+          Copy-Item -Recurse docs/MODDING.md, docs/formats "$dir/docs/"
           if (Test-Path "docs/RELEASE-$version.md") {
-            New-Item -ItemType Directory -Force "$dir/docs" | Out-Null
             Copy-Item "docs/RELEASE-$version.md" "$dir/docs/"
           }
           Copy-Item -Recurse build/third-party-licenses $dir
@@ -243,8 +245,9 @@ jobs:
           mkdir -p "$dir"
           cp build/opencim build/opencim-cli README.md LICENSE THIRD_PARTY.md COMPATIBILITY.md "$dir/"
           cp -R content "$dir/content"
+          mkdir -p "$dir/docs"
+          cp -R docs/MODDING.md docs/formats "$dir/docs"
           if [[ -f "docs/RELEASE-$version.md" ]]; then
-            mkdir -p "$dir/docs"
             cp "docs/RELEASE-$version.md" "$dir/docs/"
           fi
           cp -R build/third-party-licenses "$dir/"

@@ -53,6 +53,8 @@ public:
         std::uint32_t parent = kNone; ///< index in Plan::pieces of the piece it comes with
         std::uint32_t parentId = kNone; ///< without parent: an id already there that it hangs on (the timeline's roads and rails)
         int texture = 0; ///< the item's texture variation (flags & 3): the road tools' road0, road1, road2
+        std::uint32_t flags = 0; ///< the item's other flags, as a timeline gives them (0x40000000 raised...)
+        bool loose = false; ///< hangs on its parent without being a part of it (a timeline item without flag 0x2000000)
     };
     struct Plan {
         std::vector<Piece> pieces;
@@ -60,6 +62,7 @@ public:
         std::vector<Money> prices;          ///< before inflation, one per piece then one per removed id (negative or 0)
         std::vector<Vec3> way;              ///< nodes, to show the track before it is laid
         std::string refusal;
+        bool integratedRails = false; ///< explicit construction of an integrated road, rather than a rail upgrade
     };
 
     /// Tracks from the node nearest `from` to the one nearest `to`.
@@ -75,9 +78,6 @@ public:
     /// connection: another piece takes their place, or they go as well when
     /// there is none. `plan.removed` starts with the item itself.
     Plan planRemoval(std::uint32_t id) const;
-    /// The same for the neighbours of ways that a timeline's new buildings took
-    /// the place of and that are gone already.
-    Plan planMend(const std::vector<Timeline::ItemRef>& taken) const;
     /// An item as the timeline names it.
     Timeline::ItemRef refOf(std::uint32_t id) const;
     /// The item a piece came with, or kNone.
@@ -139,10 +139,13 @@ public:
         Way way = Way::Lay;
         int variation = 0; ///< toolType: 1 the zebra crossings; for bridges, which bridge
         int texture = 0;   ///< toolSize: the look of the road (road0, road1, road2)
+        bool repaint = false; ///< internal: keep existing rail tiles when changing their road profile
     };
     /// What the tool lays from the cell under `from` (where the button went
     /// down) to the one under `to`.
     Plan planRoad(Vec3 from, Vec3 to, const RoadTool& tool) const;
+    /// Update existing integrated models without changing saved item identities.
+    std::vector<std::pair<std::uint32_t, Piece>> tramRefresh() const;
     /// The engine's item type of a way: GRID_ITEM_ALLEY 1 to GRID_ITEM_DOUBLE_TRACK 9, or 0.
     static int wayType(const std::string& type);
     /// A model as FUN_100ba260 finds it: by type, variation, connections,
@@ -189,6 +192,29 @@ public:
     /// gives the flags of the road under a tram piece, if there is one.
     using RoadFlags = std::function<std::optional<std::uint32_t>(const Held& rails)>;
     static bool clash(const Held& a, const Held& b, const Vfs* vfs, const RoadFlags& roadFlags);
+    /// FUN_100c1570, as a new item is created (timeline additions): an item that
+    /// covers the ground, and is not optional, deletes the optional items it
+    /// overlaps (FUN_100ea260: extents, heights and cells; walk maps do not count).
+    /// With GRID_ITEM_PAVEMENT it deletes every tree within 3 cells of its extent.
+    static bool clears(const Held& added, const Held& other);
+    /// FUN_100ed530 for an optional item, as FUN_100c1570 calls it before the
+    /// test: an item without GRID_ITEM_LOCK_GROUND nor parent stands at the mean
+    /// of the heights of its corners. Nothing for the others.
+    static std::optional<int> settledHeight(const Held& h, const GridMap& map);
+    /// FUN_100e9730 as an item is created, for its ground: with
+    /// GRID_ITEM_LOCK_GROUND (rails: their road's), each corner inside its
+    /// shape is locked (attribute 0x1000), and brought to the item's own height
+    /// at that corner when it covers without a base, or is a block that does
+    /// not hang on a bridge or tunnel. `lock`: the flags giving the lock.
+    /// Calls `changed` with each cell whose height changed.
+    static void fitGround(const Held& h, std::uint32_t lock, bool onBridge, GridMap& map,
+                          const std::function<void(std::uint32_t x, std::uint32_t z)>& changed = {});
+    /// How far round an item clears() can reach, in cells.
+    static int clearReach(const Held& added);
+    /// Whether FUN_100c1570 looks at `other` for `added`: the engine keeps each
+    /// item in the block of 16 cells under its centre (FUN_100c4190) and goes
+    /// through the blocks round the extent of the new item, one more each side.
+    static bool inClearRange(const Held& added, const Held& other);
     /// What the timeline does of an item added where another stands (FUN_10105a50).
     static Timeline::Meeting meet(const Held& there, const Held& added, const Vfs* vfs, const RoadFlags& roadFlags);
     /// What a piece the timeline adds takes the place of, among the items and
@@ -197,8 +223,15 @@ public:
         bool leftOut = false;            ///< it gives way: not placed
         bool planned = false;            ///< a piece of the plan is in its way
         std::vector<std::uint32_t> taken; ///< ids
+        /// Optional items it settles on the ground as it is created (FUN_100ed530
+        /// from FUN_100c1570): id (kPlanned + index for a piece of the plan) and height.
+        std::vector<std::pair<std::uint32_t, int>> settled;
     };
     Arrival arrival(const Piece& piece, std::uint32_t itemFlags, const std::vector<Piece>& pieces, const std::unordered_set<std::uint32_t>& gone) const;
+    /// Ids given to the pieces of a plan while they are checked (index added).
+    static constexpr std::uint32_t kPlanned = 0xF0000000u;
+    /// An item or laid piece as the rules see it.
+    Held held(std::uint32_t id) const;
     const ObjectDef* defOfId(std::uint32_t id) const {
         const auto it = defs_.find(id);
         return it == defs_.end() ? nullptr : it->second;
@@ -235,9 +268,6 @@ private:
     /// Why the piece cannot stand there, or "". Adds optional items in the way to `removed`.
     std::string blocked(const Piece& p, const std::vector<Piece>& pieces, const std::unordered_set<std::uint32_t>& replaced, std::vector<std::uint32_t>& removed) const;
     void addBlocks(std::uint32_t id, const ObjectDef& def, int rotation, int x, int z, int height, std::uint32_t itemFlags = 0);
-    /// Ids given to the pieces of a plan while they are checked (index added).
-    static constexpr std::uint32_t kPlanned = 0xF0000000u;
-    Held held(std::uint32_t id) const;
     /// gsGridItem::checkConflict among the items here.
     bool clash(const Held& a, const Held& b) const;
     /// The road a tram piece lies on: its parent, else the road of its node at its height.
@@ -294,7 +324,8 @@ private:
     std::unordered_map<std::uint32_t, std::uint32_t> parents_;                ///< the item each part came with
     std::unordered_map<std::uint32_t, std::vector<std::uint32_t>> children_;
     /// Is it inseparable from its parent?
-    bool part(std::uint32_t id) const { return id & kLaid ? parents_.contains(id) : city_.map.items[id].part(); }
+    bool part(std::uint32_t id) const { return id & kLaid ? parents_.contains(id) && !loose_.contains(id) : city_.map.items[id].part(); }
+    std::unordered_set<std::uint32_t> loose_; ///< laid items hung on a parent that are not parts of it
     std::unordered_map<std::uint32_t, std::array<int, 4>> cellsOfId_; ///< x, z, w, l
     bool hasSlope(Kind kind, std::uint8_t connections) const { return models_.contains({static_cast<int>(kind), connections, true}); }
     std::uint32_t laid_ = 0;

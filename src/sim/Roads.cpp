@@ -7,7 +7,9 @@
 // FUN_100f4790 (tracks), the model from FUN_100ba260, and slopes from
 // FUN_100f2550. See docs/formats/grid.md, "Building roads".
 #include "sim/Metro.h"
+#include "core/Text.h"
 #include "sim/RoadNetwork.h"
+#include "game/TramRoads.h"
 
 #include <algorithm>
 #include <bit>
@@ -99,7 +101,7 @@ void MetroLayout::initRoads() {
     // the first of the turns 0, 3, 2, 1 stays, as for the metro.
     for (const auto& [name, def] : city_.catalog.all()) {
         const int type = wayType(def.type);
-        if (!type || def.generatedDiagonal || def.meshPath.empty() || isMonorail(def)) continue;
+        if (!type || def.generatedDiagonal || def.meshPath.empty() || isMonorail(def) || (isTramRoad(def.variation) && tramRoadAlternate(def.name))) continue;
         for (const int r : {0, 3, 2, 1})
             roadModels_.try_emplace({type, def.variation, turn32(def.connections, r), turn32(def.connections2, r), def.keyFlags & 0xcf0f0}, &def, r);
     }
@@ -262,42 +264,97 @@ void MetroLayout::roadLeftovers(Plan& plan, const std::map<std::uint32_t, std::u
     }
 }
 
-MetroLayout::Plan MetroLayout::planMend(const std::vector<Timeline::ItemRef>& taken) const {
-    Plan plan;
-    std::unordered_set<std::uint32_t> gone;
-    std::map<std::uint32_t, std::uint32_t> left;
-    std::vector<std::uint32_t> open;
-    for (const Timeline::ItemRef& ref : taken) {
-        const ObjectDef* def = city_.catalog.find(ref.name);
-        const int type = def ? wayType(def->type) : 0;
-        if (!type || def->stop || isMonorail(*def)) continue;
-        RoadNode node;
-        node.type = type;
-        node.connections = turn32(def->connections, ref.rotation & 3);
-        node.height = ref.height;
-        const auto [nx, nz] = wayNodeOf(*def, ref.rotation & 3, ref.x, ref.z);
-        // The ways that another piece took up since are whole.
-        const bool rails = type >= 10 && type <= 12;
-        if (const auto here = roadNodes_.find(nodeKey(nx, nz)); here != roadNodes_.end())
-            for (const RoadNode& r : here->second)
-                if (rails == (r.type >= 10 && r.type <= 12) && std::abs(r.height - node.height) <= 0x100) node.connections &= ~r.connections;
-        cutWays(node, nx, nz, gone, left, open);
-    }
-    while (!open.empty()) {
-        const std::uint32_t item = open.back();
-        open.pop_back();
-        if (!defOf(item) || !gone.insert(item).second) continue;
-        plan.removed.push_back(item);
-        if (const auto c = children_.find(item); c != children_.end()) open.insert(open.end(), c->second.begin(), c->second.end());
-        roadRemoval(item, gone, left, open);
-    }
-    std::erase_if(left, [&](const auto& l) { return gone.contains(l.first); });
-    roadLeftovers(plan, left);
-    return plan;
-}
-
 MetroLayout::Plan MetroLayout::planRoad(Vec3 from, Vec3 to, const RoadTool& tool) const {
+    if (tool.road == Road::Tram && isTramRoad(tool.variation)) {
+        // A rail tool upgrades the road underneath; it never creates roads.
+        RoadTool ordinary;
+        ordinary.road = Road::Tram;
+        ordinary.repaint = true;
+        Plan result = planRoad(from, to, ordinary);
+        if (!result.refusal.empty()) return result;
+        result.prices.clear();
+        std::unordered_set<std::uint32_t> replaced(result.removed.begin(), result.removed.end());
+        std::unordered_map<std::uint32_t, std::uint32_t> converted;
+        const auto variant = [&](const ObjectDef& old, bool road) -> const ObjectDef* {
+            std::string stem = stripExtension(old.meshPath.substr(old.meshPath.find_last_of('/') + 1));
+            if (old.name.starts_with("ocim")) {
+                const std::string marker = road ? "_road_" : "_rail_";
+                stem = tramRoadWithoutAdapter(old.name.substr(old.name.find(marker) + marker.size()));
+                if (tramRoadReversed(stem)) stem.resize(stem.size()-8);
+            } else if (stem.ends_with("_terminus") && old.name.starts_with("tram_")) stem = old.name.substr(5);
+            return city_.catalog.find("ocim" + std::to_string(tool.variation) + (road ? "_road_" : "_rail_") + stem);
+        };
+        // Only the nodes visited by the mouse stroke have a direction.
+        // Endpoint repairs may add neighbours in either order to the plan.
+        std::unordered_map<std::uint32_t, Vec3> headings;
+        headings.reserve(result.way.size());
+        for (std::size_t i = 0; i < result.way.size(); ++i) {
+            const Vec3 at = result.way[i];
+            const Vec3 before = result.way[i ? i-1 : i];
+            const Vec3 after = result.way[std::min(i+1, result.way.size()-1)];
+            const float cs = city_.map.cellSize;
+            headings[nodeKey(static_cast<int>(at.x/cs)-2, static_cast<int>(at.z/cs)-2)] = after-before;
+        }
+        const auto directed = [&](const ObjectDef* def, int rotation, Vec3 drag) {
+            if (!vfs_ || !isOneWayTramRoad(def->variation)) return def;
+            const auto paths = RoadNetwork::tileLanes(ObjectMesh::parse(vfs_->read(def->meshPath)).nodes, "");
+            if (paths.size() != (isTramTrack(*def) ? 2u : 1u)) return def;
+            const auto& points = paths.front().points;
+            const Vec3 d = points.back().position - points.front().position;
+            const float yaw = kPi + static_cast<float>(rotation) * kPi / 2;
+            const Vec3 heading{d.x * std::cos(yaw) + d.z * std::sin(yaw), 0, d.z * std::cos(yaw) - d.x * std::sin(yaw)};
+            if (dot(heading, drag) < -0.01f)
+                if (const auto* reverse = city_.catalog.find(def->name + "_reverse")) return reverse;
+            return def;
+        };
+        const std::size_t tracks = result.pieces.size();
+        for (std::size_t i = 0; i < tracks; ++i) {
+            const Piece raw = result.pieces[i];
+            if (!isTramTrack(*raw.def)) continue;
+            Held track;
+            track.def = raw.def; track.x = raw.x; track.z = raw.z;
+            track.rotation = raw.rotation; track.height = raw.height;
+            const auto roadId = tramRoad(track);
+            if (roadId == kNone) continue;
+            const Held road = held(roadId);
+            const int wanted = tool.variation == kGrassTramRoad ? 5 : 2;
+            if (wayType(road.def->type) != wanted) continue;
+            const auto [nx,nz] = wayNodeOf(*raw.def, raw.rotation, raw.x, raw.z);
+            const auto stroke = headings.find(nodeKey(nx,nz));
+            if (isOneWayTramRoad(tool.variation) && stroke == headings.end()) continue;
+            const Vec3 drag = stroke == headings.end() ? to-from : stroke->second;
+            auto parent = converted.find(roadId);
+            if (parent == converted.end()) {
+                const ObjectDef* def = variant(*road.def, true);
+                if (!def) { result.refusal = "This road cannot carry this tram track type."; return result; }
+                def = directed(def, road.rotation, drag);
+                const auto index = static_cast<std::uint32_t>(result.pieces.size());
+                parent = converted.emplace(roadId, index).first;
+                const int texture = roadId & kLaid ? (textures_.contains(roadId) ? textures_.at(roadId) : 0) : static_cast<int>(city_.map.items[roadId].textureVariation());
+                result.pieces.push_back({def, road.x, road.z, road.height, road.rotation, kNone, kNone, texture});
+                if (replaced.insert(roadId).second) result.removed.push_back(roadId);
+                if (const auto children = children_.find(roadId); children != children_.end())
+                    for (auto child : children->second)
+                        if (part(child) && replaced.insert(child).second) result.removed.push_back(child);
+            }
+            Piece& rails = result.pieces[i];
+            if (const auto* def = variant(*raw.def, false)) rails.def = directed(def, raw.rotation, drag);
+            else { result.refusal = "No compatible tram piece exists for this road."; return result; }
+            rails.parent = parent->second; rails.parentId = kNone;
+        }
+        if (converted.empty()) {
+            result.refusal = tool.variation == kGrassTramRoad ? "Apply these central tram tracks to a large road." : "Apply these one-way tram tracks to a small road.";
+            return result;
+        }
+        const std::size_t roadCount = result.pieces.size() - tracks;
+        std::rotate(result.pieces.begin(), result.pieces.begin() + static_cast<std::ptrdiff_t>(tracks), result.pieces.end());
+        for (Piece& piece : result.pieces)
+            if (piece.parent != kNone) piece.parent = static_cast<std::uint32_t>(piece.parent >= tracks ? piece.parent - tracks : piece.parent + roadCount);
+        finish(result, replaced);
+        return result;
+    }
     Plan result;
+    result.integratedRails = tool.road != Road::Tram && isTramRoad(tool.variation);
     const float cs = city_.map.cellSize;
     const int W = static_cast<int>(city_.map.width), D = static_cast<int>(city_.map.depth);
     const int mode = static_cast<int>(tool.road); // 0 to 5 the roads, 6 the railway, 10 the alleys, 17 the tram rails
@@ -308,6 +365,10 @@ MetroLayout::Plan MetroLayout::planRoad(Vec3 from, Vec3 to, const RoadTool& tool
     // an avenue, with the connections in the byte of that road.
     const bool tram = tool.road == Road::Tram;
     const bool bridge = tool.way == Way::Bridge, tunnel = tool.way == Way::Tunnel;
+    if (isTramRoad(tool.variation) && (bridge || tunnel)) {
+        result.refusal = "These tram streets must be built on the ground.";
+        return result;
+    }
     int type = alley ? 1 : rail ? 9 : tram ? 10 : mode + 2; // FUN_100f2e60: toolMode to item type
     int shift = mode == 3 ? 8 : mode == 4 ? 16 : (mode == 5 || rail) ? 24 : 0; // the byte of the connections
     const bool wide = mode >= 3 && mode <= 5;
@@ -842,11 +903,14 @@ MetroLayout::Plan MetroLayout::planRoad(Vec3 from, Vec3 to, const RoadTool& tool
                 else if (rx == s.x && rz == s.z + st) rbit = 0x01;
                 if (rx == s.x && rz == s.z) {
                     // The same node: one piece with both ways.
-                    const bool sameKind = tram ? r->type == type : r->type == type || (type < 5 && r->type < 5) || rail;
+                    const bool customJoin = isTramRoad(tool.variation) || isTramRoad(r->variation);
+                    const bool sameKind = tram ? r->type == type : r->type == type || (type < 5 && r->type < 5) || (customJoin && type >= 2 && type <= 6 && r->type >= 2 && r->type <= 6) || rail;
                     if (!(height == kGround || r->height == height) || !sameKind || (r->flags & 0xf0)) continue;
                     std::uint32_t rflags = r->flags & ~4u;
                     if (!(rflags & 0xc000)) rflags &= ~0xf0u;
-                    Work m = make(r->type, tram ? r->variation : tool.variation, r->connections | conn, r->connections2, rflags, s.x, s.z, r->height, r->texture);
+                    const bool crossesTramStreet = !tram && isTramRoad(r->variation) && (conn & ~r->connections);
+                    const int jointType = !tram && customJoin && type >= 2 && type <= 6 && r->type >= 2 && r->type <= 6 ? std::max(type, r->type) : r->type;
+                    Work m = make(jointType, tram || crossesTramStreet ? r->variation : tool.variation, r->connections | conn, r->connections2, rflags, s.x, s.z, r->height, r->texture);
                     if (m.error) continue;
                     if (own != kNone) replaced.erase(own);
                     m.merged = true;
@@ -1149,6 +1213,7 @@ MetroLayout::Plan MetroLayout::planRoad(Vec3 from, Vec3 to, const RoadTool& tool
     // A piece that would replace one just like it changes nothing: neither goes
     // in the plan, so the tools drawn again over what is there lay nothing.
     const auto unchanged = [&](const Work& w) {
+        if (tool.repaint) return false;
         if (w.replaces == kNone || !w.def || w.error) return false;
         const auto k = roadNodeOfId_.find(w.replaces);
         if (k == roadNodeOfId_.end()) return false;
@@ -1165,8 +1230,11 @@ MetroLayout::Plan MetroLayout::planRoad(Vec3 from, Vec3 to, const RoadTool& tool
         return true;
     });
     // The plan: what is replaced goes, then the pieces with their parts (onPlace).
-    for (const Work& w : list) {
-        result.way.push_back({(static_cast<float>(w.nx) + step / 2.0f) * cs, static_cast<float>(w.height) * GridMap::kHeightUnit, (static_cast<float>(w.nz) + step / 2.0f) * cs});
+    if (tool.repaint)
+        for (const Step& s : steps)
+            result.way.push_back({(static_cast<float>(s.x)+2)*cs, 0, (static_cast<float>(s.z)+2)*cs});
+    for (Work& w : list) {
+        if (!tool.repaint) result.way.push_back({(static_cast<float>(w.nx) + step / 2.0f) * cs, static_cast<float>(w.height) * GridMap::kHeightUnit, (static_cast<float>(w.nz) + step / 2.0f) * cs});
         if (w.replaces != kNone) removed.push_back(w.replaces);
         const char* const noPiece = tram ? "No rails piece fits there." : "No road piece fits there.";
         if (!w.def) {
@@ -1174,6 +1242,28 @@ MetroLayout::Plan MetroLayout::planRoad(Vec3 from, Vec3 to, const RoadTool& tool
             continue;
         }
         if (w.error && result.refusal.empty()) result.refusal = noPiece;
+        if (isOneWayTramRoad(w.def->variation) && !tram) {
+            // A symmetric connection key has no direction. Keep the existing
+            // street's direction on edits; new tiles follow the drag.
+            bool backward = false;
+            if (w.replaces != kNone && defOf(w.replaces) && isOneWayTramRoad(defOf(w.replaces)->variation)) {
+                const auto old = roadNodeOfId_.find(w.replaces);
+                if (old != roadNodeOfId_.end())
+                    for (const RoadNode& r : roadNodes_.at(old->second))
+                        if (r.id == w.replaces && turn32(w.def->connections, r.rotation) == w.conn) w.rotation = r.rotation;
+                backward = tramRoadReversed(defOf(w.replaces)->name);
+            } else if (vfs_ && length(to - from) > 0.1f) {
+                const auto paths = RoadNetwork::tileLanes(ObjectMesh::parse(vfs_->read(w.def->meshPath)).nodes, "");
+                if (paths.size() == 1) {
+                    const Vec3 d = paths.front().points.back().position - paths.front().points.front().position;
+                    const float yaw = kPi + static_cast<float>(w.rotation) * kPi / 2;
+                    const Vec3 world{d.x * std::cos(yaw) + d.z * std::sin(yaw), 0, d.z * std::cos(yaw) - d.x * std::sin(yaw)};
+                    backward = dot(world, to - from) < 0;
+                }
+            }
+            if (backward)
+                if (const auto* reverse = city_.catalog.find(w.def->name + "_reverse")) w.def = reverse;
+        }
         const auto [cx, cz] = wayCornerOf(*w.def, w.rotation, w.nx, w.nz);
         Piece p{w.def, cx, cz, w.height, w.rotation, kNone};
         p.texture = w.texture;
@@ -1186,6 +1276,49 @@ MetroLayout::Plan MetroLayout::planRoad(Vec3 from, Vec3 to, const RoadTool& tool
                 if (part(child)) result.removed.push_back(child), replaced.insert(child);
     }
     if (tramRefused) result.refusal = "Trams cannot go there.";
+    // The profile conversion above still needs the raw rail tiles. It
+    // calls finish once the replacement roads have been added to the plan.
+    if (tool.repaint) return result;
+    // A mixed junction includes the short approach tiles inside its own
+    // footprint. A small-road drag visits those nodes too; the junction
+    // replaces them rather than leaving overlapping roads underneath it.
+    std::vector<bool> absorbed(result.pieces.size(), false);
+    for (std::size_t i = 0; i < result.pieces.size(); ++i) {
+        const Piece& junction = result.pieces[i];
+        if (!isCarRoad(*junction.def) || !isTramRoad(junction.def->variation) || !junction.def->concave) continue;
+        const auto [jw, jl] = extentOf(*junction.def, junction.rotation);
+        const auto inside = [&](const ObjectDef& def, int x, int z, int rotation, int height) {
+            if (!isCarRoad(def) || wayType(def.type) >= wayType(junction.def->type) || height != junction.height) return false;
+            const auto [w, l] = extentOf(def, rotation);
+            return x >= junction.x && z >= junction.z && x + w <= junction.x + jw && z + l <= junction.z + jl;
+        };
+        for (std::size_t j = 0; j < result.pieces.size(); ++j) {
+            const Piece& p = result.pieces[j];
+            if (inside(*p.def, p.x, p.z, p.rotation, p.height)) absorbed[j] = true;
+        }
+        for (int z = junction.z; z < junction.z + jl; ++z)
+            for (int x = junction.x; x < junction.x + jw; ++x) {
+                const auto block = blocks_.find(static_cast<std::uint32_t>(z) * city_.map.width + static_cast<std::uint32_t>(x));
+                if (block == blocks_.end()) continue;
+                for (const Block& b : block->second) {
+                    if (replaced.contains(b.id) || !defOf(b.id) || !cellsOfId_.contains(b.id)) continue;
+                    const Held h = held(b.id);
+                    if (!inside(*h.def, h.x, h.z, h.rotation, h.height)) continue;
+                    for (auto id : this->familyOf(b.id, true))
+                        if (replaced.insert(id).second) result.removed.push_back(id);
+                }
+            }
+    }
+    std::size_t pieceIndex = 0;
+    std::erase_if(result.pieces, [&](const Piece&) { return absorbed[pieceIndex++]; });
+    for (const Piece& road : result.pieces) {
+        if (!isCarRoad(*road.def) || !isTramRoad(road.def->variation)) continue;
+        const auto [nx, nz] = wayNodeOf(*road.def, road.rotation, road.x, road.z);
+        if (const auto found = roadNodes_.find(nodeKey(nx, nz)); found != roadNodes_.end())
+            for (const RoadNode& r : found->second)
+                if (r.type >= 10 && r.type <= 12 && r.height == road.height && replaced.insert(r.id).second)
+                    result.removed.push_back(r.id);
+    }
     const std::string refusal = result.refusal;
     finish(result, replaced);
     if (!refusal.empty()) result.refusal = refusal;

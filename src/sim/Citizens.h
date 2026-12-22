@@ -178,6 +178,7 @@ public:
     unsigned popularity(std::uint32_t placement) const;
     /// Ordinary road segment beside a building, or RoadNetwork::kNone.
     std::uint32_t roadAccess(std::uint32_t placement) const;
+    void refreshRoadAccess(const RoadNetwork& network);
     /// Trips by line ended since the last call, and the kinds of line taken, a bit each.
     struct Ride { std::uint32_t citizen = 0, start = kNowhere, target = kNowhere; std::uint8_t used = 0; };
     std::vector<Ride> takeRides() { return std::exchange(rides_, {}); }

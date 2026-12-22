@@ -7,6 +7,7 @@
 #include "sim/Metro.h"
 
 #include <set>
+#include <algorithm>
 
 namespace ocim {
 namespace {
@@ -123,6 +124,31 @@ Timeline::Rules timelineRules(const ObjectCatalog& catalog, const Vfs& vfs) {
             return held(map, rails.parent).flags;
         });
     };
+    rules.clears = [held](GridMap& map, std::uint32_t added, std::uint32_t other) {
+        Held h = held(map, other);
+        const Held mine = held(map, added);
+        // FUN_100c4190 calls FUN_100c1570 only for an item that covers, not optional nor temporary, not a marker.
+        if (!mine.def || (mine.flags & 0x300004) != 0x4 || mine.def->typeCode == 21) return false;
+        if ((h.flags & 0x2b00000) != 0x200000 || !MetroLayout::inClearRange(mine, h)) return false;
+        if (const auto settled = MetroLayout::settledHeight(h, map)) h.height = map.items[other].height = static_cast<std::int16_t>(*settled);
+        return MetroLayout::clears(mine, h);
+    };
+    rules.fit = [held](GridMap& map, std::uint32_t added) {
+        const Held h = held(map, added);
+        std::uint32_t lock = h.flags;
+        bool onBridge = false;
+        if (h.parent != MetroLayout::kNone) {
+            const Held up = held(map, h.parent);
+            // Rails take the lock of their road (FUN_100e9730).
+            if (h.def && h.def->typeCode >= 10 && h.def->typeCode <= 12) lock = (lock | 0xc000) & up.flags;
+            onBridge = (up.flags & 0xc000) != 0;
+        }
+        MetroLayout::fitGround(h, lock, onBridge, map);
+    };
+    rules.reach = [held](const GridMap& map, std::uint32_t added) {
+        const Held h = held(map, added);
+        return h.def ? MetroLayout::clearReach(h) : 1;
+    };
     return rules;
 }
 
@@ -135,7 +161,6 @@ City City::load(const Vfs& vfs, std::string_view mapPath, std::uint32_t day) {
     ObjectCatalog catalog = ObjectCatalog::forMap(vfs, mapPath);
     const std::string timelinePath = stripExtension(mapPath) + ".timeline";
     std::uint32_t at = 0;
-    std::vector<Timeline::ItemRef> taken;
     if (vfs.exists(timelinePath)) {
         try {
             const Timeline timeline = Timeline::parse(vfs.read(timelinePath));
@@ -144,50 +169,17 @@ City City::load(const Vfs& vfs, std::string_view mapPath, std::uint32_t day) {
                 const Timeline::Report r = timeline.apply(map, timeline.savedDay + 1, day, timelineRules(catalog, vfs));
                 log::info("timeline " + timelinePath + ": days " + std::to_string(timeline.savedDay + 1) + " to " + std::to_string(day) + ", " +
                           std::to_string(r.added) + " objects added, " + std::to_string(r.removed) + " removed, " + std::to_string(r.missing) + " not found");
-                taken = r.taken;
             }
         } catch (const std::exception& e) {
             log::warning("timeline " + timelinePath + ": " + e.what());
         }
     }
     City city = build(std::move(map), std::move(catalog), vfs, mapPath);
-    city.mend(vfs, taken);
     city.day = at;
     // The timeline counts days from 1 January 1920 (day 701265 in the
     // game's civil calendar). Start the inhabitants in the requested year.
     city.location.year = yearOfDay(701265L + static_cast<long>(day));
     return city;
-}
-
-void City::mend(const Vfs& vfs, const std::vector<Timeline::ItemRef>& taken) {
-    if (taken.empty()) return;
-    Timeline change;
-    change.days.push_back({1, {{}}});
-    std::vector<Timeline::Action>& actions = change.days[0].groups[0].actions;
-    {
-        const MetroLayout layout(*this, &vfs);
-        const MetroLayout::Plan plan = layout.planMend(taken);
-        // The actions of a group apply from the last: what goes, then what comes.
-        for (const MetroLayout::Piece& p : plan.pieces) {
-            Timeline::Action a;
-            a.type = Timeline::Add;
-            a.item = {p.def->name, static_cast<std::int16_t>(p.x), static_cast<std::int16_t>(p.height), static_cast<std::int16_t>(p.z),
-                      static_cast<std::int16_t>(p.rotation), static_cast<std::uint32_t>(p.texture & 3)};
-            actions.push_back(std::move(a));
-        }
-        for (const std::uint32_t id : plan.removed) {
-            Timeline::Action a;
-            a.type = Timeline::Remove;
-            a.item = layout.refOf(id);
-            actions.push_back(std::move(a));
-        }
-    }
-    if (actions.empty()) return;
-    const std::string at = path;
-    const std::uint32_t was = day;
-    change.apply(map, 1, 1);
-    *this = build(std::move(map), std::move(catalog), vfs, at);
-    day = was;
 }
 
 City City::empty(const Vfs& vfs, std::uint32_t width, std::uint32_t depth, const std::string& location) {
@@ -219,6 +211,26 @@ City City::build(GridMap gridMap, ObjectCatalog objects, const Vfs& vfs, std::st
 
     city.location = Location::load(vfs, mapPath, city.catalog.location());
 
+    // Recompute adjoining single-track ports for maps made with older models.
+    // Keep every item index and parent so saved stops and lines remain valid.
+    if (std::any_of(city.map.names.begin(), city.map.names.end(), [](const std::string& n) { return n.starts_with("ocim2"); })) {
+        MetroLayout layout(city, &vfs);
+        for (const auto& [id, piece] : layout.tramRefresh()) {
+            auto& item = city.map.items[id];
+            if (city.map.names[item.name] != piece.def->name) {
+                auto name = std::find(city.map.names.begin(), city.map.names.end(), piece.def->name);
+                if (name == city.map.names.end()) {
+                    city.map.names.push_back(piece.def->name);
+                    name = city.map.names.end()-1;
+                }
+                item.name = static_cast<decltype(item.name)>(name-city.map.names.begin());
+            }
+            item.x = static_cast<decltype(item.x)>(piece.x);
+            item.z = static_cast<decltype(item.z)>(piece.z);
+            item.rotation = static_cast<decltype(item.rotation)>(piece.rotation);
+        }
+    }
+
     std::vector<const ObjectDef*> defs;
     for (const std::string& name : city.map.names) defs.push_back(city.catalog.find(name));
 
@@ -240,6 +252,57 @@ City City::build(GridMap gridMap, ObjectCatalog objects, const Vfs& vfs, std::st
         city.cover(p, true);
         city.placements.push_back(p);
     }
+    // Optional foliage in the saved maps can overlap later construction.
+    // Resolve it against the actual paved/covered footprints and height
+    // ranges. Walk maps describe access, so even an entirely walkable apron
+    // must keep its asphalt free of forest trees. Keep the saved
+    // items (and their indices) intact for parents and timeline references.
+    std::vector<std::vector<std::size_t>> occupied(city.map.cells.size());
+    for (std::size_t i = 0; i < city.placements.size(); ++i) {
+        const Placement& p = city.placements[i];
+        if (p.def->optional || (!p.def->covers && !p.def->paved)) continue;
+        under(city.map, p, [&](std::uint32_t x, std::uint32_t z, unsigned) {
+            auto& at = occupied[std::size_t(z) * city.map.width + x];
+            if (at.empty() || at.back() != i) at.push_back(i);
+        });
+    }
+    const auto held = [&](const Placement& p) {
+        const auto& item = city.map.items[p.item];
+        MetroLayout::Held h;
+        h.def = p.def;
+        h.id = p.item;
+        h.x = item.x;
+        h.z = item.z;
+        h.height = item.height;
+        h.rotation = item.rotation;
+        h.flags = item.flags | p.def->flags;
+        if (item.parent) h.parent = item.parent - 1;
+        return h;
+    };
+    std::vector<bool> hidden(city.placements.size(), false);
+    for (std::size_t i = 0; i < city.placements.size(); ++i) {
+        const Placement& p = city.placements[i];
+        if (!p.def->optional || p.def->type != "GRID_ITEM_TREE") continue;
+        const auto tree = held(p);
+        under(city.map, p, [&](std::uint32_t x, std::uint32_t z, unsigned q) {
+            if (hidden[i]) return;
+            for (const auto other : occupied[std::size_t(z) * city.map.width + x]) {
+                const auto structure = held(city.placements[other]);
+                if ((structure.flags & 0x400000) || tree.parent == structure.id) continue;
+                if (tree.height >= structure.height + structure.def->height * 256 ||
+                    tree.height + tree.def->height * 256 <= structure.height - structure.def->negHeight * 256) continue;
+                const int w = structure.rotation & 1 ? structure.def->gridLength : structure.def->gridWidth;
+                const int l = structure.rotation & 1 ? structure.def->gridWidth : structure.def->gridLength;
+                if (cellShape(turnDiagonals(structure.def->diagonals, structure.rotation), structure.def->concave,
+                              w, l, static_cast<int>(x) - structure.x, static_cast<int>(z) - structure.z) & (0x100u << q)) {
+                    hidden[i] = true;
+                    break;
+                }
+            }
+        });
+    }
+    std::size_t placementIndex = 0;
+    std::erase_if(city.placements, [&](const Placement&) { return hidden[placementIndex++]; });
     city.changedCells.clear(); // the complete terrain is uploaded at load
     if (city.unresolved) {
         std::string list;

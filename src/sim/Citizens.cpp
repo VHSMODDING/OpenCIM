@@ -198,6 +198,33 @@ std::uint32_t Citizens::roadAccess(std::uint32_t placement) const {
     return it == byPlacement_.end() ? RoadNetwork::kNone : buildings_[it->second].segment;
 }
 
+void Citizens::refreshRoadAccess(const RoadNetwork& network) {
+    carWays_.batch.finish();
+    constexpr float tile = 40;
+    const auto key = [](Vec3 p, int dx, int dz) {
+        return (static_cast<std::int64_t>(std::floor(p.x/tile))+dx)*100003 + static_cast<std::int64_t>(std::floor(p.z/tile))+dz;
+    };
+    std::unordered_map<std::int64_t, std::vector<std::uint32_t>> roads;
+    for (std::uint32_t i = 0; i < network.segments().size(); ++i) {
+        const auto& segment = network.segments()[i];
+        const auto& lane = network.lanes()[segment.lane];
+        if (segment.way == RoadNetwork::Road && !lane.removed && !lane.intersection && !lane.laneChange && segment.nextCount && segment.previousCount && segment.speedLimit <= kSlowRoad)
+            roads[key(segment.to, 0, 0)].push_back(i);
+    }
+    for (auto& building : buildings_) {
+        if (building.segment == kNone || !network.lanes()[network.segments()[building.segment].lane].removed) continue;
+        building.segment = kNone;
+        float best = (building.kerb+24)*(building.kerb+24);
+        for (int dz = -2; dz <= 2; ++dz) for (int dx = -2; dx <= 2; ++dx)
+            if (const auto found = roads.find(key(building.position, dx, dz)); found != roads.end())
+                for (auto i : found->second) {
+                    const float distance = flat2(network.segments()[i].to, building.position);
+                    if (distance < best) { best = distance; building.segment = i; }
+                }
+        if (building.segment != kNone) building.kerb = std::sqrt(best);
+    }
+}
+
 void Citizens::findWork(Citizen& c) {
     auto& places = freeWork_[c.kind];
     for (int i = 0; i < kDraws && !places.empty(); ++i) {

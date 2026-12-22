@@ -185,7 +185,9 @@ private:
     std::vector<float> holdCrossings(const std::vector<Obstacle>& first);
     /// Remove a boat only when its stern has passed the edge of the map.
     float boatEnd(const Vehicle& v) const;
+    bool yieldingBoat(const Vehicle& boat) const;
     bool waterClear(Vehicle v) const;
+    bool hullOnWater(const std::vector<Vec3>& hull) const;
     std::vector<std::uint16_t> boatRouteCosts(float berthRadius) const;
     std::vector<Vec3> body(const Vehicle& v) const;
     void appendAgents(const Vehicle& v, std::vector<Agent>& out) const;

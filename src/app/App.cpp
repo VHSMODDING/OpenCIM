@@ -60,6 +60,8 @@ class MixerOutput final : public ui::SoundOutput {
 public:
     explicit MixerOutput(Mixer& mixer) : mixer_(mixer) {}
     std::uint32_t start(std::shared_ptr<const Bytes> sound, float volume, bool loop) override { return mixer_.start(std::move(sound), volume, loop); }
+    double duration(std::shared_ptr<const Bytes> sound) const override { return Mixer::duration(std::move(sound)); }
+    double position(std::uint32_t id) const override { return mixer_.position(id); }
     void stop(std::uint32_t id) override { mixer_.stop(id); }
     void setVolume(std::uint32_t id, float volume) override { mixer_.setVoiceVolume(id, volume); }
     bool playing(std::uint32_t id) const override { return mixer_.playing(id); }

@@ -3,6 +3,7 @@
 
 #include "core/Log.h"
 #include "core/Text.h"
+#include "game/TramRoads.h"
 
 #include <algorithm>
 #include <atomic>
@@ -527,7 +528,10 @@ void RoadNetwork::findCrossings() {
     struct Point { Vec3 at, way; std::uint32_t lane; bool crossover; };
     const auto cellOf = [](float v) { return static_cast<std::int32_t>(std::floor(v / kCell)); };
     const auto key = [](std::int32_t x, std::int32_t z) { return static_cast<std::uint64_t>(static_cast<std::uint32_t>(x)) << 32 | static_cast<std::uint32_t>(z); };
-    for (Lane& l : lanes_) l.firstCrossing = l.crossingCount = 0;
+    for (Lane& l : lanes_) {
+        l.firstCrossing = l.crossingCount = 0;
+        l.singleTrack = kNone;
+    }
     crossings_.clear();
     std::unordered_map<std::uint64_t, std::vector<Point>> rails;
     const auto along = [&](std::uint32_t i, const auto& visit) {
@@ -551,7 +555,7 @@ void RoadNetwork::findCrossings() {
     std::vector<std::pair<std::uint32_t, std::uint32_t>> pairs;
     for (std::uint32_t i = 0; i < segments_.size(); ++i) {
         const Segment& s = segments_[i];
-        if (s.way != Road || lanes_[s.lane].removed) continue;
+        if ((s.way != Road && !reservedTramLanes_.contains(s.lane)) || lanes_[s.lane].removed) continue;
         // Most streets have no rails: look at the segment's own cells first.
         const auto first = cellOf(std::min(s.from.x, s.to.x) - 2), last = cellOf(std::max(s.from.x, s.to.x) + 2);
         const auto top = cellOf(std::min(s.from.z, s.to.z) - 2), bottom = cellOf(std::max(s.from.z, s.to.z) + 2);
@@ -565,12 +569,54 @@ void RoadNetwork::findCrossings() {
                     const auto it = rails.find(key(cellOf(p.x) + dx, cellOf(p.z) + dz));
                     if (it == rails.end()) continue;
                     for (const Point& r : it->second)
-                        if (flatDistance(p, r.at) < kWidth && std::abs(p.y - r.at.y) < 1.5f && (r.crossover || way.x * r.way.x + way.z * r.way.z < kSameWay)) {
+                        if (r.lane != s.lane && flatDistance(p, r.at) < kWidth && std::abs(p.y - r.at.y) < 1.5f && (r.crossover || way.x * r.way.x + way.z * r.way.z < kSameWay)) {
                             pairs.emplace_back(s.lane, r.lane);
                             pairs.emplace_back(r.lane, s.lane);
                         }
                 }
         });
+    }
+    // Reserve a whole single-track section, including when a tram stops
+    // halfway along it. Otherwise two opposing services could each enter
+    // an empty half and become stuck facing one another at the next stop.
+    std::unordered_map<std::uint32_t, std::vector<std::pair<std::uint32_t, bool>>> shared;
+    const auto link = [&](std::uint32_t a, std::uint32_t b, bool opposite) {
+        if (lanes_[a].removed || lanes_[b].removed) return;
+        shared[a].emplace_back(b, opposite);
+        shared[b].emplace_back(a, opposite);
+    };
+    for (const auto& [a, b] : reservedTramPairs_) link(a, b, true);
+    for (const auto a : reservedTramLanes_) {
+        const Lane& lane = lanes_[a];
+        if (lane.removed || !lane.segmentCount) continue;
+        const Segment& last = segments_[lane.firstSegment + lane.segmentCount - 1];
+        for (std::uint32_t n = 0; n < last.nextCount; ++n) {
+            const Segment& after = segments_[next(last, n)];
+            if (reservedTramLanes_.contains(after.lane) && dot(last.toTangent, after.fromTangent) > 0.5f) link(a, after.lane, false);
+        }
+    }
+    std::unordered_map<std::uint32_t, bool> direction;
+    for (const auto& [start, neighbours] : shared) {
+        (void)neighbours;
+        if (direction.contains(start)) continue;
+        std::array<std::vector<std::uint32_t>, 2> sides;
+        std::vector<std::uint32_t> open{start};
+        direction[start] = false;
+        for (std::size_t n = 0; n < open.size(); ++n) {
+            const auto lane = open[n];
+            sides[direction.at(lane)].push_back(lane);
+            for (const auto& [other, opposite] : shared.at(lane))
+                if (!direction.contains(other)) {
+                    direction[other] = direction.at(lane) != opposite;
+                    open.push_back(other);
+                }
+        }
+        if (!sides[1].empty())
+            for (const auto lane : open) lanes_[lane].singleTrack = start;
+        for (const auto a : sides[0]) for (const auto b : sides[1]) {
+            pairs.emplace_back(a, b);
+            pairs.emplace_back(b, a);
+        }
     }
     std::sort(pairs.begin(), pairs.end());
     pairs.erase(std::unique(pairs.begin(), pairs.end()), pairs.end());
@@ -917,6 +963,10 @@ std::pair<std::uint32_t, std::uint32_t> RoadNetwork::addObject(const ObjectDef& 
     const bool avenue = def.type == "GRID_ITEM_AVENUE_ROAD" || def.type == "GRID_ITEM_AVENUE_TRAM";
     const float cells = metro ? 10.0f : tram || small ? 6.0f : large || avenue ? 8.0f : 10.0f;
     addTile(lanes, position, yaw, cells * cellSize, metro ? Metro : tram ? Tram : Road);
+    if (tram && isOneWayTramRoad(def.variation) && lanes.size() == 2) {
+        for (std::uint32_t lane = firstLane; lane < lanes_.size(); ++lane) reservedTramLanes_.insert(lane);
+        reservedTramPairs_.emplace_back(firstLane, firstLane + 1);
+    }
     // A terminus's crossover: its lane that ends on the other track.
     if (tram && def.meshPath.starts_with("addons/opencim/tracks/") && def.meshPath.ends_with("_terminus.object"))
         for (std::uint32_t l = firstLane; l < lanes_.size(); ++l) {
@@ -931,7 +981,34 @@ std::pair<std::uint32_t, std::uint32_t> RoadNetwork::addObject(const ObjectDef& 
         return {firstLane, static_cast<std::uint32_t>(lanes_.size()) - firstLane};
     }
     const auto road = small ? StopSite::Road::Small : large ? StopSite::Road::Large : StopSite::Road::Avenue;
+    const std::size_t firstSite = stopSites_.size();
     addStopSites(first, position, yaw, road, def.hasDiagonalShape);
+    if (isOneWayTramRoad(def.variation)) {
+        // A left-hand tram lane boards from the left pavement, even though
+        // it runs in the same direction as traffic on the other lane.
+        const Vec3 across{std::sin(yaw), 0, std::cos(yaw)};
+        for (std::size_t i = firstSite; i < stopSites_.size(); ++i) {
+            auto& site = stopSites_[i];
+            const Vec3 halt = segments_[site.segment].from;
+            const float side = dot(halt - position, across) < 0 ? -1.0f : 1.0f;
+            site.position = position + across * (3.0f * side);
+            site.position.y = tram ? halt.y : halt.y + 0.2f;
+            const Vec3 modelSide{std::sin(site.yaw), 0, std::cos(site.yaw)};
+            if (dot(site.position - halt, modelSide) < 0) site.yaw += kPi;
+            if (tram && lanes.size() == 2) {
+                // One physical boarding side also serves a tram approaching
+                // on the reverse path of this same reserved track.
+                const auto& main = segments_[site.segment];
+                for (std::size_t j = first; j < segments_.size(); ++j) {
+                    const auto& other = segments_[j];
+                    if (other.lane == main.lane || length(other.from - main.from) > 0.1f || dot(other.fromTangent, main.fromTangent) > -0.5f) continue;
+                    site.alternative = static_cast<std::uint32_t>(j);
+                    site.alternativeHalt = std::min(site.halt, other.length - 0.2f);
+                    break;
+                }
+            }
+        }
+    }
     return {firstLane, static_cast<std::uint32_t>(lanes_.size()) - firstLane};
 }
 
@@ -1191,6 +1268,7 @@ void RoadNetwork::prepareLandmarks() const {
 }
 
 std::vector<std::uint32_t> RoadNetwork::route(std::uint32_t from, std::uint32_t to, std::uint32_t variety, const std::vector<std::uint16_t>* queues, bool allowStationTurns, bool allowBufferTurns) const {
+    if (from >= segments_.size() || to >= segments_.size() || lanes_[segments_[from].lane].removed || lanes_[segments_[to].lane].removed) return {};
     prepareLandmarks();
     using Open = Search::Open;
     // One search state per thread: ways may be looked for on several cores

@@ -184,6 +184,7 @@ private:
         std::array<float, 4> headlampUv{}, headlampUv2{}; ///< authored lenses missing from the specular atlas
         GLuint signMask = 0;
         int signStyle = 0; // 1 authored sign, 2 chasing marquee, 3 restaurant
+        std::shared_ptr<const RotorRig> rotors;
         float signFrameRate = 0; ///< Tokyo's four-row animated advertisement atlas
         int windowThreshold = 155;
         enum class Pass { Opaque, Decal, Blend, Additive } pass = Pass::Opaque;
@@ -289,9 +290,9 @@ private:
     void cull(const View& view, RenderStats& stats);
     void bindInstances(const Batch& batch) const;
     /// Brings the shadows up to date and gives the map to read, 0 for none.
-    GLuint updateShadows(const Camera& camera, const RenderOptions& options, RenderStats& stats);
+    GLuint updateShadows(const Camera& camera, const RenderOptions& options, RenderStats& stats, float seconds);
     bool shadowsUsable(const Camera& camera, float needed, const RenderOptions& options) const;
-    void drawCasters(RenderStats& stats);
+    void drawCasters(RenderStats& stats, float seconds);
     /// The ways seen from above around the camera, as their surface class: where
     /// the ground's water finds the kerb. Drawn again when the camera has moved
     /// far or the ways changed, and only while the ground is wet.

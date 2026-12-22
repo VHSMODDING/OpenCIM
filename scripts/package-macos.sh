@@ -32,11 +32,11 @@ for notice in SDL DearImGui miniaudio zlib; do
   cp "$build/third-party-licenses/$notice.txt" "$stage/third-party-licenses/"
 done
 cp "$root/README.md" "$root/LICENSE" "$root/THIRD_PARTY.md" "$root/COMPATIBILITY.md" "$stage/"
-extras=(README.md LICENSE THIRD_PARTY.md COMPATIBILITY.md third-party-licenses)
+extras=(README.md LICENSE THIRD_PARTY.md COMPATIBILITY.md third-party-licenses docs)
+mkdir -p "$stage/docs"
+cp -R "$root/docs/MODDING.md" "$root/docs/formats" "$stage/docs/"
 if [[ -f "$root/docs/RELEASE-$version.md" ]]; then
-  mkdir -p "$stage/docs"
   cp "$root/docs/RELEASE-$version.md" "$stage/docs/"
-  extras+=(docs)
 fi
 cat > "$app/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>

@@ -285,14 +285,45 @@ GLuint TextureCache::signMask(const std::string& diffuse, const std::string& emi
     }
 }
 
-GLuint TextureCache::buildingWindows(const std::string& specular, int threshold) {
-    const std::string key = "building-windows:" + Vfs::normalise(specular) + ":" + std::to_string(threshold);
+// Bake the design once so mipmaps average both the lead and the coloured glass.
+static std::array<std::uint8_t, 3> glassColour(float x, float y, bool rose) {
+    using Colour = std::array<std::uint8_t, 3>;
+    constexpr Colour blue{42, 75, 170}, azure{75, 149, 179}, wine{177, 42, 51};
+    constexpr Colour amber{224, 149, 59}, pearl{236, 210, 154}, lead{15, 17, 26};
+    if (rose) {
+        const float r = std::hypot(x, y);
+        const float angle = std::atan2(y, x);
+        const float spoke = std::abs(std::sin(6 * angle));
+        const float petal = r + 0.15f * (1 - spoke);
+        if (std::abs(r - 0.22f) < 0.023f || std::abs(petal - 0.78f) < 0.02f ||
+            (r > 0.22f && spoke * r < 0.085f)) return lead;
+        if (r < 0.22f) return r < 0.12f ? pearl : wine;
+        if (r > 0.90f) return wine;
+        if (petal > 0.78f) return azure;
+        if (petal > 0.71f) return amber;
+        return std::cos(6 * angle) > 0 ? blue : wine;
+    }
+    // A ruby and gold border encloses a lattice of leaded diamonds.
+    const float edge = std::abs(x);
+    if (edge > 0.93f || std::abs(edge - 0.69f) < 0.035f) return lead;
+    if (edge > 0.72f) return edge > 0.80f ? wine : amber;
+    const float row = std::round(y);
+    const float diamond = edge / 0.65f + 2 * std::abs(y - row);
+    if (std::abs(diamond - 1) < 0.075f) return lead;
+    if (diamond > 1) return blue;
+    if (diamond < 0.28f) return pearl;
+    if (diamond < 0.40f) return amber;
+    return static_cast<int>(row) % 2 ? azure : wine;
+}
+
+GLuint TextureCache::buildingWindows(const std::string& specular, int threshold, bool stained) {
+    const std::string key = (stained ? "stained-glass:" : "building-windows:") + Vfs::normalise(specular) + ":" + std::to_string(threshold);
     if (const auto it = textures_.find(key); it != textures_.end())
         return it->second.id == white_.id ? 0 : it->second.id;
     try {
         const DdsImage image = DdsImage::parse(vfs_.read(specular));
         std::size_t level = 0;
-        while (level + 1 < image.levels.size() && std::max(image.levels[level].width, image.levels[level].height) > 512) ++level;
+        while (!stained && level + 1 < image.levels.size() && std::max(image.levels[level].width, image.levels[level].height) > 512) ++level;
         const auto w = image.levels[level].width, h = image.levels[level].height;
         const auto rgba = image.toRgba(level);
         const std::size_t count = static_cast<std::size_t>(w) * h;
@@ -327,12 +358,13 @@ GLuint TextureCache::buildingWindows(const std::string& specular, int threshold)
         // Notre-Dame's rose glass is almost black in the specular atlas.
         // Read the diffuse atlas to retain the bright stone tracery and select
         // only dark glass inside the three authored circular atlas islands.
-        if (toLower(specular).find("notredame") != std::string::npos) {
+        constexpr float roses[][3] = {{0.871f, 0.071f, 0.057f}, {0.769f, 0.130f, 0.037f}, {0.054f, 0.734f, 0.034f}};
+        const bool notreDame = toLower(specular).find("notredame") != std::string::npos;
+        if (notreDame) {
             const std::string diffusePath = specular.substr(0, specular.size() - 6) + "_d.dds";
             const DdsImage diffuse = DdsImage::parse(vfs_.read(diffusePath));
             const Bytes glazing = diffuse.toRgba();
             const auto dw = diffuse.levels[0].width, dh = diffuse.levels[0].height;
-            constexpr float roses[][3] = {{0.871f, 0.071f, 0.057f}, {0.769f, 0.130f, 0.037f}, {0.054f, 0.734f, 0.034f}};
             for (std::uint32_t y = 0; y < h; ++y) for (std::uint32_t x = 0; x < w; ++x) {
                 const std::size_t i = static_cast<std::size_t>(y) * w + x;
                 for (const auto& rose : roses) {
@@ -346,7 +378,8 @@ GLuint TextureCache::buildingWindows(const std::string& specular, int threshold)
         // The large church atlas paints the whole rose disc white in the
         // specular map, including its leadwork; two smaller discs are stone.
         // Preserve the blue glazing from the original diffuse rose instead.
-        if (Vfs::normalise(specular) == "metro/objects/buildings/cathedral/cathedral_s.dds") {
+        const bool cathedral = Vfs::normalise(specular) == "metro/objects/buildings/cathedral/cathedral_s.dds";
+        if (cathedral) {
             const DdsImage diffuse = DdsImage::parse(vfs_.read("metro/objects/buildings/cathedral/cathedral.dds"));
             const Bytes colour = diffuse.toRgba();
             const auto dw = diffuse.levels[0].width, dh = diffuse.levels[0].height;
@@ -397,7 +430,7 @@ GLuint TextureCache::buildingWindows(const std::string& specular, int threshold)
             // Grainy glass: the closed grains are the whole window, with
             // ragged edges. A window is a rectangle: fill its box when the
             // grains cover most of it (not two windows joined at a corner).
-            if (grains && pane.size() * 2 >= (x1 - x0 + 1) * (y1 - y0 + 1)) {
+            if (!stained && grains && pane.size() * 2 >= (x1 - x0 + 1) * (y1 - y0 + 1)) {
                 pane.clear();
                 for (std::size_t y = y0; y <= y1; ++y)
                     for (std::size_t x = x0; x <= x1; ++x) pane.push_back(y * w + x);
@@ -441,8 +474,30 @@ GLuint TextureCache::buildingWindows(const std::string& specular, int threshold)
             const auto& box = boxes[root(i)];
             const auto middleX = static_cast<std::uint8_t>(std::min<std::size_t>(255, ((box[0] + box[2] + 1) * 256) / (2 * w)));
             const auto middleY = static_cast<std::uint8_t>(std::min<std::size_t>(255, ((box[1] + box[3] + 1) * 256) / (2 * h)));
+            const float width = box[2] - box[0] + 1, height = box[3] - box[1] + 1;
+            const float rows = std::max(1.0f, std::round(height / width));
             for (const std::size_t p : panes[i].texels) {
                 mask[p * 4] = 255;
+                if (stained) {
+                    const float x = p % w + 0.5f, y = p / w + 0.5f;
+                    float dx = (2 * x - box[0] - box[2] - 1) / width;
+                    float dy = (y - box[1]) * rows / height - 0.5f;
+                    // Stone tracery splits a single rose into many islands.
+                    bool radial = false;
+                    const auto roseAt = [&](float cx, float cy, float radius) {
+                        const float u = (x / w - cx) / radius, v = (y / h - cy) / radius;
+                        if (u * u + v * v <= 1) {
+                            dx = u;
+                            dy = v;
+                            radial = true;
+                        }
+                    };
+                    if (cathedral) roseAt(0.646f, 0.410f, 0.081f);
+                    if (notreDame) for (const auto& rose : roses) roseAt(rose[0], rose[1], rose[2]);
+                    const auto colour = glassColour(dx, dy, radial);
+                    std::copy(colour.begin(), colour.end(), mask.begin() + p * 4 + 1);
+                    continue;
+                }
                 // Only inferred gaps need diffuse attenuation. Authored glass must
                 // remain lit even when it is light grey in the diffuse atlas.
                 mask[p * 4 + 1] = inferred.attenuatesDiffuse(p) ? 255 : 0;

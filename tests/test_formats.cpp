@@ -4,6 +4,7 @@
 #include "formats/Bmp.h"
 #include "formats/Dds.h"
 #include "formats/GridMap.h"
+#include "formats/Timeline.h"
 #include "formats/PassengerCodec.h"
 #include "formats/Material.h"
 #include "formats/ObjectMesh.h"
@@ -622,4 +623,42 @@ TEST_CASE("line and simulation runtime extensions retain history and read earlie
     CHECK(history.use[0].carried==4294967297ULL);
     map.services->runtime->hour=24;
     CHECK_THROWS_AS(GridMap::parse(map.write()),FormatError);
+}
+
+TEST_CASE("a prop settled by a timeline must still clear its neighbours") {
+    GridMap map;
+    map.width = map.depth = 48;
+    map.cells.resize(48 * 48);
+    map.names = {"bridge", "tree", "road"};
+    map.items.resize(2);
+    map.labels.resize(2);
+    map.items[0].x = map.items[1].x = 15;
+    map.items[0].z = map.items[1].z = 12;
+    map.items[0].height = 50;
+    map.items[1].name = 1;
+    Timeline timeline;
+    Timeline::Action road;
+    road.type = Timeline::Add;
+    road.item = {"road", 16, 0, 12};
+    Timeline::Changes changes;
+    changes.lone = true;
+    changes.actions.push_back(road);
+    Timeline::Day day;
+    day.day = 1;
+    day.groups.push_back(changes);
+    timeline.days.push_back(day);
+    Timeline::Rules rules;
+    rules.extent = [](const auto&, int) { return std::pair{1, 1}; };
+    rules.clears = [](GridMap& grid, auto, auto other) {
+        if (other == 1) grid.items[other].height = 50;
+        return false;
+    };
+    rules.meet = [](const GridMap& grid, auto existing, auto added) {
+        return existing == 0 && added == 1 && grid.items[existing].height == grid.items[added].height
+            ? Timeline::Meeting::LeftOut : Timeline::Meeting::Clear;
+    };
+    CHECK(timeline.apply(map, 1, 1, rules).added == 1);
+    REQUIRE(map.items.size() == 2);
+    CHECK(map.items[0].name == 0);
+    CHECK(map.items[1].name == 2);
 }

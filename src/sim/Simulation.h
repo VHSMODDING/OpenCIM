@@ -103,8 +103,15 @@ public:
         bool tunnel = false;   ///< under the ground: moveTunnelSound instead of moveSound
         bool steady = false;   ///< not a vehicle (a fire): its engineSound as it is, whatever the speed
         Visit siren = Visit::None; ///< emergency duty while responding, never on the return trip
+        Vec3 velocity{}; ///< m/s for the siren's Doppler shift
     };
     const std::vector<VehicleSound>& vehicleSounds() const { return vehicleSounds_; }
+    struct BuildingSound {
+        std::uint32_t item;
+        Vec3 position;
+        const ObjectDef::Sound* sound;
+    };
+    const std::vector<BuildingSound>& buildingSounds() const { return buildingSounds_; }
     /// Something a vehicle's script has a sound for: its doors opening or
     /// closing at a stop, its bell coming in (FUN_101152a0).
     struct SoundEvent {
@@ -220,7 +227,6 @@ public:
         bool cleared = false; ///< the wrecks are gone
     };
     const std::vector<Accident>& accidents() const { return accidents_; }
-    static constexpr float kLongestAccident = 300;
     const std::vector<Debris>& debris() const { return debris_; }
     /// The wrecks' units, which smoke, with a number each keeps.
     struct WreckUnit { std::uint32_t id; std::uint16_t kind; Vec3 position; float yaw; };
@@ -404,10 +410,13 @@ public:
     /// added is laid as the player's pieces are, without paying; what is removed
     /// goes as with the bulldozer. Ground strokes and flags are left out (*assumed*).
     struct TimelineReport {
-        std::size_t added = 0, removed = 0, labelled = 0, missing = 0, skipped = 0, leftOut = 0;
+        std::size_t added = 0, removed = 0, labelled = 0, missing = 0, skipped = 0, leftOut = 0, strokes = 0, valued = 0;
         std::vector<std::uint32_t> droppedStops; ///< stops of the player that stood on what went
     };
-    TimelineReport applyTimeline(const Timeline& timeline, std::uint32_t to);
+    /// `ground`: the city this simulation runs, whose ground the timeline
+    /// shapes as the engine does (the brush, and the ground under what is
+    /// built, FUN_100e9730); without it the ground stays as it is.
+    TimelineReport applyTimeline(const Timeline& timeline, std::uint32_t to, City* ground = nullptr);
     /// A stop of the player that a change of [from, to] will take away, each
     /// reported once: the engine's zoning conflict (FUN_10105560 in mode 1, which
     /// marks the planned items).
@@ -582,7 +591,7 @@ private:
     std::unordered_map<std::uint32_t, std::vector<Thing>> timelineCells_; ///< map items and the timeline's pieces, by cell
     void indexTimeline();
     /// The thing an action of the timeline names, among those still standing.
-    std::optional<Thing> timelineFind(const Timeline::ItemRef& ref, bool exact) const;
+    std::optional<Thing> timelineFind(const Timeline::ItemRef& ref, bool exact, const std::unordered_set<Thing>* skip = nullptr) const;
     /// The kind that shows a model laid during the game, made if needed.
     std::optional<std::uint16_t> builtKind(const ObjectDef& def);
     std::vector<std::uint32_t> itemPlacement_; ///< index in City::placements by item, kNoItem if none
@@ -619,6 +628,8 @@ private:
     std::vector<Agent> agents_;
     std::vector<Firefighter> firefighters_;
     std::vector<VehicleSound> vehicleSounds_;
+    std::vector<std::uint32_t> audibleBuildings_;
+    std::vector<BuildingSound> buildingSounds_;
     std::vector<SoundEvent> soundEvents_;
     std::vector<ScriptSound> scriptSounds_;
     std::unordered_set<std::uint32_t> belled_; ///< cars that rang coming in to their stop
@@ -641,7 +652,8 @@ private:
     /// second one if the path it came in by is flagged
     /// GRID_PATH_ALTERNATIVE_STOP, the first one otherwise.
     /// A unit facing against its way has its sides swapped: it opens the other set.
-    int openSet(const Traffic::Car& car, const Agent& unit, const VehicleAnimation* motion) const;
+    /// Trams select the side facing the roadside stop in the unit's own coordinates.
+    int openSet(const Traffic::Car& car, const Agent& unit, const VehicleAnimation* motion, std::uint32_t stop) const;
     /// The platform beside a metro stop: its middle line, ends inset, on
     /// its floor, and its width across.
     struct Platform { Vec3 start, end, across; };

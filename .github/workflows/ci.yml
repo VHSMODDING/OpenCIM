@@ -30,6 +30,11 @@ jobs:
       - name: Test
         run: ctest --test-dir build -C Release --output-on-failure
 
+      - name: Check installed programs, content and notices
+        run: |
+          cmake --install build --config Release --prefix build/stage
+          cmake -E chdir build/stage cmake -P ../../cmake/CheckInstall.cmake
+
   sanitizers:
     runs-on: ubuntu-24.04
     steps:

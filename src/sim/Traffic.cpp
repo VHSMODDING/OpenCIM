@@ -64,6 +64,93 @@ void Traffic::grow() {
     configureSpace();
 }
 
+void Traffic::reconcileRemovedLanes() {
+    const auto retired = [&](std::uint32_t s) { return network_.lanes()[network_.segments()[s].lane].removed; };
+    const auto affected = [&](const Car& c) {
+        return std::any_of(c.path.begin(), c.path.end(), retired) || std::any_of(c.route.begin(), c.route.end(), retired);
+    };
+    if (std::none_of(cars_.begin(), cars_.end(), affected)) return;
+    detourWays_.batch.finish();
+    detours_.clear(); detourWays_.asked.clear(); detourWays_.found.clear();
+    constexpr float cellSize = 12;
+    const auto key = [](int x, int z) { return static_cast<std::uint64_t>(static_cast<std::uint32_t>(x)) << 32 | static_cast<std::uint32_t>(z); };
+    std::unordered_map<std::uint64_t, std::vector<std::uint32_t>> cells;
+    for (std::uint32_t i = 0; i < network_.segments().size(); ++i) {
+        const auto& s = network_.segments()[i];
+        if (retired(i) || (s.way != RoadNetwork::Road && s.way != RoadNetwork::Tram)) continue;
+        const int steps = std::max(1, static_cast<int>(std::ceil(s.length / 6)));
+        for (int k = 0; k <= steps; ++k) {
+            const Vec3 p = network_.position(i, s.length * static_cast<float>(k) / static_cast<float>(steps));
+            cells[key(static_cast<int>(std::floor(p.x/cellSize)), static_cast<int>(std::floor(p.z/cellSize)))].push_back(i);
+        }
+    }
+    const auto project = [&](Vec3 p, Vec3 heading, RoadNetwork::Way way) {
+        std::pair<std::uint32_t, float> result{kNone, 0};
+        float error = 2000;
+        const int cx = static_cast<int>(std::floor(p.x/cellSize)), cz = static_cast<int>(std::floor(p.z/cellSize));
+        for (int dz = -1; dz <= 1; ++dz) for (int dx = -1; dx <= 1; ++dx) {
+            const auto found = cells.find(key(cx+dx, cz+dz));
+            if (found == cells.end()) continue;
+            for (const auto i : found->second) {
+                const auto& s = network_.segments()[i];
+                if (s.way != way) continue;
+                const Vec3 chord = s.to - s.from;
+                const float t = std::clamp(dot(p-s.from, chord) / std::max(0.001f, dot(chord, chord)), 0.0f, 1.0f);
+                const float distance = t*s.length;
+                const Vec3 delta = network_.position(i, distance) - p;
+                if (std::abs(delta.y) > 2.5f || delta.x*delta.x + delta.z*delta.z > 144) continue;
+                const float facing = dot(network_.direction(i, distance), heading);
+                const float score = dot(delta, delta) + (facing < 0.5f ? 1000.0f : 0.0f);
+                if (score < error) { error = score; result = {i, distance}; }
+            }
+        }
+        return result;
+    };
+    std::unordered_set<std::uint32_t> gone;
+    for (Car& car : cars_) {
+        if (!affected(car) || car.path.empty() || car.route.empty()) continue;
+        const auto old = car.path[car.at];
+        const auto way = network_.segments()[old].way;
+        if (way != RoadNetwork::Road && way != RoadNetwork::Tram) continue;
+        const auto start = retired(old) ? project(network_.position(old, car.s), network_.direction(old, car.s), way) : std::pair{old, car.s};
+        const auto target = car.route.back();
+        const auto end = retired(target) ? project(network_.position(target, car.halt), network_.direction(target, car.halt), way) : std::pair{target, car.halt};
+        auto route = start.first != kNone && end.first != kNone ? network_.route(start.first, end.first) : std::vector<std::uint32_t>{};
+        release(car, true);
+        if (start.first == kNone || (route.empty() && !car.service)) {
+            if (car.driver != kNone) arrivals_.push_back(car.driver);
+            gone.insert(car.id);
+            continue;
+        }
+        car.path = {start.first};
+        float behind = start.second;
+        while (behind < lengths_[car.model]) {
+            const auto& first = network_.segments()[car.path.front()];
+            std::uint32_t previous = kNone;
+            float alignment = 0.5f;
+            for (std::uint32_t n = 0; n < first.previousCount; ++n) {
+                const auto candidate = network_.previous(first, n);
+                const auto& s = network_.segments()[candidate];
+                const float score = dot(s.toTangent, first.fromTangent);
+                if (!retired(candidate) && score > alignment) { previous = candidate; alignment = score; }
+            }
+            if (previous == kNone || std::find(car.path.begin(), car.path.end(), previous) != car.path.end()) break;
+            car.path.insert(car.path.begin(), previous);
+            behind += network_.segments()[previous].length;
+        }
+        car.at = car.path.size()-1; car.s = start.second;
+        car.route = route.empty() ? std::vector<std::uint32_t>{start.first} : std::move(route);
+        car.planned = 1; car.halt = end.first == kNone ? car.s : end.second;
+        car.aside = car.asideTo = car.asideRear = 0;
+        car.slide = {}; car.waiting = 0;
+        if (car.route.size() == 1) { car.halted = true; car.halt = car.s; car.speed = 0; halts_.push_back(car.id); }
+        plan(car);
+        holdOccupiedCrossings(car, false);
+    }
+    std::erase_if(cars_, [&](const Car& car) { return gone.contains(car.id); });
+    index();
+}
+
 void Traffic::configureSpace() {
     float maxX = 0, maxZ = 0;
     spatialX_ = spatialZ_ = 0;
@@ -188,9 +275,13 @@ void Traffic::addWaterCosts(std::vector<std::uint16_t>& costs, std::uint64_t exc
             if (segment.way == RoadNetwork::Water)
                 waterLanes_[waterReservations_->path(network_, static_cast<std::uint32_t>(waterIndexed_))] = segment.lane;
         }
+        // A shared detour batch has no exempt owner. Zero is a valid
+        // vessel id after loading. A blocked boat already waited at least
+        // ten seconds, so price a reserved lane at three four-second units.
+        const int penalty = except == UINT64_MAX ? 3 : 1;
         for (const auto& [pathIndex,lane] : waterLanes_)
             if (!waterReservations_->free(pathIndex,except))
-                costs[lane] = static_cast<std::uint16_t>(std::min(65535, static_cast<int>(costs[lane]) + 1));
+                costs[lane] = static_cast<std::uint16_t>(std::min(65535, static_cast<int>(costs[lane]) + penalty));
     }
 }
 
@@ -260,6 +351,7 @@ float Traffic::seconds(std::uint16_t model, const std::vector<std::uint32_t>& ro
 
 bool Traffic::depart(std::uint32_t driver, std::uint16_t model, std::vector<std::uint32_t> route, Vec3 tint) {
     if (route.empty()) return false;
+    if (std::any_of(route.begin(), route.end(), [&](auto i) { return i >= network_.segments().size() || network_.lanes()[network_.segments()[i].lane].removed; })) return false;
     const std::uint32_t from = route.front();
     if (model >= models_.size() || network_.lanes()[network_.segments()[from].lane].intersection) return false;
     Car car;
@@ -327,7 +419,7 @@ VehicleMotion::Segment Traffic::savedSegment(std::uint32_t segment) const {
 std::uint32_t Traffic::resolveSegment(const VehicleMotion::Segment& key) {
     if(restoreSegments_.empty())
         for(std::uint32_t i=0;i<network_.segments().size();++i)
-            restoreSegments_.try_emplace(segmentKey(network_.segments()[i]),i);
+            if (!network_.lanes()[network_.segments()[i].lane].removed) restoreSegments_.try_emplace(segmentKey(network_.segments()[i]),i);
     const auto found=restoreSegments_.find(key);
     return found==restoreSegments_.end() ? kNone : found->second;
 }
@@ -336,7 +428,7 @@ std::uint32_t Traffic::restoreMotion(std::uint16_t model, const VehicleMotion& s
     if (model >= models_.size() || state.at >= state.path.size() || state.route.empty() || state.planned > state.route.size()) return kNone;
     if (restoreSegments_.empty())
         for (std::uint32_t i=0; i<network_.segments().size(); ++i)
-            restoreSegments_.try_emplace(segmentKey(network_.segments()[i]),i);
+            if (!network_.lanes()[network_.segments()[i].lane].removed) restoreSegments_.try_emplace(segmentKey(network_.segments()[i]),i);
     Car car;
     const auto remap = [&](const auto& keys, auto& ids) {
         for (const auto& key : keys) {
@@ -457,8 +549,8 @@ bool Traffic::proceed(std::uint32_t id, std::uint32_t segment, float halt, std::
             const auto length = [&](const std::vector<std::uint32_t>& r) {
                 float sum = 0;
                 for (const std::uint32_t s : r) {
-                    const auto& segment = network_.segments()[s];
-                    sum += water ? segment.length/segment.speedLimit + 4*waterCosts[segment.lane] : segment.length;
+                    const auto& edge = network_.segments()[s];
+                    sum += water ? edge.length/edge.speedLimit + 4*waterCosts[edge.lane] : edge.length;
                 }
                 return r.size() < 2 ? 1e30f : sum;
             };
@@ -723,7 +815,7 @@ bool Traffic::crossOver(Car& car) {
     car.s = network_.segments()[car.path.back()].length - (laid - length);
     if (k == car.route.size()) car.s = std::min(car.s, car.halt);
     car.planned = k;
-    car.speed = 0;
+    car.speed = car.waiting = 0;
     car.reversed = !car.reversed;
     for (const std::uint32_t s : car.path) {
         const std::uint32_t lane = network_.segments()[s].lane;
@@ -736,58 +828,58 @@ bool Traffic::crossOver(Car& car) {
 }
 
 bool Traffic::crossOverBusy(const Car& car) {
-    // The way onto the other track, and the lanes that cross it.
-    std::vector<std::uint32_t> way, crossed;
-    float laid = 0;
-    for (std::size_t k = car.planned; k < car.route.size() && laid < lengths_[car.model]; ++k) {
-        way.push_back(car.route[k]);
-        const auto& s = network_.segments()[way.back()];
-        laid += s.length;
-        const auto& lane = network_.lanes()[s.lane];
-        for (std::uint32_t i = 0; i < network_.conflictCount(lane); ++i)
-            if (const std::uint32_t other = network_.conflict(lane, i); holders_[other] > 0) crossed.push_back(other);
-    }
-    // Those that wait behind it hold their lane too, and wait for it: only
-    // those on the move, or standing on its way, are in the way.
-    const auto over = [&](const Car& other) {
-        const float ownLength = lengths_[car.model], otherLength = lengths_[other.model];
-        float left = ownLength;
-        for (const std::uint32_t s : way) {
-            const float length = std::min(left, network_.segments()[s].length);
-            for (float d = 0;; d += 0.75f) {
-                const Vec3 p = network_.position(s, std::min(d, length));
-                for (float back = 0;; back += 0.75f) {
-                    const Vec3 v = p - bodyPoint(other, std::min(back, otherLength));
-                    if (std::abs(v.y) < 2.5f && v.x * v.x + v.z * v.z < 2 * 2) return true;
-                    if (back >= otherLength) break;
-                }
-                if (d >= length) break;
-            }
-            left -= length;
+    // Claim only the lanes under the tram after the cab change. Sample
+    // its new footprint once, not once for every nearby road vehicle.
+    std::vector<Vec3> footprint;
+    std::vector<std::uint32_t> tracks;
+    const float since = time_ - car.waiting - headStart(car);
+    float left = lengths_[car.model];
+    for (std::size_t k = car.planned; k < car.route.size() && left > 0; ++k) {
+        const auto id = car.route[k];
+        const auto& segment = network_.segments()[id];
+        const float span = std::min(left, segment.length);
+        for (float d = 0; d < span; d += 0.75f) footprint.push_back(network_.position(id, d));
+        footprint.push_back(network_.position(id, span));
+        left -= span;
+        if (!tracks.empty() && tracks.back() == segment.lane) continue;
+        tracks.push_back(segment.lane);
+        // A claim on a long return lane can itself hold up the exit of
+        // the queue blocking the turn. Let that queue drain after a stop.
+        if (car.waiting < 3) {
+            Claim& c = claims_[segment.lane];
+            if (c.car == car.id || time_ - c.seen > 0.3f || since < c.since) c = {car.id, since, time_};
         }
-        return false;
-    };
-    const bool busy = nearbyIn(spatial_, network_.position(car.path[car.at], car.s), lengths_[car.model] + longest_ + 12, [&](std::uint32_t k) {
+    }
+    const auto buffer = network_.segments()[car.path.back()].to;
+    return nearbyIn(spatial_, buffer, lengths_[car.model] + longest_ + 12, [&](std::uint32_t k) {
         const Car& other = cars_[k];
         if (other.id == car.id) return false;
         const auto otherWay = network_.segments()[other.path[other.at]].way;
         if (otherWay != RoadNetwork::Road && otherWay != RoadNetwork::Tram) return false;
-        // A cab change can put the tram on a lane shared with cars travelling
-        // in the same direction, which has no crossing reservation.
-        if (over(other)) return true;
-        const bool held = other.speed > 0.3f && std::any_of(other.held.begin(), other.held.end(), [&](std::uint32_t lane) {
-            return std::find(crossed.begin(), crossed.end(), lane) != crossed.end();
-        });
-        return held;
+        // The new cab may be on a lane shared with cars without a reservation.
+        for (float back = 0;; back += 0.75f) {
+            const Vec3 point = bodyPoint(other, std::min(back, lengths_[other.model]));
+            for (const Vec3 p : footprint) {
+                const Vec3 v = p - point;
+                if (std::abs(v.y) < 2.5f && v.x * v.x + v.z * v.z < 4) return true;
+            }
+            if (back >= lengths_[other.model]) break;
+        }
+        // A stopped car can be beyond the new cab but still obstruct the
+        // departure lane. Parallel traffic is followed normally by besideGap.
+        for (const auto track : tracks) {
+            const auto& lane = network_.lanes()[track];
+            for (std::uint32_t i = 0; i < network_.conflictCount(lane); ++i) {
+                const auto conflict = network_.conflict(lane, i);
+                if (std::find(other.held.begin(), other.held.end(), conflict) == other.held.end()) continue;
+                if (other.speed > 0.3f) return true;
+                const Vec3 direction = network_.direction(other.path[other.at], other.s);
+                if (dot(direction, network_.segments()[lane.firstSegment].fromTangent) < 0.5f &&
+                    blocksCrossing(other, track, false)) return true;
+            }
+        }
+        return false;
     });
-    // Claim the departure track while approaching the buffer stop, so road
-    // traffic already there can leave before the tram changes cab.
-    const float since = time_ - car.waiting - headStart(car);
-    for (const std::uint32_t s : way) {
-        Claim& c = claims_[network_.segments()[s].lane];
-        if (c.car == car.id || time_ - c.seen > 0.3f || since < c.since) c = {car.id, since, time_};
-    }
-    return busy;
 }
 
 void Traffic::plan(Car& car) {
@@ -841,7 +933,12 @@ bool Traffic::holdOccupiedCrossings(Car& car, bool requireFree) {
                     return false;
                 }
                 for (std::uint32_t j = occupied.conflictCount; j < network_.conflictCount(occupied); ++j) {
-                    if (!holders_[network_.conflict(occupied, j)]) continue;
+                    const auto other = network_.conflict(occupied, j);
+                    if (!holders_[other]) continue;
+                    // A long tram can span several mutually conflicting
+                    // lanes at a terminus. Count only other vehicles, just
+                    // as reserve() does while the same tram is moving.
+                    if (holders_[other] == 1 && std::find(car.held.begin(), car.held.end(), other) != car.held.end()) continue;
                     release(car, true);
                     return false;
                 }
@@ -1475,6 +1572,9 @@ Traffic::Reservation Traffic::reserve(Car& car, std::size_t entry) {
             const std::uint32_t other = network_.conflict(lane, i);
             const bool own = std::find(car.held.begin(), car.held.end(), other) != car.held.end();
             if (holders_[other] > (own ? 1 : 0)) {
+                // A tram on a single-track section cannot pull over like a
+                // road vehicle: keep the whole opposing section exclusive.
+                if (lane.way == RoadNetwork::Tram && network_.lanes()[other].way == RoadNetwork::Tram) return Reservation::Busy;
                 // A stopped holder may give way if its body is clear of the
                 // requested lane. It waits until the crossing is released.
                 if (i < lane.conflictCount || car.waiting < 3) return Reservation::Busy;
@@ -1701,13 +1801,16 @@ void Traffic::step(float seconds, bool reservationsReady) {
         // they are, instead of folding round a half turn 3 m wide.
         if (car.planned < car.route.size() && network_.trackTurn(car.path.back(), car.route[car.planned])) {
             const float left = std::max(0.0f, distanceTo(car, car.path.size() - 1) + network_.segments()[car.path.back()].length);
-            const bool busy = segment.way == RoadNetwork::Tram && left < 8 && (gap > left || left < 0.25f) && crossOverBusy(car);
-            if (left < 0.25f) {
+            // Claim the return track while braking for the final segment.
+            // Leave room for turning road traffic until the new cab fits.
+            const float approach = 8 + car.speed * car.speed / (2 * kBraking);
+            const bool busy = segment.way == RoadNetwork::Tram && left < approach &&
+                              (gap > left || left < 0.25f) && crossOverBusy(car);
+            if (busy) {
+                acceleration = std::min(acceleration, follow(left, 0));
+                limit = std::min(limit, left - 0.2f);
+            } else if (left < 0.25f) {
                 car.speed = 0;
-                if (busy) {
-                    car.waiting += seconds;
-                    continue;
-                }
                 if (!reverseTrain(car, car.route.back(), car.halt) && !crossOver(car)) {
                     auto route = network_.route(car.path.back(), car.route.back(), 0, nullptr, false, false);
                     if (route.empty()) route = network_.route(car.path.back(), car.route.back(), 0, nullptr, false);

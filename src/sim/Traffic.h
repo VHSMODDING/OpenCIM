@@ -123,6 +123,9 @@ public:
     std::uint16_t addModel(Model model);
     /// The network has new lanes.
     void grow();
+    /// Reproject and reroute traffic immediately when construction retires
+    /// its lanes, so a former car lane cannot remain usable as tram track.
+    void reconcileRemovedLanes();
     /// Puts a vehicle of a line on the road, standing with its front `halt`
     /// metres along a segment. Returns its id, or kNone while there is no room.
     std::uint32_t launch(std::uint16_t model, std::uint32_t segment, float halt, Vec3 tint, bool emergency = false);
@@ -230,7 +233,7 @@ public:
 
 private:
     WaterReservations* waterReservations_ = nullptr;
-    void addWaterCosts(std::vector<std::uint16_t>& costs, std::uint64_t except = 0) const;
+    void addWaterCosts(std::vector<std::uint16_t>& costs, std::uint64_t except = UINT64_MAX) const;
     mutable std::size_t waterIndexed_ = 0;
     mutable std::unordered_map<std::uint32_t, std::uint32_t> waterLanes_;
     std::map<VehicleMotion::Segment, std::uint32_t> restoreSegments_;

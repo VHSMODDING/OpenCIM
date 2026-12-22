@@ -196,7 +196,7 @@ std::vector<std::uint32_t> Pavements::path(std::uint32_t from, std::uint32_t to,
 /// its own. The simulation's thread takes its share of the work while it
 /// waits for them.
 struct Pedestrians::Workers {
-    explicit Workers(const Pavements& pavements) : pavements(pavements) {
+    explicit Workers(const Pavements& network) : pavements(network) {
         const unsigned cores = std::thread::hardware_concurrency();
         const unsigned count = cores > 1 ? std::min(cores - 1, 6u) : 0u;
         for (unsigned i = 0; i < count; ++i)

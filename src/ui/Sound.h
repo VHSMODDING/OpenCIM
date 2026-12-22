@@ -14,6 +14,8 @@ class SoundOutput {
 public:
     virtual ~SoundOutput() = default;
     virtual std::uint32_t start(std::shared_ptr<const Bytes> sound, float volume, bool loop) = 0;
+    virtual double duration(std::shared_ptr<const Bytes> sound) const = 0;
+    virtual double position(std::uint32_t id) const = 0;
     virtual void stop(std::uint32_t id) = 0;
     virtual void setVolume(std::uint32_t id, float volume) = 0;
     virtual bool playing(std::uint32_t id) const = 0;

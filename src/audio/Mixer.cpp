@@ -65,6 +65,21 @@ std::uint32_t Mixer::start(std::shared_ptr<const Bytes> sound, float volume, boo
     return id;
 }
 
+double Mixer::duration(std::shared_ptr<const Bytes> sound) {
+    if (!sound || sound->empty()) return 0;
+    const auto voice = start(std::move(sound), 0);
+    return voice ? static_cast<double>(voice->length) / kRate : 0;
+}
+
+double Mixer::position(std::uint32_t id) const {
+    for (const Free& f : free_) {
+        if (f.id != id) continue;
+        const auto& v = *f.voice;
+        return static_cast<double>(f.loop && v.length ? v.position % v.length : v.position) / kRate;
+    }
+    return 0;
+}
+
 void Mixer::stop(std::uint32_t id) {
     free_.erase(std::remove_if(free_.begin(), free_.end(), [id](const Free& f) { return f.id == id; }), free_.end());
     placed_.erase(std::remove_if(placed_.begin(), placed_.end(), [id](const Placed& p) { return p.id == id; }), placed_.end());
@@ -167,9 +182,11 @@ void Mixer::render(float* out, std::size_t frames) {
             const float gain = f.volume * voicesVolume;
             for (std::size_t k = 0; k < read * kChannels; ++k) out[done * kChannels + k] += scratch_[k] * gain;
             done += read;
+            f.voice->position += read;
             if (done < frames) {
-                if (!f.loop || read == 0) break;
-                ma_decoder_seek_to_pcm_frame(&f.voice->decoder, 0);
+                // EOF can be the first read of a new buffer. Guard against empty streams instead.
+                if (!f.loop || !f.voice->position || ma_decoder_seek_to_pcm_frame(&f.voice->decoder, 0) != MA_SUCCESS) break;
+                f.voice->position = 0;
             }
         }
         if (done < frames) free_.erase(free_.begin() + static_cast<std::ptrdiff_t>(i));

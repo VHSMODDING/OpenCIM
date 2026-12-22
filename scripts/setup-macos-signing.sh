@@ -3,12 +3,12 @@ set -euo pipefail
 umask 077
 
 if [[ $# -gt 2 || ( $# -eq 2 && ! -f "$1" ) ]]; then
-    echo 'Usage: bash scripts/setup-macos-signing.sh [DeveloperID.p12] [v0.9.5]'
+    echo 'Usage: bash scripts/setup-macos-signing.sh [DeveloperID.p12] [v1.0.0]'
     exit 1
 fi
 
 repo="VHSMODDING/OpenCIM"
-tag="v0.9.5"
+tag="v1.0.0"
 certificate=""
 if [[ $# -eq 2 ]]; then
     certificate="$1"

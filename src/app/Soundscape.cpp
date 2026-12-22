@@ -156,7 +156,7 @@ void Soundscape::hearVehicles(Simulation* simulation, Vec3 eye, float yaw, float
         for (const ScriptVoice& voice : scriptVoices_) mixer_.stop(voice.voice);
         scriptVoices_.clear();
     };
-    if (!stream_ || !simulation || !vehicles || !running) {
+    if (!stream_ || !simulation || (!vehicles && !ambience) || !running) {
         silence();
         if (simulation) {
             simulation->takeSoundEvents();
@@ -179,6 +179,10 @@ void Soundscape::hearVehicles(Simulation* simulation, Vec3 eye, float yaw, float
     // One payment cue per vehicle at a time, including at fast game speeds.
     // Keep the most audible requests if many vehicles board simultaneously.
     std::erase_if(scriptVoices_, [&](const ScriptVoice& voice) {
+        if (!vehicles) {
+            mixer_.stop(voice.voice);
+            return true;
+        }
         if (!mixer_.playing(voice.voice)) return true;
         if (const auto g = scriptPlace(voice.event)) {
             mixer_.set3d(voice.voice, g->left, g->right, voice.event.pitch);
@@ -188,6 +192,7 @@ void Soundscape::hearVehicles(Simulation* simulation, Vec3 eye, float yaw, float
         return true;
     });
     auto events = simulation->takeScriptSounds();
+    if (!vehicles) events.clear();
     std::erase_if(events, [&](const auto& event) { return !scriptPlace(event); });
     std::sort(events.begin(), events.end(), [&](const auto& a, const auto& b) {
         if (followed(a.source) != followed(b.source)) return followed(a.source);
@@ -213,6 +218,7 @@ void Soundscape::hearVehicles(Simulation* simulation, Vec3 eye, float yaw, float
         }
     }
     for (const Simulation::SoundEvent& e : simulation->takeSoundEvents()) {
+        if (!vehicles) break;
         const ObjectDef::Sound& snd = e.kind == Simulation::SoundEvent::Kind::DoorOpen ? e.def->doorOpenSound
                                       : e.kind == Simulation::SoundEvent::Kind::DoorClose ? e.def->doorCloseSound
                                                                                            : e.def->bellSound;
@@ -232,15 +238,28 @@ void Soundscape::hearVehicles(Simulation* simulation, Vec3 eye, float yaw, float
         Visit siren = Visit::None;
     };
     std::vector<Wanted> wanted;
-    static const ObjectDef::Sound sirenSound{"", 0.68f, 45, kWorldSoundDistance};
+    // Keep the richer siren timbres in balance with traffic and ambience,
+    // with normal distance falloff beyond the immediate surroundings.
+    static const ObjectDef::Sound sirenSound{"", 0.50f, 45, kWorldSoundDistance};
+    // Reserve a separate key range for buildings, including timeline additions.
+    constexpr auto buildingKey = std::uint64_t{1} << 33;
+    if (ambience && ambienceVolume > 0 && !underground) {
+        for (const auto& source : simulation->buildingSounds()) {
+            if (const auto g = place(*source.sound, source.position)) {
+                wanted.push_back({buildingKey | source.item, source.sound,
+                                  {g->left * ambienceVolume, g->right * ambienceVolume}, 1});
+            }
+        }
+    }
     for (const Simulation::VehicleSound& v : simulation->vehicleSounds()) {
+        if (!vehicles) break;
         const bool follow = followed(v.id);
         if (underground && !v.tunnel && !follow) continue; // the underground view hears the tunnels only
         const ObjectDef& def = *v.def;
         const std::uint64_t key = static_cast<std::uint64_t>(v.id) * 2;
         if (v.siren != Visit::None)
             if (const auto g = place(sirenSound, v.position, follow))
-                wanted.push_back({key + 1, &sirenSound, *g, 1, v.siren});
+                wanted.push_back({key + 1, &sirenSound, *g, sirenPitch(v.velocity, eye - v.position, follow), v.siren});
         const ObjectDef::Sound* snd = nullptr;
         float volume = 0, pitch = 1;
         if (v.steady) {
@@ -269,8 +288,8 @@ void Soundscape::hearVehicles(Simulation* simulation, Vec3 eye, float yaw, float
     if (wanted.size() > kLoops) {
         std::nth_element(wanted.begin(), wanted.begin() + kLoops, wanted.end(),
                          [&](const Wanted& a, const Wanted& b) {
-                             const bool aFollowed = followed(static_cast<std::uint32_t>(a.key / 2));
-                             const bool bFollowed = followed(static_cast<std::uint32_t>(b.key / 2));
+                             const bool aFollowed = a.key < buildingKey && followed(static_cast<std::uint32_t>(a.key / 2));
+                             const bool bFollowed = b.key < buildingKey && followed(static_cast<std::uint32_t>(b.key / 2));
                              if (aFollowed != bFollowed) return aFollowed;
                              return a.g.left + a.g.right > b.g.left + b.g.right;
                          });
@@ -280,7 +299,11 @@ void Soundscape::hearVehicles(Simulation* simulation, Vec3 eye, float yaw, float
         std::shared_ptr<const Mixer::Pcm> pcm;
         if (w.siren != Visit::None) {
             const auto [it, added] = sirens_.try_emplace(std::make_pair(simulation->region(), w.siren));
-            if (added) it->second = emergencySiren(simulation->region(), w.siren);
+            if (added) {
+                const auto path = sirenLoopPath(simulation->region(), w.siren);
+                if (!path.empty() && vfs_.exists(path)) it->second = sound(path);
+                if (!it->second) it->second = emergencySiren(simulation->region(), w.siren);
+            }
             pcm = it->second;
         } else pcm = sound(w.snd->path);
         Heard& h = heard_[w.key];

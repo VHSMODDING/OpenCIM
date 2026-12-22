@@ -11,6 +11,7 @@ add_executable(opencim-tests
   test_simulation.cpp
   test_steam.cpp
   test_transit.cpp
+  test_tram_roads.cpp
   test_ui.cpp
   test_water.cpp
   test_conflicts.cpp)
@@ -20,4 +21,9 @@ target_link_libraries(opencim-tests PRIVATE opencim_engine opencim_audio opencim
 add_test(NAME unit COMMAND opencim-tests --test-suite-exclude=installation)
 # Needs a real copy of the game, reported as skipped without one.
 add_test(NAME installation COMMAND opencim-tests --test-suite=installation)
-set_tests_properties(installation PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED: game not installed")
+option(OPENCIM_REQUIRE_INSTALLATION "Fail on missing game or extension fixtures" OFF)
+if(OPENCIM_REQUIRE_INSTALLATION)
+  set_tests_properties(installation PROPERTIES FAIL_REGULAR_EXPRESSION "SKIPPED:")
+else()
+  set_tests_properties(installation PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED: game not installed")
+endif()

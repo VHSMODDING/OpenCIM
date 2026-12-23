@@ -1301,13 +1301,13 @@ std::vector<Simulation::Thing> Simulation::builtThings() const {
     return things;
 }
 
-Simulation::Thing Simulation::wholeOf(Thing thing) const {
+Simulation::Thing Simulation::wholeOf(Thing thing, bool bulldozer) const {
     if (thing == kNothing || (!(thing & kBuiltThing) && (thing & kStopThing))) return thing;
-    return metro_->rootOf(thing);
+    return metro_->rootOf(thing, bulldozer);
 }
 
 std::vector<Simulation::Thing> Simulation::partsOf(Thing thing, bool every) const {
-    thing = wholeOf(thing);
+    thing = wholeOf(thing, true);
     if (!standing(thing)) return {};
     if (!(thing & kBuiltThing) && (thing & kStopThing)) return {thing};
     std::vector<Thing> all = metro_->familyOf(thing, every);
@@ -1336,7 +1336,7 @@ Simulation::Thing Simulation::thingOf(std::uint32_t site) const {
 
 bool Simulation::demolish(Thing thing) {
     refusal_.clear();
-    thing = wholeOf(thing);
+    thing = wholeOf(thing, true);
     const auto place = standing(thing);
     if (!place) {
         refusal_ = "Nothing there.";
@@ -1509,7 +1509,9 @@ void Simulation::build(const MetroLayout::Plan& plan) {
     // Stops on rails or roads that are replaced move onto the new pieces, as
     // with layRails; those left without any go.
     const auto kept = stopsOnRemoved(plan);
+    bool changedTramStreet = false;
     for (const std::uint32_t id : plan.removed) {
+        if (const auto* def = metro_->defOf(id); def && isCarRoad(*def) && isTramRoad(def->variation)) changedTramStreet = true;
         if (const std::uint32_t site = siteOf(id); site != Transit::kNone) dropStop(site);
         if (id & MetroLayout::kLaid) {
             LaidMetro& m = metroLaid_[id & ~MetroLayout::kLaid];
@@ -1547,7 +1549,7 @@ void Simulation::build(const MetroLayout::Plan& plan) {
     network_->addFlights(city_.map.cellSize);
     network_->connect();
     traffic_->grow();
-    if (std::any_of(plan.pieces.begin(), plan.pieces.end(), [](const auto& p) { return isTramRoad(p.def->variation); })) {
+    if (changedTramStreet || std::any_of(plan.pieces.begin(), plan.pieces.end(), [](const auto& p) { return isTramRoad(p.def->variation); })) {
         traffic_->reconcileRemovedLanes();
         citizens_->refreshRoadAccess(*network_);
     }
@@ -3132,7 +3134,7 @@ void Simulation::collectAgents() {
             lineCars.insert(v.car);
             if (const auto d = Transit::doors(v)) standing.emplace(v.car, Standing{*d, v.stop});
         }
-    const auto sound = [&](std::uint32_t id, std::size_t first, float speed, float load, float waiting, Visit siren) {
+    const auto sound = [&](std::uint32_t id, std::size_t first, float speed, float load, float waiting, Visit siren, bool roadTyres) {
         if (first >= agents_.size()) return;
         const ObjectDef* def = kinds_[agents_[first].kind].def;
         if (!def) return;
@@ -3140,7 +3142,7 @@ void Simulation::collectAgents() {
         for (std::size_t i = first; i < agents_.size(); ++i) middle = middle + agents_[i].position;
         middle = middle * (1.0f / static_cast<float>(agents_.size() - first));
         const bool tunnel = middle.y < city_.groundHeight(middle.x, middle.z) - 3; // the engine reads its lane's tunnel flag
-        vehicleSounds_.push_back({id, def, middle, speed, load, waiting, tunnel, false, siren});
+        vehicleSounds_.push_back({id, def, middle, speed, load, waiting, tunnel, false, siren, {}, roadTyres});
         if (siren != Visit::None) {
             const Agent& a = agents_[first];
             const Vec3 front{-std::sin(a.yaw) * std::cos(a.pitch), std::sin(a.pitch), -std::cos(a.yaw) * std::cos(a.pitch)};
@@ -3183,7 +3185,8 @@ void Simulation::collectAgents() {
                     std::find(fire.engines.begin(), fire.engines.end(), c.id) != fire.engines.end();
             })) siren = Visit::Fire;
         }
-        sound(c.id, first, c.speed, c.load, lineCars.count(c.id) && c.halted ? 0 : c.waiting, siren);
+        sound(c.id, first, c.speed, c.load, lineCars.count(c.id) && c.halted ? 0 : c.waiting, siren,
+              !c.halted && !c.crashed && network_->segments()[c.path[c.at]].way == RoadNetwork::Road);
     }
     {
         const std::size_t before = agents_.size();
@@ -3298,6 +3301,7 @@ void Simulation::collectAgents() {
                 buildingSounds_.push_back({kBuiltThing | index, m.place.position, &m.place.def->engineSound});
             Agent a;
             a.kind = m.kind;
+            a.builtItem = kBuiltThing | index;
             a.position = m.place.position;
             a.yaw = m.place.yaw;
             agents_.push_back(a);
@@ -3308,7 +3312,7 @@ void Simulation::collectAgents() {
         float left = w.walked;
         for (std::size_t i = 1; i < w.points.size(); ++i) {
             const Vec3 a = w.points[i - 1], b = w.points[i];
-            const float d = Transit::distance(a, b);
+            const float d = length(b - a);
             if (left > d && i + 1 < w.points.size()) {
                 left -= d;
                 continue;
@@ -3333,8 +3337,14 @@ void Simulation::collectAgents() {
     }
 }
 
+namespace {
+// Heights of the walking surfaces of the native sign, shelter and luxury stops.
+float tramDeckHeight(std::uint8_t look) { return look == 2 ? 0.11f : 0.533f; }
+}
+
 void Simulation::walkDoors() {
     std::vector<Agent> units;
+    std::vector<Vec3> boardingDoors;
     for (const Transit::DoorUse& use : transit_->takeDoorUses()) {
         const Traffic::Car* car = traffic_->find(use.car);
         if (!car) continue;
@@ -3344,7 +3354,7 @@ void Simulation::walkDoors() {
         // by the stop flag of the path it came in by), the way in or the way
         // out: the outer end of their paths. A model without door animation
         // uses the doors nearest to the stop.
-        struct Door { Vec3 outside, inside; };
+        struct Door { Vec3 outside, inside; std::optional<Vec3> sill; float outerHeight; };
         std::vector<Door> doors;
         const Vec3 site = transit_->sites()[use.stop].position;
         float nearest = 1e30f;
@@ -3356,7 +3366,11 @@ void Simulation::walkDoors() {
             const bool sided = motion && !motion->loopFrames && motion->sets > 0;
             const int side = sided ? motion->side[static_cast<std::size_t>(openSet(*car, unit, motion, use.stop))] : 0;
             const float c = std::cos(unit.yaw), s = std::sin(unit.yaw);
-            const auto at = [&](Vec3 v) { return Vec3{v.x * c + v.z * s, v.y, v.z * c - v.x * s} + unit.position; };
+            const float cp = std::cos(unit.pitch), sp = std::sin(unit.pitch);
+            const auto at = [&](Vec3 v) {
+                const float z = v.z * cp + v.y * sp;
+                return Vec3{v.x * c + z * s, v.y * cp - v.z * sp, z * c - v.x * s} + unit.position;
+            };
             const bool hasSide = side != 0 && std::any_of(def->doorPaths.begin(), def->doorPaths.end(), [&](const ObjectDef::DoorPath& p) {
                 return p.enter == use.enter && ((use.enter ? p.from : p.to).x > 0 ? 1 : -1) == side;
             });
@@ -3366,14 +3380,34 @@ void Simulation::walkDoors() {
                     path.from.x = -path.from.x;
                     path.to.x = -path.to.x;
                 }
-                const Vec3 outer = use.enter ? path.from : path.to;
-                if (hasSide || (side != 0 && motion && motion->tramDoors)) {
-                    if ((outer.x > 0 ? 1 : -1) != side) continue;
-                    all.push_back({use.enter ? Door{at(path.from), at(path.to)} : Door{at(path.to), at(path.from)}, 0.0f});
+                Vec3 outer = use.enter ? path.from : path.to;
+                Vec3 inner = use.enter ? path.to : path.from;
+                const bool selected = hasSide || (side != 0 && motion && motion->tramDoors);
+                if (selected && (outer.x > 0 ? 1 : -1) != side) continue;
+                // Some scripts put the entire walk at street level, or even
+                // list a door that never opens. Follow the animated aperture.
+                std::optional<Vec3> sill;
+                if (motion && !motion->tramSills.empty()) {
+                    const auto& edge = *std::min_element(motion->tramSills.begin(), motion->tramSills.end(),
+                        [&](Vec3 a, Vec3 b) { return std::abs(a.z-outer.z) < std::abs(b.z-outer.z); });
+                    if (std::abs(edge.z-outer.z) > 1.f && motion->tramSills.size() > 1) continue;
+                    outer.z = inner.z = edge.z;
+                    inner.y = edge.y;
+                    sill = at({std::copysign(std::max(0.9f, edge.x) + 0.12f, outer.x), edge.y, edge.z});
+                }
+                if (transit_->sites()[use.stop].way == RoadNetwork::Road && std::abs(outer.x) > 1.5f) {
+                    // The bus script starts at floor height. Approach on
+                    // the pavement and step up only at the door.
+                    sill = at({std::copysign(1.35f, outer.x), inner.y, outer.z});
+                    outer.y = site.y - network_->position(transit_->sites()[use.stop].segment,
+                                                          transit_->sites()[use.stop].halt).y;
+                }
+                const Door d{at(outer), at(inner), sill, outer.y};
+                if (selected) {
+                    all.push_back({d, 0.0f});
                     nearest = 0;
                     continue;
                 }
-                const Door d = use.enter ? Door{at(path.from), at(path.to)} : Door{at(path.to), at(path.from)};
                 const float far = Transit::distance(d.outside, site) - Transit::distance(d.inside, site);
                 all.push_back({d, far});
                 nearest = std::min(nearest, far);
@@ -3412,34 +3446,65 @@ void Simulation::walkDoors() {
             if (facing.empty()) ++count.offPlatform;
             else doors = std::move(facing);
         }
-        // Those getting on go to the door nearest to where they wait.
+        // Prefer the nearest free opening when several people board together.
+        const auto taken = [&](const Door& d) {
+            return std::any_of(boardingDoors.begin(), boardingDoors.end(),
+                [&](Vec3 p) { return length(p - d.outside) < 0.4f; });
+        };
         const Vec3 waitedAt = use.enter ? queueSpot(use.stop, use.queued, use.citizen).first : Vec3{};
         const Door& door = use.enter ? *std::min_element(doors.begin(), doors.end(), [&](const Door& a, const Door& b) {
+            if (taken(a) != taken(b)) return !taken(a);
             return Transit::distance(a.outside, waitedAt) < Transit::distance(b.outside, waitedAt);
         }) : doors[static_cast<std::size_t>(use.door) % doors.size()];
+        if (use.enter) boardingDoors.push_back(door.outside);
         DoorWalk w;
         w.citizen = use.citizen;
         w.kind = use.kind;
         w.speed = pedestrians_->speedOf(use.citizen, use.kind);
-        if (use.enter) {
-            // From the queue, on the side of the doors that open.
-            Vec3 queue = waitedAt;
-            const Vec3 across = door.outside - door.inside;
+        const auto& stop = transit_->sites()[use.stop];
+        const bool tram = stop.way == RoadNetwork::Tram && !transit_->climbs(use.stop);
+        const Vec3 way = network_->direction(stop.segment, stop.halt);
+        const Vec3 right = normalize(Vec3{-way.z, 0, way.x});
+        const float curb = dot(site - network_->position(stop.segment, stop.halt), right);
+        const bool crossing = tram && stop.road == RoadNetwork::StopSite::Road::Large && curb >= 2.6f;
+        Vec3 outside = door.outside;
+        if (use.enter || crossing) {
+            Vec3 queue = use.enter ? waitedAt : queueSpot(use.stop, use.door % 8, use.citizen).first;
+            const Vec3 across = outside - door.inside;
             const float beyond = (queue.x - door.inside.x) * across.x + (queue.z - door.inside.z) * across.z;
             if (beyond < 0) {
                 const float len2 = std::max(1e-4f, across.x * across.x + across.z * across.z);
                 queue = queue - Vec3{across.x, 0, across.z} * (2 * beyond / len2);
             }
-            w.points = {queue, door.outside, door.inside};
+            w.points.push_back(queue);
+            if (crossing) {
+                // Step off the kerb, cross at road height, then step up at
+                // the door. Never interpolate through the platform itself.
+                const float near = dot(queue-site, right), far = dot(site-outside, right);
+                if (near > 0 && far > 0.5f) {
+                    Vec3 edge = queue + (outside-queue)*(near/(near+far));
+                    edge.y = queue.y;
+                    w.points.push_back(edge);
+                    Vec3 street = edge + (outside-edge)*(0.45f/far);
+                    street.y = queue.y - tramDeckHeight(transit_->stops()[use.stop].look);
+                    w.points.push_back(street);
+                    outside.y -= door.outerHeight;
+                }
+            }
         }
-        else w.points = {door.inside, door.outside};
-        for (std::size_t i = 1; i < w.points.size(); ++i) w.length += Transit::distance(w.points[i - 1], w.points[i]);
+        if (tram && !crossing)
+            outside.y += tramDeckHeight(transit_->stops()[use.stop].look) - door.outerHeight;
+        w.points.push_back(outside);
+        if (door.sill) w.points.push_back(*door.sill);
+        w.points.push_back(door.inside);
+        if (!use.enter) std::reverse(w.points.begin(), w.points.end());
+        for (std::size_t i = 1; i < w.points.size(); ++i) w.length += length(w.points[i] - w.points[i - 1]);
         float seconds = w.length / std::max(0.1f, w.speed);
-        // The vehicle waits for them (OpenCiM: the engine's own waiting time
-        // for its walkers is not known).
-        transit_->holdVehicle(use.car, seconds);
+        // Keep the entire closing animation after the last walker.
+        if (crossing) traffic_->holdTramCrossing(use.car, seconds + kStep);
+        transit_->holdVehicle(use.car, seconds + Transit::kLastBoarding);
         Vec3 toward = transit_->sites()[use.stop].position;
-        if (!use.enter) {
+        if (!use.enter && transit_->climbs(use.stop)) {
             const Citizens::Info info = citizens_->info(use.citizen);
             if (info.target < city_.placements.size()) toward = city_.placements[info.target].position;
         }
@@ -3458,7 +3523,7 @@ void Simulation::walkDoors() {
             w.points.push_back(onLine(along(door.outside)));
             w.points.push_back(onLine(along(exit)));
             w.length = 0;
-            for (std::size_t i = 1; i < w.points.size(); ++i) w.length += Transit::distance(w.points[i - 1], w.points[i]);
+            for (std::size_t i = 1; i < w.points.size(); ++i) w.length += length(w.points[i] - w.points[i - 1]);
             seconds = w.length / std::max(0.1f, w.speed);
         }
         // Under the ground they come up by the station's entrance, otherwise
@@ -3470,7 +3535,7 @@ void Simulation::walkDoors() {
                 // the platform.
                 held += walkStairs(use.citizen, use.kind, transit_->walkPoint(use.stop, toward), false, seconds);
             }
-            transit_->delayArrival(use.citizen, held, transit_->climbs(use.stop) ? std::nullopt : std::optional(door.outside));
+            transit_->delayArrival(use.citizen, held, transit_->climbs(use.stop) ? std::nullopt : std::optional(w.points.back()));
         }
         doorWalks_.push_back(std::move(w));
     }
@@ -3792,8 +3857,16 @@ std::pair<Vec3, float> Simulation::queueSpot(std::uint32_t stop, std::size_t k, 
     const Vec3 front = network_->position(site.segment, site.halt), way = network_->direction(site.segment, site.halt);
     const Vec3 right = normalize(Vec3{-way.z, 0, way.x});
     Vec3 p = front - way * (5.4f + 0.7f * static_cast<float>(k % 8)) + right * (2.2f + 0.8f * static_cast<float>(k / 8 % 4));
+    if (site.way == RoadNetwork::Tram && site.road == RoadNetwork::StopSite::Road::Large) {
+        const float curb = dot(site.position - front, right);
+        if (curb >= 2.6f) {
+            const float row = 0.4f + 0.65f * static_cast<float>(k / 8 % 3);
+            p = p + right * (curb + row - dot(p - front, right));
+        }
+    }
     const float n = std::max(std::hypot(way.x, way.z), 1e-4f);
     p.y = site.position.y + profileHeight(stopProfile(site, 12), ((p.x - site.position.x) * way.x + (p.z - site.position.z) * way.z) / n);
+    if (site.way == RoadNetwork::Tram && !transit_->climbs(stop)) p.y += tramDeckHeight(transit_->stops()[stop].look);
     return {p, std::atan2(right.x, right.z)};
 }
 

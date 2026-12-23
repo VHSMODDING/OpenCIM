@@ -9,15 +9,15 @@ OpenCiM reimplements the game engine and loads the cities, vehicles, textures an
 <p align="center">
   <img src="https://img.shields.io/badge/macOS-Apple_Silicon-black?style=plastic&amp;logo=apple&amp;logoColor=white" alt="macOS Apple Silicon">
   <img src="https://img.shields.io/badge/Windows-10_%7C_11-0078D6?style=plastic&amp;logo=windows&amp;logoColor=white" alt="Windows 10 and 11">
-  <img src="https://img.shields.io/badge/engine-1.0.0-blue?style=plastic" alt="Engine version 1.0.0">
+  <img src="https://img.shields.io/badge/engine-1.0.5-blue?style=plastic" alt="Engine version 1.0.5">
 </p>
 
 <p align="center">
-  <strong>OpenCiM 1.0.0</strong><br>
+  <strong>OpenCiM 1.0.5</strong><br>
   <a href="https://github.com/VHSMODDING/OpenCIM/releases/latest"><strong>Download</strong></a> · <a href="#download-and-install">Install</a> · <a href="COMPATIBILITY.md">Compatibility notes</a>
 </p>
 
-> **OpenCiM engine 1.0.0.** The game runs in its own interface, driven by its scripts: menus, sandbox games, every kind of line (bus, tram, metro, boat, helicopter), the building tools, saving, scenarios and the campaign, and the map editor. Campaign integration tests complete 45 route objectives, eight line-count objectives, ten cash-balance objectives and additional fleet, modernization and company objectives, including Berlin’s final passenger-and-balance objective. Native saved citizen and vehicle states are partially supported. This is not a complete replacement for the original game yet. See [What works](#what-works) for the current limits.
+> **OpenCiM engine 1.0.5.** The game runs in its own interface, driven by its scripts: menus, sandbox games, every kind of line (bus, tram, metro, boat, helicopter), the building tools, saving, scenarios and the campaign, and the map editor. Campaign integration tests complete 45 route objectives, eight line-count objectives, ten cash-balance objectives and additional fleet, modernization and company objectives, including Berlin’s final passenger-and-balance objective. Native saved citizen and vehicle states are partially supported. This is not a complete replacement for the original game yet. See [What works](#what-works) for the current limits.
 
 ## About this project
 
@@ -49,10 +49,10 @@ The [development journal](port-project.md) records the work as it progresses.
 
 | Platform | Release archive name | Status |
 |---|---|---|
-| macOS 15 Sequoia or later, Apple Silicon (M1 and later) | `OpenCiM-1.0.0-macOS-AppleSilicon.zip` | Tested on macOS Sequoia and an M1 Pro, with compatibility gaps |
-| Windows 10 and 11, 64-bit | `OpenCiM-1.0.0-Windows-x64.zip` | Cross-compiled on macOS, pending testing on Windows |
-| macOS 15 Sequoia or later, Intel | `OpenCiM-1.0.0-macOS-Intel.zip` | x86-64 build, tests and rendering verified under Rosetta |
-| Linux, SteamOS, Steam Deck | `OpenCiM-1.0.0-Linux-x64.tar.gz` | Linux build workflow configured; runtime verification pending |
+| macOS 15 Sequoia or later, Apple Silicon (M1 and later) | `OpenCiM-1.0.5-macOS-AppleSilicon.zip` | Tested on macOS Sequoia and an M1 Pro, with compatibility gaps |
+| Windows 10 and 11, 64-bit | `OpenCiM-1.0.5-Windows-x64.zip` | Cross-compiled on macOS, pending testing on Windows |
+| macOS 15 Sequoia or later, Intel | `OpenCiM-1.0.5-macOS-Intel.zip` | x86-64 build, tests and rendering verified under Rosetta |
+| Linux, SteamOS, Steam Deck | `OpenCiM-1.0.5-Linux-x64.tar.gz` | Linux build workflow configured; runtime verification pending |
 
 Version **1.0.0** introduces [Content API v1](docs/MODDING.md) and fixes the Berlin tram terminus slowdown. See [release validation](docs/RELEASE-1.0.0.md) and [COMPATIBILITY.md](COMPATIBILITY.md) for validation results and known differences from the original.
 

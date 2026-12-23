@@ -1329,6 +1329,19 @@ MetroLayout::Plan MetroLayout::planStation(const ObjectDef& station, int x, int 
     return result;
 }
 
+// Both the reserved surface and the displaced car lane live on the road,
+// not on the track. Recover its native template without cutting road links.
+static const ObjectDef* streetWithoutRails(const City& city, const ObjectDef& road) {
+    const auto marker = road.name.find("_road_");
+    if (marker == std::string::npos || !isTramRoad(road.variation)) return nullptr;
+    auto stem = tramRoadWithoutAdapter(road.name.substr(marker+1));
+    if (tramRoadReversed(stem)) stem.resize(stem.size()-8);
+    const auto* native = city.catalog.find(stem);
+    if (!native || native->type != road.type || native->connections != road.connections ||
+        native->connections2 != road.connections2) return nullptr;
+    return native;
+}
+
 std::vector<std::pair<std::uint32_t, MetroLayout::Piece>> MetroLayout::tramRefresh() const {
     Plan plan;
     std::vector<std::uint32_t> ids;
@@ -1343,14 +1356,23 @@ std::vector<std::pair<std::uint32_t, MetroLayout::Piece>> MetroLayout::tramRefre
         ids.push_back(id); replaced.insert(id);
     }
     if (ids.empty()) return {};
+    std::unordered_set<std::uint32_t> occupied;
     for (std::uint32_t id = 0; id < city_.map.items.size(); ++id) {
         const auto* def = defOf(id);
-        if (!def || !isTramTrack(*def) || !isTramRoad(def->variation)) continue;
+        if (!def || !isTramTrack(*def) || def->stop) continue;
         const Held h = held(id);
         const auto parent = parents.find(tramRoad(h));
         if (parent == parents.end()) continue;
+        occupied.insert(parent->first);
+        if (!isTramRoad(def->variation)) continue;
         plan.pieces.push_back({def, h.x, h.z, h.height, h.rotation, parent->second});
         ids.push_back(id); replaced.insert(id);
+    }
+    // Older saves can have the concrete bed left behind by demolition.
+    for (auto [id, index] : parents) {
+        Piece& road = plan.pieces[index];
+        if (!occupied.contains(id) && !road.def->bridge)
+            if (const auto* native = streetWithoutRails(city_, *road.def)) road.def = native;
     }
     finish(plan, replaced, false);
     std::vector<std::pair<std::uint32_t, Piece>> result;
@@ -1678,8 +1700,11 @@ void MetroLayout::finish(Plan& plan, const std::unordered_set<std::uint32_t>& or
                     const auto& path = pathsOf(def)[0];
                     const auto a = worldPoint(candidate, path.points.front()), b = worldPoint(candidate, path.points.back());
                     bool entry = false, exit = false;
-                    const auto compare = [&](const Piece& other) {
-                        if (!isTramTrack(*other.def) || other.def->variation != def->variation || other.height != rails.height) return;
+                    const auto compare = [&](Piece other) {
+                        if (!isTramTrack(*other.def) || !isOneWayTramRoad(other.def->variation) || other.height != rails.height) return;
+                        // Match the physical lane rather than a previous
+                        // transition to the centre of the intersection.
+                        if (const auto* plain = city_.catalog.find(tramRoadWithoutAdapter(other.def->name))) other.def = plain;
                         if (wayNodeOf(*other.def, other.rotation, other.x, other.z) == wayNodeOf(*rails.def, rails.rotation, rails.x, rails.z)) return;
                         for (const auto& lane : pathsOf(other.def)) {
                             const auto c = worldPoint(other, lane.points.front()), d = worldPoint(other, lane.points.back());
@@ -1806,8 +1831,11 @@ void MetroLayout::finish(Plan& plan, const std::unordered_set<std::uint32_t>& or
         if (!isTramTrack(*rail.def) || !isOneWayTramRoad(rail.def->variation) || pathsOf(rail.def).size() != 6) continue;
         const auto name = tramRoadWithoutAdapter(rail.def->name);
         const auto& current = pathsOf(rail.def);
-        for (const char* suffix : {"_ports8", "_ports9"}) {
-            const auto* side = city_.catalog.find(name + suffix);
+        // The first two variants serve a double-track siding. For a T
+        // made of three single tracks, match all three unshifted ends.
+        const bool single = rail.def->name == name;
+        for (int variant = single ? 10 : 8; variant < (single ? 18 : 10); ++variant) {
+            const auto* side = city_.catalog.find(name + "_ports" + std::to_string(variant));
             if (!side || pathsOf(side).size() != 6) continue;
             const auto& candidate = pathsOf(side);
             std::vector<std::pair<Piece*, const ObjectDef*>> changes;
@@ -1837,7 +1865,7 @@ void MetroLayout::finish(Plan& plan, const std::unordered_set<std::uint32_t>& or
                     break;
                 }
             }
-            if (fixed != 1 || changes.size() != 2) continue;
+            if (fixed != (single ? 0 : 1) || changes.size() != (single ? 3 : 2)) continue;
             rail.def = side;
             for (auto [link, model] : changes) link->def = model;
             break;
@@ -1855,6 +1883,21 @@ void MetroLayout::finish(Plan& plan, const std::unordered_set<std::uint32_t>& or
     std::map<std::array<long, 3>, std::vector<TrackEnd>> seams;
     for (Piece& piece : plan.pieces) {
         if (!isTramTrack(*piece.def) || !isOneWayTramRoad(piece.def->variation) || piece.def->bridge) continue;
+        if (!piece.def->connections && piece.parent < roadCount) {
+            const Piece& road = plan.pieces[piece.parent];
+            const auto street = tramRoadWithoutAdapter(road.def->name);
+            std::string name = tramRoadWithoutAdapter(piece.def->name);
+            if (tramRoadReversed(name)) name.resize(name.size()-8);
+            if (tramRoadReversed(street)) name += "_reverse";
+            if (street.ends_with("_turn") || street.ends_with("_turn_reverse")) name += "_ports1";
+            if (const auto* model = city_.catalog.find(name)) {
+                const auto [nx, nz] = wayNodeOf(*piece.def, piece.rotation, piece.x, piece.z);
+                piece.def = model;
+                piece.rotation = road.rotation;
+                std::tie(piece.x, piece.z) = wayCornerOf(*model, piece.rotation, nx, nz);
+            }
+            continue;
+        }
         const auto name = tramRoadWithoutAdapter(piece.def->name);
         const auto* base = city_.catalog.find(name);
         const bool stub = std::has_single_bit(piece.def->connections);
@@ -1882,6 +1925,17 @@ void MetroLayout::finish(Plan& plan, const std::unordered_set<std::uint32_t>& or
             const auto suffix = end.stub ? std::string(shift ? "_ports1" : "") : tramRoadAdapterSuffix(entry, exit);
             if (const auto* model = city_.catalog.find(tramRoadWithoutAdapter(def->name) + suffix)) def = model;
         }
+    }
+    // After matching the connected end, bend the free end with its street.
+    for (Piece& rail : plan.pieces) {
+        if (!isTramTrack(*rail.def) || !isOneWayTramRoad(rail.def->variation) || rail.parent >= roadCount ||
+            rail.def->connections != 0x40) continue;
+        const Piece& road = plan.pieces[rail.parent];
+        const auto local = turn32(road.def->connections, road.rotation-rail.rotation);
+        if (local != 0x41 && local != 0x50) continue;
+        const int shape = (local == 0x41 ? 2 : 4) + rail.def->name.ends_with("_ports1");
+        const auto name = tramRoadWithoutAdapter(rail.def->name) + "_ports" + std::to_string(shape);
+        if (const auto* model = city_.catalog.find(name)) rail.def = model;
     }
     // Pillars and other children of track pieces (metroe_* onPlace).
     const std::size_t mains = plan.pieces.size();
@@ -1975,8 +2029,14 @@ void MetroLayout::finish(Plan& plan, const std::unordered_set<std::uint32_t>& or
     }
 }
 
-std::uint32_t MetroLayout::rootOf(std::uint32_t id) const {
-    for (auto it = parents_.find(id); it != parents_.end() && part(id) && defOf(it->second); it = parents_.find(id)) id = it->second;
+std::uint32_t MetroLayout::rootOf(std::uint32_t id, bool bulldozer) const {
+    for (auto it = parents_.find(id); it != parents_.end() && part(id) && defOf(it->second); it = parents_.find(id)) {
+        // Rails remain selectable with the in-game bulldozer even though
+        // their supporting street is part of the city's protected roads.
+        const auto* def = defOf(id);
+        if (bulldozer && def && isTramTrack(*def) && isCarRoad(*defOf(it->second)) && isTramRoad(defOf(it->second)->variation)) break;
+        id = it->second;
+    }
     return id;
 }
 
@@ -1997,7 +2057,7 @@ MetroLayout::Plan MetroLayout::planRemoval(std::uint32_t id) const {
     std::unordered_set<std::uint32_t> gone;
     std::map<std::uint64_t, std::uint8_t> left; // nodes that lose connections, and those they keep
     std::map<std::uint32_t, std::uint32_t> roadsLeft; // the same for roads, by id
-    std::vector<std::uint32_t> open{rootOf(id)};
+    std::vector<std::uint32_t> open{rootOf(id, true)};
     while (!open.empty()) {
         const std::uint32_t item = open.back();
         open.pop_back();
@@ -2047,6 +2107,29 @@ MetroLayout::Plan MetroLayout::planRemoval(std::uint32_t id) const {
     }
     for (auto it = roadsLeft.begin(); it != roadsLeft.end();)
         it = gone.contains(it->first) ? roadsLeft.erase(it) : std::next(it);
+    // Replace the pavement in the same operation as removing the last
+    // track. Do not send the road through cutWays: its neighbours stay put.
+    const auto removedTracks = plan.removed;
+    for (auto item : removedTracks) {
+        if (!isTramTrack(*defOf(item)) || defOf(item)->stop) continue;
+        const auto parent = tramRoad(held(item));
+        if (parent == kNone || gone.contains(parent) || !defOf(parent)) continue;
+        const auto* native = streetWithoutRails(city_, *defOf(parent));
+        if (!native) continue;
+        const auto children = children_.find(parent);
+        if (children != children_.end() && std::any_of(children->second.begin(), children->second.end(), [&](auto child) {
+            return !gone.contains(child) && defOf(child) && isTramTrack(*defOf(child)) && !defOf(child)->stop;
+        })) continue;
+        const auto road = held(parent);
+        const int texture = parent & kLaid ? (textures_.contains(parent) ? textures_.at(parent) : 0)
+                                         : static_cast<int>(city_.map.items[parent].textureVariation());
+        gone.insert(parent);
+        plan.removed.push_back(parent);
+        if (children != children_.end())
+            for (auto child : children->second)
+                if (part(child) && !defOf(child)->stop && gone.insert(child).second) plan.removed.push_back(child);
+        plan.pieces.push_back({native, road.x, road.z, road.height, road.rotation, kNone, kNone, texture});
+    }
     roadLeftovers(plan, roadsLeft);
     // The pillars of the pieces put back.
     const std::vector<std::uint32_t> removed = plan.removed;

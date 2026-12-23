@@ -94,6 +94,8 @@ void addTramDoors(VehicleAnimation& a) {
         }
     }
     if (apertures.empty()) return;
+    for (const auto& b : apertures)
+        a.tramSills.push_back({b.x, b.lowY, (b.lowZ + b.highZ) * 0.5f});
     for (auto& b : apertures) { b.x = 0; b.lowY -= 0.015f; b.highY += 0.015f; b.lowZ -= 0.015f; b.highZ += 0.015f; }
     struct Point { Vec3 p; std::array<float, 3> w; };
     using Polygon = std::vector<Point>;

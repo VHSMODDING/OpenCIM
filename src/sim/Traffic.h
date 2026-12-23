@@ -225,6 +225,10 @@ public:
     /// A moving vehicle near a pedestrian's next crossing, on the same rule
     /// as the simulation's former full scan.
     bool crossingDanger(Vec3 point) const;
+    /// Close the road between a tram and its shelter. Let vehicles already
+    /// inside clear the crossing before passengers start walking.
+    bool reserveTramCrossing(std::uint32_t tram, const RoadNetwork::StopSite& site, float seconds);
+    void holdTramCrossing(std::uint32_t tram, float seconds);
     /// Distance between the front of a car and the rear of the next one on its
     /// path, or a large number.
     float gapAhead(const Car& car, float& leaderSpeed) const;
@@ -342,6 +346,15 @@ private:
     float giveUp_ = 150;    ///< seconds without moving: the driver leaves the car
     float longestTrip_ = 1e30f; ///< seconds on the road
     Random random_;
+    struct TramCrossing {
+        std::uint32_t tram;
+        Vec3 front, along, across;
+        float back, width, remaining;
+        bool contains(Vec3 point) const;
+    };
+    std::vector<TramCrossing> tramCrossings_;
+    bool overlapsTramCrossing(Vec3 front, Vec3 direction, float length) const;
+    float tramCrossingGap(const Car& car, float gap) const;
     float time_ = 0;
     std::uint32_t nextId_ = 0;
     float longest_ = 5;

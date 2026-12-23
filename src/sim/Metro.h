@@ -88,7 +88,7 @@ public:
     /// The id the next laid piece gets.
     std::uint32_t nextLaid() const { return kLaid | laid_; }
     /// The item a part belongs to (stairs, platforms, pillars), or itself.
-    std::uint32_t rootOf(std::uint32_t id) const;
+    std::uint32_t rootOf(std::uint32_t id, bool bulldozer = false) const;
     /// An item and its parts; with `all`, also what merely hangs on it (signs on a wall).
     std::vector<std::uint32_t> familyOf(std::uint32_t id, bool all = false) const;
     /// What an id is, or null once it is gone.

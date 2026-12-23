@@ -104,6 +104,7 @@ public:
         bool steady = false;   ///< not a vehicle (a fire): its engineSound as it is, whatever the speed
         Visit siren = Visit::None; ///< emergency duty while responding, never on the return trip
         Vec3 velocity{}; ///< m/s for the siren's Doppler shift
+        bool roadTyres = false; ///< travelling on a road lane
     };
     const std::vector<VehicleSound>& vehicleSounds() const { return vehicleSounds_; }
     struct BuildingSound {
@@ -339,7 +340,7 @@ public:
     /// What was built since the start and still stands, stops left out.
     std::vector<Thing> builtThings() const;
     /// The thing that a part belongs to (stairs, platforms), or itself.
-    Thing wholeOf(Thing thing) const;
+    Thing wholeOf(Thing thing, bool bulldozer = false) const;
     /// What goes away with a thing: itself first, then its parts; with `all`, also what hangs on it. Tracks next
     /// to it only lose a connection, see demolish().
     std::vector<Thing> partsOf(Thing thing, bool all = false) const;

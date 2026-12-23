@@ -12,9 +12,9 @@ namespace ocim {
 namespace {
 
 constexpr std::size_t kMusic = 0, kAmbience = 1;
-constexpr std::size_t kRain = 2; ///< and the three channels after it: light, steady, heavy rain, wet traffic
+constexpr std::size_t kRain = 2; ///< and the next two channels: light, steady, heavy rain
 constexpr const char* kRainSounds[] = {"addons/opencim/weather/sounds/light-rain.mp3", "addons/opencim/weather/sounds/slowly-raining-loop.mp3",
-                                       "addons/opencim/weather/sounds/heavy-rain-roof.mp3", "addons/opencim/weather/sounds/cars-rainy-street.mp3"};
+                                       "addons/opencim/weather/sounds/heavy-rain-roof.mp3"};
 constexpr float kQueued = 0.25f; // seconds kept ahead of the sound card
 
 std::string ambiencePath(Surroundings s) {
@@ -97,18 +97,17 @@ float Soundscape::random(float a, float b) {
 void Soundscape::weather(const Sky* sky, float strike, float seconds) {
     if (!stream_) return;
     // weather.script, updateSound: the levels of each loop.
-    float volume[4] = {};
+    std::array<float, 3> volume{};
     if (sky && ambience) {
         const float w = sky->rain, h = sky->heavy;
         const float level = std::min(1.0f, w * 1.3f);
         volume[0] = 0.55f * level * (1 - h) * (1 - w);
         volume[1] = 0.55f * level * (1 - h) * w;
         volume[2] = 0.7f * level * h;
-        volume[3] = 0.22f * std::clamp((sky->wetness - 0.2f) / 0.8f, 0.0f, 1.0f) * (1 - 0.5f * h);
     }
     // With the game's ambience volume, the mod's levels at its default.
     const float gain = std::min(1.0f, ambienceVolume / 0.2f);
-    for (std::size_t i = 0; i < 4; ++i) {
+    for (std::size_t i = 0; i < volume.size(); ++i) {
         const float v = volume[i] * gain;
         // Started above a whisper, stopped at silence.
         if (v > 0.005f && rainPaths_[i].empty()) play(kRain + i, kRainSounds[i], rainPaths_[i]);
@@ -148,7 +147,7 @@ std::shared_ptr<const Mixer::Pcm> Soundscape::sound(const std::string& path) {
 }
 
 void Soundscape::hearVehicles(Simulation* simulation, Vec3 eye, float yaw, float zoom, float simSeconds, bool underground,
-                              std::uint32_t focused, bool running) {
+                              std::uint32_t focused, bool running, Vec3 target, float wetness) {
     const auto silence = [&] {
         for (auto& [id, h] : heard_)
             if (h.voice) mixer_.stop(h.voice);
@@ -250,6 +249,22 @@ void Soundscape::hearVehicles(Simulation* simulation, Vec3 eye, float yaw, float
                                   {g->left * ambienceVolume, g->right * ambienceVolume}, 1});
             }
         }
+    }
+    // The recording contains several passing cars. Keep a single voice,
+    // panned to the loudest nearby road vehicle, even in heavy traffic.
+    if (vehicles && ambience && !underground && wetness > 0.2f && zoom < 110 && ambienceVolume > 0) {
+        static const ObjectDef::Sound tyres{"addons/opencim/weather/sounds/cars-rainy-street.mp3", 1, 9, 36};
+        SpatialGains best{};
+        float peak = 0;
+        for (const auto& car : simulation->vehicleSounds()) {
+            if (!car.roadTyres || car.tunnel) continue;
+            const auto g = wetTyreGains(car.position, target, yaw, zoom, car.speed, wetness);
+            if (!g) continue;
+            const float power = g->left*g->left + g->right*g->right;
+            if (power > peak) { peak = power; best = *g; }
+        }
+        const float gain = std::min(1.f, ambienceVolume / 0.2f);
+        if (peak > 0) wanted.push_back({std::uint64_t{1} << 34, &tyres, {best.left*gain, best.right*gain}, 1});
     }
     for (const Simulation::VehicleSound& v : simulation->vehicleSounds()) {
         if (!vehicles) break;

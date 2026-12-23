@@ -25,6 +25,8 @@ struct Agent {
     float speed = 0; ///< m/s, of a car in the traffic (the spray on a wet road)
     std::uint32_t effectId = 0; ///< stable visual seed, independent of position
     bool companyPaint = false;
+    bool previewRail = false;
+    std::uint32_t builtItem = 0; ///< laid infrastructure replaced during a construction preview
 };
 
 /// The way of a line between two of its stops, as linepanel.script shows it

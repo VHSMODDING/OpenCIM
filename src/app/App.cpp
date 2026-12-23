@@ -713,12 +713,14 @@ bool App::drawUiScene(int pixelsW, int pixelsH, float seconds) {
         uiKinds_ = kinds.size();
     }
     showChanges(*grid->city(), *grid->simulation());
+    renderer_->previewReplacements(grid->previewReplaced);
     renderer_->markItems(grid->marked);
     renderer_->overlayItems(grid->dataOverlay());
     renderer_->setLinePaths(grid->linePaths());
     if (!grid->preview.empty()) {
         std::vector<Agent> agents = grid->preview; // first: they win over the same model at the same place
-        agents.insert(agents.end(), grid->simulation()->agents().begin(), grid->simulation()->agents().end());
+        for (const Agent& agent : grid->simulation()->agents())
+            if (!agent.builtItem || !grid->previewReplaced.contains(agent.builtItem)) agents.push_back(agent);
         renderer_->setAgents(agents);
     } else {
         renderer_->setAgents(grid->simulation()->agents());
@@ -805,10 +807,11 @@ bool App::drawUiScene(int pixelsW, int pixelsH, float seconds) {
     render_.underground = false;
     uiCityDrawn_ = true;
     if (sound_) {
+        const bool weather = remastered_.weather != RemasteredSettings::WeatherOff && !grid->underground();
         sound_->hearVehicles(grid->simulation(), camera.eye(), camera.yaw, camera.distance,
                              sinceLast * static_cast<float>(grid->timeSpeed()), grid->underground(),
-                             grid->focusedSoundVehicle(), grid->timeSpeed() > 0 && ui_->soundsEnabled());
-        const bool weather = remastered_.weather != RemasteredSettings::WeatherOff && !grid->underground();
+                             grid->focusedSoundVehicle(), grid->timeSpeed() > 0 && ui_->soundsEnabled(),
+                             camera.target, weather ? weather_.sky().wetness : 0);
         sound_->weather(weather ? &weather_.sky() : nullptr, weather_.takeStrike(), sinceLast);
     }
     return true;
@@ -1525,9 +1528,10 @@ int App::run() {
         updateLight(elapsed);
         if (sound_) {
             sound_->update(city_ ? &*city_ : nullptr, speed_ > 0 ? simulation_.get() : nullptr, camera_.target, camera_.yaw, camera_.distance);
-            sound_->hearVehicles(simulation_.get(), camera_.eye(), camera_.yaw, camera_.distance,
-                                 elapsed * static_cast<float>(speed_), render_.underground, Traffic::kNone, speed_ > 0);
             const bool weather = city_ && remastered_.weather != RemasteredSettings::WeatherOff && !render_.underground;
+            sound_->hearVehicles(simulation_.get(), camera_.eye(), camera_.yaw, camera_.distance,
+                                 elapsed * static_cast<float>(speed_), render_.underground, Traffic::kNone, speed_ > 0,
+                                 camera_.target, weather ? weather_.sky().wetness : 0);
             sound_->weather(weather ? &weather_.sky() : nullptr, weather_.takeStrike(), static_cast<float>(elapsed));
         }
 

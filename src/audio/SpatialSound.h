@@ -36,4 +36,15 @@ inline std::optional<SpatialGains> spatialGains(const ObjectDef::Sound& sound, V
     return SpatialGains{gain * std::cos(angle) * 1.41421356f, gain * std::sin(angle) * 1.41421356f};
 }
 
+// Match the spray threshold. Listen near the ground at the centre of
+// the view, fading out as the camera rises to the city overview.
+inline std::optional<SpatialGains> wetTyreGains(Vec3 position, Vec3 target, float yaw, float zoom,
+                                                float speed, float wetness) {
+    const float volume = 0.18f * std::clamp((wetness - 0.2f) / 0.8f, 0.f, 1.f)
+                       * std::clamp((speed - 3.f) / 8.f, 0.f, 1.f)
+                       * std::clamp((110.f - zoom) / 65.f, 0.f, 1.f);
+    if (volume < 0.005f) return std::nullopt;
+    return spatialGains({"", volume, 9.f, 36.f}, position, target, yaw);
+}
+
 } // namespace ocim

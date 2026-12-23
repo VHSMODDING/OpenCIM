@@ -3145,6 +3145,7 @@ void CityRenderer::setCity(const City& city) {
     for (std::size_t i = 0, n = 0; i < batches_.size(); ++i) kept[i] = batches_[i].mesh ? n++ : 0;
     itemInstance_.clear();
     marked_.clear();
+    previewHeights_.clear();
     overlaid_.clear();
     for (const auto& [item, at] : where) itemInstance_[item] = {kept[at.first], at.second};
     std::erase_if(batches_, [](const Batch& b) { return !b.mesh; });
@@ -3276,7 +3277,29 @@ void CityRenderer::overlayItems(const std::vector<std::pair<std::uint32_t, std::
     for (const auto& [item, argb] : overlaid_) paint(item, argb);
 }
 
+void CityRenderer::previewReplacements(const std::unordered_set<std::uint32_t>& items) {
+    // Restore only temporarily hidden map items. Committing a stroke
+    // removes its entries in hideItem before the preview is cleared.
+    std::erase_if(previewHeights_, [&](const auto& saved) {
+        if (items.contains(saved.first)) return false;
+        const auto [batch, index] = itemInstance_.at(saved.first);
+        batches_[batch].instances[index].y = saved.second;
+        surfaceValid_ = shadowsValid_ = false;
+        return true;
+    });
+    for (auto id : items) {
+        const auto it = itemInstance_.find(id);
+        if (it == itemInstance_.end() || previewHeights_.contains(id)) continue;
+        const auto [batch, index] = it->second;
+        auto& y = batches_[batch].instances[index].y;
+        previewHeights_.emplace(id, y);
+        y = -1e6f;
+        surfaceValid_ = shadowsValid_ = false;
+    }
+}
+
 void CityRenderer::hideItem(std::uint32_t item) {
+    previewHeights_.erase(item);
     // Sent far below the ground, out of every view.
     if (const auto it = itemInstance_.find(item); it != itemInstance_.end() && it->second.first < batches_.size()) {
         Batch& b = batches_[it->second.first];
@@ -3367,6 +3390,10 @@ void CityRenderer::setAgents(const std::vector<Agent>& agents) {
         if (i < batches_.size() && batches_[i].mesh) {
             auto& instances = batches_[i].instances;
             instances.push_back({a.position.x, a.position.y, a.position.z, a.yaw, 1, 1, a.pitch, a.tint.x + (a.marked ? kMark : 0), a.tint.y, a.tint.z});
+            if (a.previewRail) {
+                auto& colour = instances.back().overlay;
+                colour[0] = 0.1f; colour[1] = 0.85f; colour[2] = 1.f; colour[3] = 0.8f;
+            }
             instances.back().lights = static_cast<float>(a.lights);
             if (batches_[i].roadVehicle && a.speed > 3.0f) {
                 const Vec3 bounds = batches_[i].mesh->boundsMax - batches_[i].mesh->boundsMin;

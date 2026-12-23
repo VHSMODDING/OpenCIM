@@ -4530,6 +4530,12 @@ TEST_CASE("clicking a blinking objective icon opens the current objectives") {
         REQUIRE(engine.act("click:Play"));
         run(3);
         CHECK(eval("MAIN.$level.getPlayerVehicles()[\"xparis-tram02\"][\"startDate\"]").toInt() == ui::dayOfDate(1980, 1, 1));
+        for (const auto& [name, year] : {std::pair{"xparis-metro02", 1969}, {"xstpetersburg-metro01", 2003}}) {
+            CAPTURE(name);
+            const auto entry = std::string("MAIN.$gameData.$availableVehicles[\"") + name + "\"]";
+            if (!vfs->exists(year == 1969 ? "addons/paris/scripts/environment.script" : "addons/stpetersburg/scripts/environment.script")) continue;
+            CHECK(eval(entry + "[\"startDate\"]").toInt() == ui::dayOfDate(year, 1, 1));
+        }
         engine.setDisplayCutout({630, 810, 38});
         run(0.1);
         CHECK(eval("MAIN.$moneybar.$bg.left + MAIN.$moneybar.$bg.width").toFloat() <= 630);
@@ -6880,6 +6886,29 @@ TEST_CASE("the steam cabin glass maps to the cab and its rear opens onto the bac
     CHECK(backhead>1.1f);
     CHECK(backhead<1.3f);
     CHECK(model.boundsMax.z-backhead>1.3f);
+}
+
+TEST_CASE("modern add-on metros enter the shop in their own era") {
+    Vfs* vfs = game();
+    if (!vfs) return;
+    const auto city = City::empty(*vfs, 128, 128, "metro/locations/berlin");
+    Simulation sim(*vfs, city);
+    const auto& types = sim.transit().types();
+    for (const auto& [name, year] : {std::pair{"metro-01", 1920}, {"x01-metro01", 1920},
+                                    {"xparis-metro01", 1920}, {"xparis-metro02", 1969},
+                                    {"xstpetersburg-metro01", 2003}}) {
+        CAPTURE(name);
+        const auto type = std::find_if(types.begin(), types.end(), [&](const auto& t) { return t.name == name; });
+        if (type == types.end() && name[0] == 'x') continue;
+        REQUIRE(type != types.end());
+        const auto index = static_cast<std::uint16_t>(type - types.begin());
+        sim.company().setDay(ui::dayOfDate(1920, 1, 1));
+        CHECK(sim.onSale(index) == (year == 1920));
+        sim.company().setDay(ui::dayOfDate(year - 1, 12, 31));
+        CHECK_FALSE(sim.onSale(index));
+        sim.company().setDay(ui::dayOfDate(year, 1, 1));
+        CHECK(sim.onSale(index));
+    }
 }
 
 TEST_CASE("the Paris TTS tram goes on sale in 1980 rather than 1920") {

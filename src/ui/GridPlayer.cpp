@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // The player's tools over the view, and the controls that follow the city.
 #include "core/Log.h"
+#include "game/TramRoads.h"
 #include "ui/Grid.h"
 #include "ui/UiEngine.h"
 
@@ -318,6 +319,7 @@ bool GridPlayer::apply() {
             thing->destroy();
         }
         grid->preview.clear();
+        grid->previewReplaced.clear();
         grid->marked.clear();
         // hoverinfo.script keeps demolishing small objects while the button
         // is held. Only releasing/cancelling ends that bulldozer stroke.
@@ -381,6 +383,7 @@ void GridPlayer::plan(Project project) {
     if (project_.empty()) aimed_ = {};
     if (grid) {
         grid->preview.clear();
+        grid->previewReplaced.clear();
         grid->marked.clear();
         grid->plannedStops.clear();
         if (Simulation* sim = grid->simulation()) {
@@ -388,10 +391,20 @@ void GridPlayer::plan(Project project) {
                 if (const auto stop = std::dynamic_pointer_cast<GridStop>(thing)) {
                     if (const auto a = sim->stopAgent(stop->site, *stop->planned)) grid->preview.push_back(*a);
                 } else if (const auto piece = std::dynamic_pointer_cast<GridPiece>(thing)) {
-                    if (const auto a = sim->pieceAgent(*piece->placement.def, piece->placement.position, piece->placement.yaw)) grid->preview.push_back(*a);
+                    if (auto a = sim->pieceAgent(*piece->placement.def, piece->placement.position, piece->placement.yaw)) {
+                        a->previewRail = project_.valid && mode_ == kLayRails && isTramTrack(*piece->placement.def);
+                        grid->preview.push_back(*a);
+                    }
                 }
             }
             for (Agent& a : grid->preview) a.marked = !project_.valid;
+            if (mode_ == kLayRails && project_.valid && !grid->preview.empty()) {
+                // A repaired curve replaces the old buffer. Drawing both
+                // makes a false crossing, even immediately after release.
+                for (auto id : project_.metro.removed)
+                    if (const auto old = sim->standing(id); old && (isTramTrack(*old->def) || isCarRoad(*old->def)))
+                        grid->previewReplaced.insert(id);
+            }
             // Stops, tram stops, stations, docks and heliports alike.
             if (project_.site < sim->transit().sites().size()) {
                 const auto& site = sim->transit().sites()[project_.site];
@@ -473,7 +486,19 @@ GridPlayer::Project GridPlayer::projectRails() const {
     MetroLayout::RoadTool tool;
     tool.road = MetroLayout::Road::Tram;
     tool.variation = static_cast<int>(whole(*this, "toolType"));
-    show(p, engine.grid()->simulation()->planRoad(start_ ? *start_ : *at, *at, tool));
+    const auto& sim = *engine.grid()->simulation();
+    const auto plan = sim.planRoad(start_.value_or(*at), *at, tool);
+    // Hovering over the end just placed must not repaint it on the
+    // opposite side of the street when the mouse button is released.
+    if (!start_ && tool.variation == kPickTramSide) {
+        const float cell = engine.grid()->city()->map.cellSize;
+        for (auto id : plan.removed) {
+            const auto old = sim.standing(id);
+            if (!old || !isCarRoad(*old->def) || !isOneWayTramRoad(old->def->variation)) continue;
+            if (std::abs(old->position.x-at->x) <= 2*cell && std::abs(old->position.z-at->z) <= 2*cell) return p;
+        }
+    }
+    show(p, plan);
     return p;
 }
 
@@ -583,14 +608,16 @@ void GridPlayer::aim(bool always) {
         // toolMode 0, the editor's bulldozer (editor.script), takes the roads and
         // railways of the city too; the game's, toolMode 1 (game.script), leaves them.
         const Simulation::Thing thing =
-            grid->simulation()->wholeOf(grid->pickThing(static_cast<float>(engine.mouseX()), static_cast<float>(engine.mouseY()), toolMode() == 0));
+            grid->pickThing(static_cast<float>(engine.mouseX()), static_cast<float>(engine.mouseY()), toolMode() == 0);
         if (always || thing != project_.thing) plan(projectRemoval(thing));
         return;
     }
     const auto at = pointed();
     if (!at) return plan({});
     // The plans go by cells: the same cell gives the same plan.
-    const float cell = grid->city()->map.cellSize;
+    // A bend can cross the centreline within one grid cell.
+    const bool pickSide = mode_ == kLayRails && whole(*this, "toolType") == kPickTramSide;
+    const float cell = grid->city()->map.cellSize / (pickSide && !start_ ? 8.f : 1.f);
     const std::array<std::int64_t, 4> now{static_cast<std::int64_t>(at->x / cell) + 1, static_cast<std::int64_t>(at->z / cell) + 1,
                                           whole(*this, "toolMode") * 64 + whole(*this, "toolType") * 8 + whole(*this, "toolSize"),
                                           start_ ? 1 : 0};

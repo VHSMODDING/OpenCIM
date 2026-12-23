@@ -17,6 +17,7 @@
 #include <array>
 #include <memory>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace ocim {
@@ -114,6 +115,7 @@ public:
     /// Stops drawing an object of the map, by its index in GridMap::items.
     void hideItem(std::uint32_t item);
     /// Objects of the map shown in red, by their index in GridMap::items; the others no longer are.
+    void previewReplacements(const std::unordered_set<std::uint32_t>& items);
     void markItems(const std::vector<std::uint32_t>& items);
     /// Objects of the map with a colour laid over them (a data mode of the
     /// small map): items and 0xAARRGGBB, the alpha saying how much. The others lose theirs.
@@ -209,6 +211,7 @@ private:
         bool hasUv2 = false;
     };
     static constexpr float kMark = 4; ///< added to the tint of what is shown in red
+    std::unordered_map<std::uint32_t, float> previewHeights_;
     std::vector<std::uint32_t> marked_;
     std::vector<std::pair<std::uint32_t, std::uint32_t>> overlaid_;
     std::unordered_map<std::uint32_t, std::pair<std::size_t, std::size_t>> itemInstance_; ///< item: batch, instance

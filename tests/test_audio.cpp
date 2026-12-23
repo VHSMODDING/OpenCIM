@@ -222,3 +222,33 @@ TEST_CASE("French fallback tones keep their notes, cadence and ambulance pause")
 }
 
 }
+
+TEST_CASE("wet tyres follow moving traffic close to the camera target") {
+    const Vec3 at{6,0,0};
+    CHECK_FALSE(wetTyreGains(at, {}, 0, 40, 0, 1));
+    CHECK_FALSE(wetTyreGains(at, {}, 0, 40, 3, 1));
+    CHECK_FALSE(wetTyreGains(at, {}, 0, 40, 11, 0.2f));
+    CHECK_FALSE(wetTyreGains(at, {}, 0, 110, 11, 1));
+    CHECK_FALSE(wetTyreGains(at, {50,0,0}, 0, 40, 11, 1));
+    const auto near = wetTyreGains(at, {}, 0, 40, 11, 1);
+    const auto left = wetTyreGains(at, {12,0,0}, 0, 40, 11, 1);
+    const auto far = wetTyreGains(at, {-20,0,0}, 0, 40, 11, 1);
+    REQUIRE(near);
+    REQUIRE(left);
+    REQUIRE(far);
+    CHECK(near->right > near->left);
+    CHECK(left->left > left->right);
+    CHECK(far->right < near->right);
+    Vfs vfs;
+    vfs.mountDirectory(contentDir() / "opencim" / "weather", "addons/opencim/weather/");
+    const auto pcm = Mixer::decode(vfs.read("addons/opencim/weather/sounds/cars-rainy-street.mp3"));
+    REQUIRE(pcm);
+    Mixer mixer;
+    const auto voice = mixer.play3d(pcm, true, near->left, near->right, 1);
+    REQUIRE(voice);
+    mixer.set3d(voice, left->left, left->right, 1);
+    after(mixer, 1);
+    CHECK(mixer.playing(voice));
+    mixer.stop(voice);
+    CHECK_FALSE(mixer.playing(voice));
+}

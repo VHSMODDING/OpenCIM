@@ -120,7 +120,10 @@ std::optional<MetroLayout::Model> MetroLayout::roadModel(int type, int variation
 
 void MetroLayout::addRoadNode(std::uint32_t id, const ObjectDef& def, int x, int z, int height, int rotation, int texture) {
     const int type = wayType(def.type);
-    if (!type || def.stop || !def.connections || isMonorail(def)) return;
+    // A single click leaves a track without ports. Keep it addressable so
+    // the next stroke can turn it into an end, including after a reload.
+    const bool isolatedTrack = type >= 10 && type <= 12 && (isTramRoad(def.variation) || def.name == "tram_small_orphan");
+    if (!type || def.stop || (!def.connections && !isolatedTrack) || isMonorail(def)) return;
     RoadNode n;
     n.id = id;
     n.type = type;
@@ -264,7 +267,10 @@ void MetroLayout::roadLeftovers(Plan& plan, const std::map<std::uint32_t, std::u
     }
 }
 
-MetroLayout::Plan MetroLayout::planRoad(Vec3 from, Vec3 to, const RoadTool& tool) const {
+MetroLayout::Plan MetroLayout::planRoad(Vec3 from, Vec3 to, const RoadTool& input) const {
+    RoadTool tool = input;
+    const bool pickSide = tool.road == Road::Tram && tool.variation == kPickTramSide;
+    if (pickSide) tool.variation = kRightTramStreet;
     if (tool.road == Road::Tram && isTramRoad(tool.variation)) {
         // A rail tool upgrades the road underneath; it never creates roads.
         RoadTool ordinary;
@@ -295,6 +301,36 @@ MetroLayout::Plan MetroLayout::planRoad(Vec3 from, Vec3 to, const RoadTool& tool
             const float cs = city_.map.cellSize;
             headings[nodeKey(static_cast<int>(at.x/cs)-2, static_cast<int>(at.z/cs)-2)] = after-before;
         }
+        // Choose the physical lane once, at mouse-down. The signed offset
+        // changes with the stroke direction, so a reverse drag from the
+        // same pavement keeps the tracks on that pavement.
+        if (pickSide && !result.way.empty()) {
+            const float cs = city_.map.cellSize;
+            const Vec3 centre = result.way.front();
+            const auto key = nodeKey(static_cast<int>(centre.x/cs)-2, static_cast<int>(centre.z/cs)-2);
+            Vec3& heading = headings.at(key);
+            Vec3 offset = from - centre;
+            if (const auto it = roadNodes_.find(key); it != roadNodes_.end()) {
+                for (const auto& road : it->second) {
+                    if (road.type != 2 || !(road.flags & 4)) continue;
+                    const auto ports = road.connections & 0x55u;
+                    if (std::popcount(ports) != 2) break;
+                    const int a = std::countr_zero(ports), b = std::countr_zero(ports & (ports-1));
+                    const Vec3 u{float(kDx[a]),0,float(kDz[a])}, v{float(kDx[b]),0,float(kDz[b])};
+                    Vec3 axis = v-u;
+                    if (dot(axis, heading) < 0) axis = axis * -1;
+                    if (dot(u,v) == 0) {
+                        // On a bend the street centreline is a quarter circle.
+                        const Vec3 corner = (u+v)*(2*cs);
+                        const Vec3 radial{offset.x-corner.x,0,offset.z-corner.z};
+                        offset = normalize(corner)*(2*cs-length(radial));
+                    }
+                    heading = axis;
+                    break;
+                }
+            }
+            if (heading.x*offset.z - heading.z*offset.x < 0) tool.variation = kLeftTramStreet;
+        }
         const auto directed = [&](const ObjectDef* def, int rotation, Vec3 drag) {
             if (!vfs_ || !isOneWayTramRoad(def->variation)) return def;
             const auto paths = RoadNetwork::tileLanes(ObjectMesh::parse(vfs_->read(def->meshPath)).nodes, "");
@@ -307,6 +343,59 @@ MetroLayout::Plan MetroLayout::planRoad(Vec3 from, Vec3 to, const RoadTool& tool
                 if (const auto* reverse = city_.catalog.find(def->name + "_reverse")) return reverse;
             return def;
         };
+        // A stroke extending an existing end inherits its physical lane
+        // and car direction, including when dragged back towards that end.
+        // Retracing an already equipped section explicitly changes sides.
+        if (pickSide && result.way.size() > 1) {
+            const RoadNode* anchor = nullptr;
+            Vec3 along{};
+            bool extends = false;
+            for (const Vec3 at : result.way) {
+                const float cs = city_.map.cellSize;
+                const auto key = nodeKey(static_cast<int>(at.x/cs)-2, static_cast<int>(at.z/cs)-2);
+                const auto it = roadNodes_.find(key);
+                if (it == roadNodes_.end()) continue;
+                for (const auto& road : it->second) {
+                    if (road.type != 2) continue;
+                    if (!isOneWayTramRoad(road.variation)) extends = true;
+                    else if (!anchor && std::popcount(road.connections) == 2) {
+                        anchor = &road;
+                        along = headings.at(key);
+                    }
+                }
+            }
+            // An end on a T has no unique car direction. Follow the
+            // existing rail back one tile to find its approach instead.
+            if (!anchor && extends) {
+                for (bool first : {true,false}) {
+                    const auto at = first ? result.way.front() : result.way.back();
+                    const int x = static_cast<int>(at.x/city_.map.cellSize)-2;
+                    const int z = static_cast<int>(at.z/city_.map.cellSize)-2;
+                    const auto here = roadNodes_.find(nodeKey(x,z));
+                    if (here == roadNodes_.end()) continue;
+                    for (const auto& rail : here->second) {
+                        if (rail.type != 10 || !isOneWayTramRoad(rail.variation) || !std::has_single_bit(rail.connections & 255u)) continue;
+                        const int d = std::countr_zero(rail.connections);
+                        const auto near = roadNodes_.find(nodeKey(x+4*kDx[d],z+4*kDz[d]));
+                        if (near == roadNodes_.end()) continue;
+                        for (const auto& road : near->second) {
+                            if (road.type != 2 || !isOneWayTramRoad(road.variation) || road.height != rail.height ||
+                                std::popcount(road.connections) != 2) continue;
+                            anchor = &road;
+                            along = Vec3{float(kDx[d]),0,float(kDz[d])} * (first ? -1.f : 1.f);
+                        }
+                    }
+                    if (anchor) break;
+                }
+            }
+            if (anchor && extends) {
+                tool.variation = anchor->variation;
+                const auto* old = defOf(anchor->id);
+                const auto* base = variant(*old, true);
+                if (base && tramRoadReversed(directed(base, anchor->rotation, along)->name) != tramRoadReversed(old->name))
+                    for (auto& entry : headings) entry.second = entry.second * -1;
+            }
+        }
         const std::size_t tracks = result.pieces.size();
         for (std::size_t i = 0; i < tracks; ++i) {
             const Piece raw = result.pieces[i];
@@ -463,6 +552,47 @@ MetroLayout::Plan MetroLayout::planRoad(Vec3 from, Vec3 to, const RoadTool& tool
         };
         onRoad(sx, sz);
         onRoad(ex, ez);
+        // A reserved track dragged across a bend follows the street. Only
+        // consider reciprocal ground connections that approach the pointer
+        // on each axis. Never go around a block to reach a parallel street.
+        if (tool.repaint && sx != ex && sz != ez) {
+            const auto street = [&](int x, int z) -> const RoadNode* {
+                const auto it = roadNodes_.find(nodeKey(x, z));
+                if (it != roadNodes_.end())
+                    for (const RoadNode& r : it->second)
+                        if (r.type == 2 && (r.flags & 0xc0f4) == 4 && !r.connections2 && !defOf(r.id)->disableTram)
+                            return &r;
+                return nullptr;
+            };
+            struct Visit { int x, z; const RoadNode* road; std::size_t parent; };
+            std::vector<Visit> queue;
+            std::unordered_set<std::uint32_t> seen;
+            if (const auto* start = street(sx, sz); start && street(ex, ez))
+                queue.push_back({sx, sz, start, 0});
+            for (std::size_t i = 0; i < queue.size() && i < 4096; ++i) {
+                const auto [x, z, road, parent] = queue[i];
+                if (x == ex && z == ez) {
+                    for (std::size_t j = i;; j = queue[j].parent) {
+                        const Visit& v = queue[j];
+                        const Visit& prev = queue[v.parent];
+                        const auto back = bitOf(prev.x-v.x, prev.z-v.z);
+                        const auto next = steps.empty() ? 0u : bitOf(steps.back().x-v.x, steps.back().z-v.z);
+                        steps.push_back({v.x, v.z, back | next, j == 0, j == i, v.road});
+                        if (!j) break;
+                    }
+                    std::reverse(steps.begin(), steps.end());
+                    break;
+                }
+                for (int k = 0; k < 8; ++k) {
+                    if (!(road->connections & (1u << k))) continue;
+                    if ((kDx[k] && kDx[k] != sign(ex-x)) || (kDz[k] && kDz[k] != sign(ez-z))) continue;
+                    const int nx = x + 4*kDx[k], nz = z + 4*kDz[k];
+                    const auto* next = street(nx, nz);
+                    if (next && (next->connections & (1u << ((k+4)%8))) && seen.insert(nodeKey(nx,nz)).second)
+                        queue.push_back({nx, nz, next, i});
+                }
+            }
+        }
         // FUN_100f1cd0: rails hanging on a road already on that node.
         const auto railsOnRoadAt = [&](int nx, int nz) {
             const auto it = roadNodes_.find(nodeKey(nx, nz));
@@ -477,7 +607,8 @@ MetroLayout::Plan MetroLayout::planRoad(Vec3 from, Vec3 to, const RoadTool& tool
         int x = sx, z = sz, bx = sx, bz = sz, dx = 0, dz = 0;
         const RoadNode* prev = nullptr;
         bool jumped = false, onBridge = false;
-        for (int guard = 0;; ++guard) {
+        const bool followStreet = !steps.empty();
+        for (int guard = 0; !followStreet; ++guard) {
             if (guard > 4096) {
                 result.refusal = "These rails would be too long.";
                 return result;
@@ -1001,6 +1132,10 @@ MetroLayout::Plan MetroLayout::planRoad(Vec3 from, Vec3 to, const RoadTool& tool
                             spread = false;
                         }
                     }
+                    // Two adjacent arms of a street corner are diagonal
+                    // neighbours on the grid, but have no direct rail link.
+                    if (tool.repaint && s.road && s.road->type == 2 && r->type == 10 &&
+                        !(s.road->connections & rot(rbit, 4))) continue;
                     if (rbit) join(r, rbit, spread);
                 }
         }
@@ -1217,6 +1352,18 @@ MetroLayout::Plan MetroLayout::planRoad(Vec3 from, Vec3 to, const RoadTool& tool
         if (w.replaces == kNone || !w.def || w.error) return false;
         const auto k = roadNodeOfId_.find(w.replaces);
         if (k == roadNodeOfId_.end()) return false;
+        // Demolishing one rail cuts both neighbours back to buffers.
+        // Repainting the same integrated street must still rebuild those
+        // rails when the drag continues through the old end.
+        if (result.integratedRails && isOneWayTramRoad(w.def->variation) && std::popcount(w.conn) == 2) {
+            for (const RoadNode& rail : roadNodes_.at(k->second))
+                if (rail.type == 10 && rail.height == w.height && isOneWayTramRoad(rail.variation) &&
+                    std::has_single_bit(rail.connections) && (rail.connections & w.conn)) {
+                    const auto missing = w.conn & ~rail.connections;
+                    for (const Step& step : steps)
+                        if (step.x == w.nx && step.z == w.nz && (step.conn & missing)) return false;
+                }
+        }
         for (const RoadNode& r : roadNodes_.at(k->second))
             if (r.id == w.replaces) {
                 const auto [cx, cz] = wayCornerOf(*w.def, w.rotation, w.nx, w.nz);

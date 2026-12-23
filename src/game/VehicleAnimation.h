@@ -36,6 +36,8 @@ struct VehicleAnimation {
     static constexpr int kSteps = 6; ///< meshes for each opening and each closing
     ObjectMesh mesh;
     std::vector<std::vector<Vertex>> frames; ///< after frame 0: the rest pose is the mesh itself
+    /// Local centres of the lower edges of the animated door leaves.
+    std::vector<Vec3> tramSills;
     bool tramDoors = false; ///< select the opening side by the actual roadside stop
     bool adaptedTramDoors = false; ///< runtime door apertures on both sides of a native tram
     /// Native or adapted door sets (0 to 2), and the side each opens on:

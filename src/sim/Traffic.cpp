@@ -195,6 +195,79 @@ bool Traffic::nearbyIn(const std::vector<std::vector<std::uint32_t>>& grid, Vec3
     return false;
 }
 
+bool Traffic::TramCrossing::contains(Vec3 point) const {
+    const Vec3 d = point - front;
+    const float x = dot(d, along), z = dot(d, across);
+    return x >= -back && x <= 1 && z >= 1.3f && z <= width + 0.6f &&
+           std::abs(d.y - along.y*x) < 2.5f;
+}
+
+bool Traffic::reserveTramCrossing(std::uint32_t tram, const RoadNetwork::StopSite& site, float seconds) {
+    if (site.way != RoadNetwork::Tram || site.road != RoadNetwork::StopSite::Road::Large) return true;
+    const Car* car = find(tram);
+    if (!car) return true;
+    const Vec3 front = network_.position(site.segment, site.halt);
+    const Vec3 along = network_.direction(site.segment, site.halt);
+    const Vec3 across = normalize(Vec3{-along.z, 0, along.x});
+    const float width = dot(site.position - front, across);
+    if (width < 2.6f) return true; // doors directly alongside the platform
+    // Include the full queue and the last trailer's doors.
+    const float back = std::max(12.f, lengths_[car->model] + 1);
+    TramCrossing zone{tram, front, along, across, back, width, seconds};
+    auto it = std::find_if(tramCrossings_.begin(), tramCrossings_.end(), [tram](const auto& c) { return c.tram == tram; });
+    if (it == tramCrossings_.end()) tramCrossings_.push_back(zone);
+    else {
+        zone.remaining = std::max(zone.remaining, it->remaining);
+        *it = zone;
+    }
+    return !nearby(front, back + longest_ + width, [&](std::uint32_t i) {
+        const Car& other = cars_[i];
+        if (network_.segments()[other.path[other.at]].way != RoadNetwork::Road) return false;
+        for (float d = 0; d < lengths_[other.model]; d += 1)
+            if (zone.contains(bodyPoint(other, d))) return true;
+        return zone.contains(bodyPoint(other, lengths_[other.model]));
+    });
+}
+
+void Traffic::holdTramCrossing(std::uint32_t tram, float seconds) {
+    for (auto& zone : tramCrossings_)
+        if (zone.tram == tram) zone.remaining = std::max(zone.remaining, seconds);
+}
+
+bool Traffic::overlapsTramCrossing(Vec3 front, Vec3 direction, float length) const {
+    for (const auto& zone : tramCrossings_) {
+        for (float d = 0; d < length; d += 1)
+            if (zone.contains(front - direction*d)) return true;
+        if (zone.contains(front - direction*length)) return true;
+    }
+    return false;
+}
+
+float Traffic::tramCrossingGap(const Car& car, float gap) const {
+    const Vec3 front = bodyPoint(car, 0);
+    for (const auto& zone : tramCrossings_) {
+        const float reach = std::min(gap, kLookAhead) + zone.back + zone.width;
+        const Vec3 delta = front - zone.front;
+        if (dot(delta, delta) > reach*reach || zone.contains(front)) continue;
+        // Follow the planned lane through turns. Leave a margin for the
+        // sampling interval even when a driver has to brake abruptly.
+        float start = -car.s;
+        for (std::size_t k = car.at; k < car.path.size() && start < std::min(gap, kLookAhead); ++k) {
+            const auto id = car.path[k];
+            const float end = start + network_.segments()[id].length;
+            for (float d = std::max(0.f, start); d <= std::min({end, gap, kLookAhead}); d += 0.5f) {
+                const Vec3 dir = network_.direction(id, d-start);
+                if (zone.contains(network_.position(id, d-start) + Vec3{-dir.z, 0, dir.x}*car.aside)) {
+                    gap = std::max(0.f, d - 0.5f);
+                    break;
+                }
+            }
+            start = end;
+        }
+    }
+    return gap;
+}
+
 bool Traffic::crossingDanger(Vec3 point) const {
     return nearby(point, 10, [&](std::uint32_t i) {
         const Car& c = cars_[i];
@@ -361,6 +434,8 @@ bool Traffic::depart(std::uint32_t driver, std::uint16_t model, std::vector<std:
     car.tint = tint;
     car.s = network_.segments()[from].length;
     const Vec3 spot = network_.position(from, car.s);
+    if (!tramCrossings_.empty() && network_.segments()[from].way == RoadNetwork::Road &&
+        overlapsTramCrossing(spot, network_.direction(from, car.s), lengths_[model])) return false;
     if (nearby(spot, std::max(lengths_[model], longest_) + 4, [&](std::uint32_t i) {
         const Car& other = cars_[i];
         const Vec3 d = positions_[i] - spot;
@@ -482,6 +557,8 @@ std::uint32_t Traffic::restoreMotion(std::uint16_t model, const VehicleMotion& s
 
 std::uint32_t Traffic::launch(std::uint16_t model, std::uint32_t segment, float halt, Vec3 tint, bool emergency) {
     const Vec3 front = network_.position(segment, halt), way = network_.direction(segment, halt);
+    if (network_.segments()[segment].way == RoadNetwork::Road &&
+        overlapsTramCrossing(front, way, lengths_[model])) return kNone;
     for (const Car& other : cars_) {
         const Vec3 d = network_.position(other.path[other.at], other.s) - front;
         if (std::abs(d.y) > 3 || std::abs(d.x * way.z - d.z * way.x) > 2) continue; // another lane
@@ -1584,6 +1661,12 @@ Traffic::Reservation Traffic::reserve(Car& car, std::size_t entry) {
                     clearing.emplace_back(&holder, laneIndex);
                 }
             }
+            // A waiting follower cannot claim priority over the tram
+            // that still has to leave this single-track section.
+            if (lane.singleTrack != kNone && network_.lanes()[other].singleTrack == lane.singleTrack &&
+                std::any_of(car.held.begin(), car.held.end(), [&](auto held) {
+                    return network_.lanes()[held].singleTrack == lane.singleTrack;
+                })) continue;
             const Claim& c = claims_[other];
             if (c.car != car.id && time_ - c.seen < 0.3f && c.since < since) {
                 // A claimant cannot go until all conflicting reservations are
@@ -1793,6 +1876,13 @@ void Traffic::step(float seconds, bool reservationsReady) {
             steer(car, laneGap, laneSpeed, segment.speedLimit * model.speed);
             if (car.asideTo != before) gap = clearAhead(car, leaderSpeed);
         }
+        if (!tramCrossings_.empty() && segment.way == RoadNetwork::Road) {
+            const float crossing = tramCrossingGap(car, gap);
+            if (crossing < gap) {
+                gap = crossing;
+                leaderSpeed = 0;
+            }
+        }
         float limit = gap - 0.3f; // furthest allowed move this step
         if (gap < kFar) acceleration = std::min(acceleration, follow(gap, leaderSpeed));
 
@@ -1962,6 +2052,7 @@ void Traffic::step(float seconds, bool reservationsReady) {
         if (i + 1 < cars_.size()) car = std::move(cars_.back());
         cars_.pop_back();
     }
+    std::erase_if(tramCrossings_, [seconds](auto& zone) { return (zone.remaining -= seconds) <= 0; });
     index();
     if (!reservationsReady) reserveWater();
 }

@@ -34,13 +34,13 @@ public:
     /// camera's distance to the point it looks at, `simSeconds` the time
     /// simulated since the last call.
     void hearVehicles(Simulation* simulation, Vec3 eye, float yaw, float zoom, float simSeconds, bool underground,
-                      std::uint32_t focused = Traffic::kNone, bool running = true);
+                      std::uint32_t focused = Traffic::kNone, bool running = true, Vec3 target = {}, float wetness = 0);
     bool vehicles = true;
 
     /// The sounds of the weather (Remastered), after Pfahli's OpenCiM weather
     /// mod and with its recordings (CC0, content/opencim/weather/sounds):
-    /// light, steady and heavy rain loops cross-faded by the rain, wet traffic
-    /// while the streets are wet, and thunder after each lightning, later and
+    /// light, steady and heavy rain loops cross-faded by the rain,
+    /// and thunder after each lightning, later and
     /// lower the further it struck. `sky` null: silence. `strike`: the
     /// closeness of a lightning just struck, negative for none. `seconds`:
     /// real time since the last call.
@@ -77,7 +77,7 @@ private:
         Simulation::ScriptSound event;
     };
     std::vector<ScriptVoice> scriptVoices_;
-    std::array<std::string, 4> rainPaths_; ///< what the rain's channels play
+    std::array<std::string, 3> rainPaths_; ///< what the rain's channels play
     struct Thunder {
         float wait, close;
     };

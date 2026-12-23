@@ -1194,8 +1194,8 @@ Simulation::Thing Grid::pickThing(float x, float y, bool ways) const {
         if (const Simulation::Thing t = sim_->thingOf(s->site); t == (Simulation::kStopThing | s->site))
             if (const auto p = sim_->standing(t)) consider(t, *p);
     // The pillar of a bridge stands for the bridge.
-    const auto whole = sim_->standing(sim_->wholeOf(best));
-    return whole && (ways || !cityWay(*whole->def)) ? sim_->wholeOf(best) : Simulation::kNothing;
+    const auto whole = sim_->standing(sim_->wholeOf(best, true));
+    return whole && (ways || !cityWay(*whole->def)) ? sim_->wholeOf(best, true) : Simulation::kNothing;
 }
 
 std::optional<Vec3> Grid::pickUnderground(float x, float y) const {

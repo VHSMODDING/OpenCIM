@@ -553,6 +553,11 @@ void Transit::updateHops(Line& line) {
     const auto section = [&](std::uint32_t s) {
         return network_.lanes()[network_.segments()[s].lane].singleTrack;
     };
+    // A tram can wait on a separate approach while the previous one
+    // returns from the single-track terminus. Only a shuttle without
+    // any passing place needs to alternate vehicles for the whole line.
+    for (auto id : line.stops)
+        if (section(sites()[id].segment) == kNone && sites()[id].alternative == kNone) return;
     auto arrival = line.hops.back().route.back();
     for (const Hop& hop : line.hops) {
         // At a two-sided stop the next hop can start on the opposite
@@ -796,8 +801,10 @@ void Transit::stand(Line& line, Vehicle& v, float seconds, Traffic& traffic, boo
     }
     if (someone) {
         v.timer = std::max(v.timer - seconds, kLastBoarding);
+        if (!traffic.reserveTramCrossing(v.car, sites()[v.stop], seconds)) return;
         if (v.exchange > 0) return;
         v.exchange = kBoarding;
+        std::vector<std::size_t> removedRanks;
         for (int door = 0; door < types_[v.type].doors; ++door) {
             if (door > 0) {
                 // The next door: who else leaves and enters.
@@ -837,7 +844,12 @@ void Transit::stand(Line& line, Vehicle& v, float seconds, Traffic& traffic, boo
                 line.changed += enters->paid != 0;
                 ++line.carried;
                 ++v.carried;
-                doorUses_.push_back({v.car, enters->citizen, v.stop, enters->kind, door, true, static_cast<std::size_t>(enters - stop.queue.begin())});
+                // Keep each walker's position before this batch started
+                // removing people from the queue.
+                auto rank = static_cast<std::size_t>(enters - stop.queue.begin());
+                for (auto i : removedRanks) if (i <= rank) ++rank;
+                removedRanks.insert(std::lower_bound(removedRanks.begin(), removedRanks.end(), rank), rank);
+                doorUses_.push_back({v.car, enters->citizen, v.stop, enters->kind, door, true, rank});
                 stop.queue.erase(enters);
             }
             if (changing) stop.queue.push_back(*changing);
@@ -847,10 +859,11 @@ void Transit::stand(Line& line, Vehicle& v, float seconds, Traffic& traffic, boo
     v.timer -= seconds;
     if (wasOpen && v.timer < kLastBoarding && v.car != kNone) doorEvents_.push_back({v.car, v.stop, true});
     if (v.timer > 0 || line.stops.size() < 2) return;
-    if (relief || !line.serviceOpen || v.finishingService) {
+    if (!line.serviceOpen || v.finishingService) {
         withdraw(v, traffic);
         return;
     }
+    if (relief) return; // hand over at this stop after all vehicles have stepped
     // Next stop that can be reached.
     const auto here = std::find(line.stops.begin(), line.stops.end(), v.stop);
     const std::size_t at = here == line.stops.end() ? line.stops.size() - 1 : static_cast<std::size_t>(here - line.stops.begin());
@@ -933,7 +946,12 @@ void Transit::step(float seconds, Traffic& traffic) {
                     }
                 }
     // Queue by physical section, including when several lines share it.
-    struct Dispatch { bool occupied = false; Vehicle* next = nullptr; };
+    struct Dispatch {
+        bool occupied = false;
+        Vehicle* next = nullptr;
+        Line* nextLine = nullptr;
+        Vehicle* retiring = nullptr;
+    };
     std::map<std::uint32_t, Dispatch> dispatch;
     for (Line& l : lines_) {
         if (!l.active || !l.closed || l.shuttleSection == kNone) continue;
@@ -942,13 +960,30 @@ void Transit::step(float seconds, Traffic& traffic) {
             if (v.car != kNone) slot.occupied = true;
             else if (l.serviceOpen) {
                 v.dispatchWait += seconds;
-                if (!slot.next || v.dispatchWait > slot.next->dispatchWait) slot.next = &v;
+                if (!slot.next || v.dispatchWait > slot.next->dispatchWait) {
+                    slot.next = &v;
+                    slot.nextLine = &l;
+                }
             }
         }
     }
+    const auto launch = [&](Line& line, Vehicle& v) {
+        if (!line.serviceOpen || line.stops.empty()) return;
+        if (!serves(line, v.stop)) v.stop = line.stops.front();
+        if (v.car == kNone) {
+            const auto& site = sites()[v.stop];
+            v.car = traffic.launch(types_[v.type].model, site.segment, site.halt, {1, 1, 1});
+            if (v.car == kNone) return;
+        }
+        v.standing = true;
+        v.stood = v.dispatchWait = 0;
+        v.stopsSinceLaunch = 0;
+        v.exchange = kBoarding;
+        v.timer = kStopTime;
+    };
     for (Line& l : lines_) {
         if (!l.active || !l.closed) continue;
-        const auto* slot = l.shuttleSection == kNone ? nullptr : &dispatch.at(l.shuttleSection);
+        auto* slot = l.shuttleSection == kNone ? nullptr : &dispatch.at(l.shuttleSection);
         for (Vehicle& v : l.vehicles) {
             if (v.broken > 0) v.broken = std::max(0.0f, v.broken - seconds);
             if (const Traffic::Car* car = traffic.find(v.car)) {
@@ -965,24 +1000,45 @@ void Transit::step(float seconds, Traffic& traffic) {
                 // Only a moving vehicle breaks down.
                 const float chance = realisticWear_ ? realisticBreakdownChance(v.condition, v.upkeep < 0 ? 50.0f : v.upkeep) : breakdownChance(v.condition);
                 if (!v.standing && !v.failing && random_.unit() < chance * seconds) v.failing = true;
+            } else if (v.car != kNone) {
+                // A network edit can remove the traffic object between
+                // steps. Retain the fleet record and its passengers.
+                v.car = kNone;
+                v.standing = false;
+                // An empty tram can re-enter in the largest gap instead
+                // of spawning immediately in front of an approaching tram.
+                if (l.transport == 1 && !slot && v.aboard.empty() && !l.stops.empty()) {
+                    v.stop = kNone;
+                    v.stop = l.stops[spreadStart(l)];
+                }
             }
             if (v.car == kNone) {
-                if (!l.serviceOpen || l.stops.empty()) continue;
-                if (slot && (slot->occupied || slot->next != &v)) continue;
-                if (!serves(l, v.stop)) v.stop = l.stops.front();
-                v.car = traffic.launch(types_[v.type].model, sites()[v.stop].segment, sites()[v.stop].halt, {1, 1, 1});
-                v.standing = v.car != kNone;
-                if (slot && v.standing) {
-                    v.dispatchWait = 0;
-                    v.stopsSinceLaunch = 0;
-                    v.stood = 0;
-                    v.exchange = kBoarding;
-                }
-                v.timer = kStopTime;
+                if (!slot) launch(l, v);
             } else if (v.standing) {
-                stand(l, v, seconds, traffic, slot && slot->next && v.stopsSinceLaunch >= l.stops.size());
+                const bool relief = slot && slot->next && v.stopsSinceLaunch >= l.stops.size();
+                stand(l, v, seconds, traffic, relief);
+                if (relief && v.standing && v.timer <= 0 && v.aboard.empty() && v.broken <= 0)
+                    slot->retiring = &v;
             }
         }
+    }
+    // A shuttle with no passing place changes over in a single step.
+    // Keep the physical tram and its reservations for an identical model
+    // serving this stop. Never hand over while a passenger is still aboard.
+    for (auto& [section, slot] : dispatch) {
+        if (!slot.next || (slot.occupied && !slot.retiring)) continue;
+        Vehicle& next = *slot.next;
+        if (auto* old = slot.retiring) {
+            if (serves(*slot.nextLine, old->stop)) {
+                next.stop = old->stop;
+                if (next.type == old->type) {
+                    next.car = std::exchange(old->car, kNone);
+                    old->standing = false;
+                }
+            }
+            if (old->car != kNone) withdraw(*old, traffic);
+        }
+        launch(*slot.nextLine, next);
     }
     for (Stop& stop : stops_) {
         std::erase_if(stop.gone, [&](Stop::Gone& g) { return (g.seconds -= seconds) <= 0; });

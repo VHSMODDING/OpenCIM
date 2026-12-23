@@ -248,7 +248,7 @@ function opencim_bindObjectivePin($pin) {
     if (const std::string lower = toLower(path);
         lower.ends_with("metro/scripts/player.script") || lower.ends_with("/linepanel.script")) {
         std::string script = vfs_.readText(path);
-        if (lower.ends_with("player.script")) script = extendTimeScripts(lower, std::move(script));
+        if (lower.ends_with("player.script")) script = extendTimeScripts(lower, correctVehicleAvailability(lower, std::move(script)));
         if (lower.ends_with("/linepanel.script")) {
             // A resumed line can already have a vehicle in the city when
             // initLines calls addBus. Pass that vehicle explicitly instead of

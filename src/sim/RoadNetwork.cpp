@@ -613,6 +613,16 @@ void RoadNetwork::findCrossings() {
         }
         if (!sides[1].empty())
             for (const auto lane : open) lanes_[lane].singleTrack = start;
+        // At a single-track terminus even a following tram would block
+        // the first one's return. Reserve both directions up to the split,
+        // including the very same lane when launching at the terminus.
+        const bool terminal = std::any_of(open.begin(), open.end(), [&](auto i) {
+            const Lane& lane = lanes_[i];
+            return tramTurns_.contains(lane.firstSegment + lane.segmentCount - 1);
+        });
+        if (terminal && !sides[1].empty())
+            for (const auto& side : sides)
+                for (auto a : side) for (auto b : side) pairs.emplace_back(a, b);
         for (const auto a : sides[0]) for (const auto b : sides[1]) {
             pairs.emplace_back(a, b);
             pairs.emplace_back(b, a);

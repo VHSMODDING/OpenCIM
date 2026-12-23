@@ -13,6 +13,7 @@
 #include <memory>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace ocim::ui {
@@ -125,6 +126,7 @@ public:
     std::shared_ptr<GridStop> plannedStop(std::uint32_t site, std::uint8_t look);
     /// What the player's tool would build, to show it in the view.
     std::vector<Agent> preview;
+    std::unordered_set<std::uint32_t> previewReplaced;
     /// What the player's tool would take away of the map, to mark it in the view: indices in GridMap::items.
     std::vector<std::uint32_t> marked;
     /// The stops the player's tool would build (kind and position): the

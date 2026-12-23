@@ -10,6 +10,7 @@ class Vfs;
 inline constexpr int kGrassTramRoad = 20;
 inline constexpr int kLeftTramStreet = 21;
 inline constexpr int kRightTramStreet = 22;
+inline constexpr int kPickTramSide = 23; // UI only, resolved to a street profile before building
 inline bool isTramRoad(int variation) { return variation >= kGrassTramRoad && variation <= kRightTramStreet; }
 inline bool isOneWayTramRoad(int variation) { return variation == kLeftTramStreet || variation == kRightTramStreet; }
 inline bool tramRoadReversed(std::string_view name) { return name.find("_reverse") != std::string_view::npos; }

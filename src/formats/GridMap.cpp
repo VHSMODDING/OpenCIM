@@ -146,7 +146,10 @@ void parseNativeWalkers(GridMap& map, ByteReader r) {
         if (c.remaining() < 76) throw FormatError("grid: truncated native walker");
         const auto model = c.u16();
         if (model >= names.size()) throw FormatError("grid: unknown native walker model");
-        c.skip(46);
+        c.skip(34);
+        const auto x = std::bit_cast<std::int32_t>(c.u32());
+        const auto height = std::bit_cast<std::int32_t>(c.u32());
+        const auto z = std::bit_cast<std::int32_t>(c.u32());
         GridMap::NativeWalker walker;
         walker.model = names[model];
         walker.position = {c.f32(), c.f32(), c.f32()};
@@ -156,6 +159,74 @@ void parseNativeWalkers(GridMap& map, ByteReader r) {
             throw FormatError("grid: invalid native walker pose");
         walker.position.x += static_cast<float>(map.width) * map.cellSize * 0.5f;
         walker.position.z += static_cast<float>(map.depth) * map.cellSize * 0.5f;
+        if (c.remaining() >= 12) {
+            c.skip(4); // original motion flags
+            while (c.remaining() >= 8) {
+                const auto child = c.u32();
+                ByteReader path(c.view(c.u32()));
+                if (child != 0x07030100) continue;
+                const auto steps = path.u32(), codes = path.u32();
+                path.skip(4); // original path cost
+                const auto cursor = path.u32();
+                path.skip(4); // original path flags
+                if (codes > path.remaining() * 2 || steps > std::uint64_t(codes) * 9 ||
+                    cursor > std::uint64_t(codes) * 8)
+                    throw FormatError("grid: invalid native walking route");
+                const auto packed = path.view(path.remaining());
+                std::vector<std::uint8_t> directions;
+                std::uint32_t expanded = 0;
+                std::uint8_t direction = 0;
+                for (std::uint32_t i = 0; i < codes; ++i) {
+                    const auto code = (packed[i / 2] >> ((i % 2) * 4)) & 15;
+                    const unsigned repeat = code < 8 ? 1 : code - 7;
+                    if (code < 8) direction = static_cast<std::uint8_t>(code);
+                    else if (!i) throw FormatError("grid: native walking route starts with a repeat");
+                    expanded += repeat;
+                    if (i < cursor / 8) continue;
+                    unsigned remaining = repeat;
+                    if (i == cursor / 8 && cursor % 8) {
+                        remaining = 8 - cursor % 8;
+                        if (code < 8 || remaining > repeat)
+                            throw FormatError("grid: invalid native walking repeat cursor");
+                    }
+                    directions.insert(directions.end(), remaining, direction);
+                }
+                if (expanded != steps) throw FormatError("grid: native walking route length mismatch");
+                if (!codes || x < 0 || z < 0) continue;
+                if (x > static_cast<std::int32_t>(map.width * 4 + 16) ||
+                    z > static_cast<std::int32_t>(map.depth * 4 + 16) || height < -32768 || height > 32767)
+                    throw FormatError("grid: native walking origin outside map");
+                Vec3 point{(static_cast<float>(x) + 0.5f) * map.cellSize / 4,
+                           static_cast<float>(height) * map.cellSize / 256,
+                           (static_cast<float>(z) + 0.5f) * map.cellSize / 4};
+                constexpr int dx[]{1,0,-1,0,1,1,-1,-1}, dz[]{0,1,0,-1,1,-1,1,-1};
+                walker.route.push_back(point);
+                for (const auto step : directions) {
+                    point.x += static_cast<float>(dx[step]) * map.cellSize / 4;
+                    point.z += static_cast<float>(dz[step]) * map.cellSize / 4;
+                    if (point.x < -4 * map.cellSize || point.z < -4 * map.cellSize ||
+                        point.x > static_cast<float>(map.width + 4) * map.cellSize ||
+                        point.z > static_cast<float>(map.depth + 4) * map.cellSize)
+                        throw FormatError("grid: native walking route outside map");
+                    // The stream stores planar steps, not subsequent heights.
+                    // Keep the recorded first target's height and use terrain
+                    // interpolation for the rest until layered paths are known.
+                    if (map.cells.size() == std::size_t(map.width) * map.depth) {
+                        const float gx = std::clamp(point.x / map.cellSize, 0.0f, static_cast<float>(map.width - 1));
+                        const float gz = std::clamp(point.z / map.cellSize, 0.0f, static_cast<float>(map.depth - 1));
+                        const auto ix = static_cast<std::uint32_t>(gx), iz = static_cast<std::uint32_t>(gz);
+                        const float fx = gx - static_cast<float>(ix), fz = gz - static_cast<float>(iz);
+                        const auto h = [&](unsigned xx, unsigned zz) {
+                            return static_cast<float>(map.cell(std::min(ix + xx, map.width - 1), std::min(iz + zz, map.depth - 1)).height);
+                        };
+                        point.y = ((h(0,0) * (1-fx) + h(1,0) * fx) * (1-fz) +
+                                   (h(0,1) * (1-fx) + h(1,1) * fx) * fz) * map.cellSize / 256;
+                    }
+                    walker.route.push_back(point);
+                }
+                std::reverse(walker.route.begin(), walker.route.end());
+            }
+        }
         map.nativeWalkers.push_back(std::move(walker));
     }
     if (map.nativeWalkers.size() != count) throw FormatError("grid: native walker count mismatch");
@@ -505,9 +576,10 @@ Bytes GridMap::write() const {
         w.close(state);
     }
     if(!walkers.empty()) {
-        const auto state=w.open(0x4f435703); w.u32(std::any_of(walkers.begin(), walkers.end(), [](const auto& walker) { return walker.state > 5; }) ? 2 : 1);
+        const bool routes = std::any_of(walkers.begin(), walkers.end(), [](const auto& walker) { return walker.person.nativeRoute; });
+        const auto state=w.open(0x4f435703); w.u32(routes ? 3 : std::any_of(walkers.begin(), walkers.end(), [](const auto& walker) { return walker.state > 5; }) ? 2 : 1);
         w.u32(static_cast<std::uint32_t>(walkers.size()));
-        for(const auto& walker:walkers) writeWalker(w,walker);
+        for(const auto& walker:walkers) writeWalker(w,walker,routes);
         w.close(state);
     }
     if (!drivers.empty()) {
@@ -554,10 +626,11 @@ Bytes GridMap::write() const {
         writeWorld(w,*world,dynamic); w.close(chunk);
     }
     if(strollers) {
-        const auto chunk=w.open(0x4f435707); w.u32(1);
+        const bool routes = std::any_of(strollers->begin(), strollers->end(), [](const auto& stroller) { return stroller.person.nativeRoute; });
+        const auto chunk=w.open(0x4f435707); w.u32(routes ? 2 : 1);
         w.u32(static_cast<std::uint32_t>(pedestrianRandomState)); w.u32(static_cast<std::uint32_t>(pedestrianRandomState>>32));
         w.u32(static_cast<std::uint32_t>(strollers->size()));
-        for(const auto& stroller:*strollers) writeWalker(w,stroller);
+        for(const auto& stroller:*strollers) writeWalker(w,stroller,routes);
         w.close(chunk);
     }
     if(services) {
@@ -572,6 +645,27 @@ Bytes GridMap::write() const {
         const auto chunk = w.open(0x4f435709);
         w.u32(1);
         w.u32(*roadAccess ? 1 : 0);
+        w.close(chunk);
+    }
+    if (animals) {
+        const auto chunk = w.open(0x4f43570c);
+        const bool routes = std::any_of(animals->begin(), animals->end(), [](const auto& animal) { return !animal.route.empty(); });
+        w.u32(routes ? 3 : 2); w.u32(static_cast<std::uint32_t>(animals->size()));
+        for (const auto& animal : *animals) {
+            w.u32(static_cast<std::uint32_t>(animal.model.size()));
+            for (const char letter : animal.model) w.u8(static_cast<std::uint8_t>(letter));
+            w.f32(animal.position.x); w.f32(animal.position.y); w.f32(animal.position.z); w.f32(animal.yaw);
+            for (const Vec3 point : {animal.runtime ? animal.origin : animal.position, animal.runtime ? animal.target : animal.position}) {
+                w.f32(point.x); w.f32(point.y); w.f32(point.z);
+            }
+            w.f32(animal.pause); w.f32(animal.phase);
+            w.u32(static_cast<std::uint32_t>(animal.random)); w.u32(static_cast<std::uint32_t>(animal.random >> 32));
+            w.u32(animal.moving ? 1 : 0);
+            if (routes) {
+                w.u32(static_cast<std::uint32_t>(animal.route.size()));
+                for (const auto point : animal.route) for (const float f : {point.x, point.y, point.z}) w.f32(f);
+            }
+        }
         w.close(chunk);
     }
     if (!waterKinds.empty()) {
@@ -602,6 +696,8 @@ GridMap GridMap::parse(ByteView data) {
     map.width = r.u32();
     map.depth = r.u32();
     map.cellSize = r.f32();
+    if (!std::isfinite(map.cellSize) || map.cellSize <= 0 || map.cellSize > 1000)
+        throw FormatError("grid: invalid cell size");
     r.skip(12); // 4, ground level (512), 0 in every known map
     if (!map.width || !map.depth || map.width > 16384 || map.depth > 16384) throw FormatError("grid: invalid size");
 
@@ -624,6 +720,46 @@ GridMap GridMap::parse(ByteView data) {
             parseNativeWalkers(map, c);
         } else if (type == 0x07060000) {
             parseLines(map, c);
+        } else if (type == 0x4f43570c) {
+            const auto version = c.u32();
+            if (version != 1 && version != 2 && version != 3) continue;
+            const auto count = c.u32();
+            if (count > c.remaining() / 20) throw FormatError("grid: truncated animals");
+            map.animals.emplace();
+            for (std::uint32_t i = 0; i < count; ++i) {
+                const auto nameSize = c.u32();
+                if (!nameSize || nameSize > 4096) throw FormatError("grid: invalid animal model");
+                const auto name = c.view(nameSize);
+                NativeWalker animal;
+                animal.model.assign(reinterpret_cast<const char*>(name.data()), name.size());
+                animal.position = {c.f32(), c.f32(), c.f32()}; animal.yaw = c.f32();
+                if (version >= 2) {
+                    animal.origin = {c.f32(), c.f32(), c.f32()}; animal.target = {c.f32(), c.f32(), c.f32()};
+                    animal.pause = c.f32(); animal.phase = c.f32();
+                    const auto low = c.u32(); animal.random = std::uint64_t(low) | (std::uint64_t(c.u32()) << 32);
+                    const auto moving = c.u32();
+                    if (moving > 1 || !animal.random || !std::isfinite(animal.pause) || animal.pause < 0 ||
+                        !std::isfinite(animal.phase) || animal.phase < 0 ||
+                        !std::isfinite(animal.origin.x) || !std::isfinite(animal.origin.y) || !std::isfinite(animal.origin.z) ||
+                        !std::isfinite(animal.target.x) || !std::isfinite(animal.target.y) || !std::isfinite(animal.target.z))
+                        throw FormatError("grid: invalid animal runtime");
+                    animal.runtime = true; animal.moving = moving != 0;
+                }
+                if (version == 3) {
+                    const auto points = c.u32();
+                    if (points > c.remaining() / 12) throw FormatError("grid: truncated animal route");
+                    for (std::uint32_t j = 0; j < points; ++j) {
+                        const Vec3 point{c.f32(), c.f32(), c.f32()};
+                        if (!std::isfinite(point.x) || !std::isfinite(point.y) || !std::isfinite(point.z))
+                            throw FormatError("grid: invalid animal route");
+                        animal.route.push_back(point);
+                    }
+                }
+                if (!std::isfinite(animal.position.x) || !std::isfinite(animal.position.y) ||
+                    !std::isfinite(animal.position.z) || !std::isfinite(animal.yaw)) throw FormatError("grid: invalid animal pose");
+                map.animals->push_back(std::move(animal));
+            }
+            if (!c.atEnd()) throw FormatError("grid: invalid animal table size");
         } else if (type == 0x4f43570b) {
             if (c.u32() != 1) continue;
             const auto count = c.u32();
@@ -654,14 +790,15 @@ GridMap GridMap::parse(ByteView data) {
             const auto version = c.u32();
             if(version == 1 || version == 2) map.world=readWorld(c, version == 2);
         } else if(type==0x4f435707) {
-            if(c.u32()!=1) continue;
+            const auto version = c.u32();
+            if(version!=1 && version!=2) continue;
             const auto low=c.u32(); map.pedestrianRandomState=std::uint64_t(low)|(std::uint64_t(c.u32())<<32);
             if(!map.pedestrianRandomState) throw FormatError("grid: invalid pedestrian generator state");
             const auto count=c.u32();
             if(count>c.remaining()/128) throw FormatError("grid: truncated strollers");
             map.strollers.emplace();
             for(std::uint32_t i=0;i<count;++i) {
-                auto stroller=readWalker(c);
+                auto stroller=readWalker(c, false, version == 2);
                 if(stroller.trip.citizen!=0xffffffffu || stroller.phase!=0 || !stroller.person.path.empty() ||
                    stroller.person.x<0 || stroller.person.z<0 || static_cast<std::uint32_t>(stroller.person.x)>=map.width ||
                    static_cast<std::uint32_t>(stroller.person.z)>=map.depth)
@@ -716,10 +853,10 @@ GridMap GridMap::parse(ByteView data) {
             }
         } else if(type==0x4f435703) {
             const auto version = c.u32();
-            if(version != 1 && version != 2) continue;
+            if(version != 1 && version != 2 && version != 3) continue;
             const auto count=c.u32();
             if(count>c.remaining()/128) throw FormatError("grid: truncated walkers");
-            for(std::uint32_t i=0;i<count;++i) map.walkers.push_back(readWalker(c, version == 2));
+            for(std::uint32_t i=0;i<count;++i) map.walkers.push_back(readWalker(c, version >= 2, version == 3));
         } else if(type==0x4f435702) {
             const auto version=c.u32();
             if(version!=1 && version!=2) continue;

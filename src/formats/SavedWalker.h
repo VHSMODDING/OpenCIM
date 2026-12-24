@@ -14,6 +14,8 @@ struct PedestrianMotion {
     float waited=0,age=0;
     std::uint32_t serial=0;
     float heading=0,aimX=1e30f,aimZ=1e30f;
+    bool nativeRoute=false;
+    std::vector<Vec3> nativePath = {}; ///< remaining original waypoints, next at the back
 };
 struct SavedWalker {
     CitizenRide trip;

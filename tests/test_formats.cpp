@@ -124,6 +124,81 @@ TEST_CASE("grid") {
     abuse(data, GridMap::parse);
 }
 
+TEST_CASE("native walking routes decode repeats and retain a partially consumed run") {
+    const auto sample = [](std::uint32_t count, std::uint32_t cursor) {
+        GridMap map; map.width = map.depth = 32; map.cells.resize(1024);
+        for (auto& cell : map.cells) cell.height = 512;
+        const auto base = map.write();
+        Writer route; route.u32(count).u32(5).f32(0).u32(cursor).u32(0).u32(0x000281a0);
+        Writer record;
+        record.u16(0).u16(0).zeros(32).u32(12).u32(512).u32(12);
+        record.floats({-40,6,-40,1,0,0,0}).u32(1).chunk(0x07030100,route);
+        Writer table; table.u32(1).u32(1).chunk(0x07050100,Writer().text("cow").u8(0)).chunk(0x07050200,record);
+        Writer body; body.data.assign(base.begin()+8,base.end()); body.chunk(0x07050000,table);
+        return Writer().chunk(0x07000000,body).data;
+    };
+    // Codes 0,10,1,8,2: east, repeat east three times, south,
+    // repeat south once, west. Cursor 15 leaves one east repeat.
+    const auto data=sample(7,15);
+    const auto map=GridMap::parse(data);
+    REQUIRE(map.nativeWalkers.size()==1);
+    const auto& route=map.nativeWalkers.front().route;
+    REQUIRE(route.size()==5);
+    CHECK(route.back().x==doctest::Approx(9.375));
+    CHECK(route.back().z==doctest::Approx(9.375));
+    CHECK(route.front().x==doctest::Approx(9.375));
+    CHECK(route.front().z==doctest::Approx(10.875));
+    CHECK(route.front().y==6);
+    CHECK_THROWS_AS(GridMap::parse(sample(8,15)),FormatError);
+    CHECK_THROWS_AS(GridMap::parse(sample(7,9)),FormatError);
+    CHECK_THROWS_AS(GridMap::parse(sample(7,41)),FormatError);
+    abuse(data,GridMap::parse);
+}
+
+TEST_CASE("animal poses survive map serialization and reject invalid coordinates") {
+    GridMap map;
+    map.width = map.depth = 2;
+    map.cells.resize(4);
+    CHECK_FALSE(GridMap::parse(map.write()).animals.has_value());
+    map.animals.emplace();
+    REQUIRE(GridMap::parse(map.write()).animals.has_value());
+    map.animals->push_back({"seagull", {12.5f, 53.75f, -32.25f}, -1.25f});
+    const auto restored = GridMap::parse(map.write());
+    REQUIRE(restored.animals);
+    REQUIRE(restored.animals->size() == 1);
+    CHECK(restored.animals->front().model == "seagull");
+    CHECK(restored.animals->front().position.y == 53.75f);
+    CHECK(restored.animals->front().yaw == -1.25f);
+    map.animals->front().route = {{14,53.75f,-30},{13,53.75f,-31}};
+    const auto routed = GridMap::parse(map.write());
+    REQUIRE(routed.animals->front().route.size() == 2);
+    CHECK(routed.animals->front().route.back().x == 13);
+    map.animals->front().route.front().y = std::numeric_limits<float>::quiet_NaN();
+    CHECK_THROWS_AS(GridMap::parse(map.write()), FormatError);
+    map.animals->front().route.clear();
+    map.animals->front().position.x = std::numeric_limits<float>::quiet_NaN();
+    CHECK_THROWS_AS(GridMap::parse(map.write()), FormatError);
+    map.animals->front().position.x = 12.5f;
+    map.animals->front().pause = -1;
+    CHECK_THROWS_AS(GridMap::parse(map.write()), FormatError);
+    map.animals->front().pause = 0;
+    map.animals->front().random = 0;
+    CHECK_THROWS_AS(GridMap::parse(map.write()), FormatError);
+    map.animals.reset();
+    const auto base = map.write();
+    Writer legacyPose;
+    legacyPose.u32(1).u32(1).u32(3).text("cow").floats({1, 6, 2, 0.5f});
+    Writer body;
+    body.data.assign(base.begin() + 8, base.end());
+    body.chunk(0x4f43570c, legacyPose);
+    const auto legacy = GridMap::parse(Writer().chunk(0x07000000, body).data);
+    REQUIRE(legacy.animals);
+    REQUIRE(legacy.animals->size() == 1);
+    CHECK_FALSE(legacy.animals->front().runtime);
+    CHECK(legacy.animals->front().model == "cow");
+    CHECK(legacy.animals->front().position.y == 6);
+}
+
 TEST_CASE("a map written by OpenCiM reads back") {
     GridMap map;
     map.width = 3;
@@ -542,6 +617,28 @@ TEST_CASE("saved walkers validate identity route cells and state") {
     CHECK_THROWS_AS(GridMap::parse(map.write()),FormatError);
     map.walkers={w,w}; CHECK_THROWS_AS(GridMap::parse(map.write()),FormatError);
     map.walkers={w}; map.walkers[0].state=2;
+    CHECK_THROWS_AS(GridMap::parse(map.write()),FormatError);
+}
+
+TEST_CASE("retained native walking routes survive citizen and stroller map extensions") {
+    GridMap map; map.width=map.depth=8; map.cells.resize(64);
+    map.names={"house"}; map.items.resize(2); map.citizenIdentities={{0,1,0,0}};
+    SavedWalker walker; walker.trip={0,0,1,100,0,0,0,{}}; walker.model="walker";
+    walker.person.citizen=0; walker.person.nativeRoute=true;
+    walker.person.nativePath={{12,6,12},{11.25f,6,12}};
+    map.walkers={walker};
+    map.strollers.emplace();
+    walker.trip.citizen=walker.person.citizen=0xffffffffu;
+    map.strollers->push_back(walker);
+    const auto loaded=GridMap::parse(map.write());
+    REQUIRE(loaded.walkers.size()==1); REQUIRE(loaded.strollers); REQUIRE(loaded.strollers->size()==1);
+    for(const auto* saved:{&loaded.walkers.front(),&loaded.strollers->front()}) {
+        CHECK(saved->person.nativeRoute);
+        REQUIRE(saved->person.nativePath.size()==2);
+        CHECK(saved->person.nativePath.back().x==11.25f);
+        CHECK(saved->person.nativePath.back().y==6);
+    }
+    map.walkers.front().person.nativePath.front().x=std::numeric_limits<float>::infinity();
     CHECK_THROWS_AS(GridMap::parse(map.write()),FormatError);
 }
 

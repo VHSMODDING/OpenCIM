@@ -110,6 +110,25 @@ ctest --test-dir build --output-on-failure
 
 Add a test with each fix. Build once with `-DOPENCIM_WERROR=ON` before you open a pull request.
 
+### Campaign regression checks
+
+The [campaign tracker](docs/CAMPAIGN-VALIDATION.md) lists the 49 completed targeted
+objectives and the remaining campaign coverage. Additional mode, coverage and
+profit checks live in `tests/test_campaign.cpp`. Targeted installed-game tests
+use `tests/CampaignFixture.h`, with a separate temporary profile for each objective. For example, with the original
+game installed and a single-configuration build:
+
+```sh
+build/tests/opencim-tests --test-case='metro campaign objectives*,destination campaign petitions complete*'
+```
+
+Keep the original objective thresholds. Use construction, purchases, policies,
+loans and actual passenger arrivals to complete them; do not assign objective
+counters or completion states. Record the test scope in the tracker, including
+whether tasks were offered in isolation or played in campaign order. A skipped
+installation test is not a validation result; see the required-installation
+release checks above.
+
 ### Local macOS packages
 
 After building, run `bash scripts/package-macos.sh build` (or pass the Intel

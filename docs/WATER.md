@@ -1,9 +1,19 @@
 # Water surface
 
-OpenCiM combines a simulated height field for boat disturbances with wind-driven
-background waves. Both displace the surface mesh and change its shading. It
-retains the original game's normal textures, colours, lighting, shallow-water
-transparency and optional city reflections.
+Wind and boat pressure drive a shared shallow-water field. The mesh follows
+the simulated height plus an analytical swell. Its eight travelling components
+fade near banks and in shallow water. Wide reaches of untagged maps can
+therefore have swell while narrow channels on the same map stay sheltered.
+This uses grid distance to land and depth, without inferring tides or a sea
+profile from a city name. The map edge itself does not count as land.
+
+OpenCiM generates a seamless 256 by 256 slope texture from 320 directional
+waves with different phases. Three moving layers sample its mipmaps at
+different scales. The game's water-n texture adds close detail. These layers
+affect the light and reflections only. The renderer blends reflected light
+with a muted green body colour, shifting towards blue on open water.
+A filtered sun glint rolls off at high intensity. City reflections remain
+optional. Foam follows hull disturbances and shallow crests.
 
 ## Map editor
 
@@ -11,8 +21,8 @@ Select the water tool under Terrain > Decorate. Its panel offers:
 
 - **Add / remove**: the original tool, toggling water on a sufficiently low cell.
 - **River**: small background waves and moderate damping of boat disturbances.
-- **Lake**: slower, smoother ripples and faster damping.
-- **Sea**: longer, larger background waves and slower damping.
+- **Lake**: smoother ripples and faster damping.
+- **Sea**: larger background waves and slower damping.
 
 Choose a profile, then click existing water. The profile applies to all water
 cells connected through their four sides. Disconnected bodies can have different
@@ -28,28 +38,30 @@ daily growth. The original engine does not use this metadata.
 
 ## Simulation and limits
 
-The disturbance field uses a damped wave equation with height and vertical
-velocity, stepped at 30 Hz. Moving boats inject a small displacement dipole and
-foam near their stern. All supplied moving boats contribute; the previous
-eight-boat shader limit is removed. Disturbances persist when a boat moves away,
-interfere, reflect at dry boundaries and dissipate. Depth affects propagation
-speed. Narrow dry embankments are checked between simulation nodes too.
+The CPU solves linear shallow-water equations at 30 Hz on a fixed wet grid
+with at most 769 nodes per side. Each wet edge carries a single depth-integrated
+flux. Its two cells exchange equal volumes. Dry edges reflect waves, including
+thin embankments detected between coarse nodes. The shallower side limits the
+wave speed, capped at 8 m/s. Moving stern pressure displaces water and leaves
+foam. The solver uploads height, slopes and foam to the renderer.
 
-The field covers the map independently of the camera, with at most 769 nodes
-on either side, and runs on the CPU. The renderer uploads height, slopes and
-foam to a texture after a simulation step. The surface mesh samples that field
-and two analytical wind waves; the native normal textures provide small detail.
+When terrain changes, two grid passes measure open water to the west and north
+and the shorter of the two local spans. The resulting exposure controls gust
+strength, drag and ripple amplitude. A narrow
+canal can therefore stay sheltered even when connected to an open harbour.
+Wind direction is fixed towards positive X and Z. Weather sets its strength.
+The exposure scales and wind stress are artistic parameters, without calibration
+to measured conditions in individual cities.
+
 Secondary views reuse the field. A paused game stops new hull forcing while
 existing disturbances continue to decay. Reloading a city clears transient waves.
 
-This is a visual surface simulation, not a three-dimensional fluid solver.
-It does not transport water volume, change the navigation level, float the boats,
-flood land, calculate river currents, or simulate breaking waves and spray.
-Rain rings and wind waves remain procedural. Foam decays where emitted rather
-than being advected. Large maps have coarser disturbance resolution. These limits
-are intentional for this first implementation.
+The shoreline and reference level remain fixed. There are no prescribed
+river discharges, tides, locks, flooding, buoyancy or breaking waves. Wind
+ripples below grid scale and rain rings remain procedural. Foam decays where
+emitted. The grid is coarser on larger maps.
 
-Synthetic tests cover persistence, propagation, damping, dry boundaries at native
+Synthetic tests cover closed-basin volume, shelter, wind response, persistence, propagation, damping, dry boundaries at native
 and coarse resolution, frame-rate independence, more than eight boats, resetting
 and editing the field, and grid/timeline serialization. Installation tests cover
 profile selection in the native editor, saving and undo.

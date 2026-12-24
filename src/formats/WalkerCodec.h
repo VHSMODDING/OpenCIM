@@ -4,7 +4,7 @@
 #include "formats/PassengerCodec.h"
 #include <bit>
 namespace ocim {
-inline SavedWalker readWalker(ByteReader& r, bool carWalks = false) {
+inline SavedWalker readWalker(ByteReader& r, bool carWalks = false, bool nativeRoutes = false) {
     const auto trip=readPassenger(r,1);
     SavedWalker out; out.trip=trip.ride; out.kind=trip.kind; out.used=trip.paid;
     out.journey=trip.rest; out.journeyPaid=trip.restPaid;
@@ -26,9 +26,16 @@ inline SavedWalker readWalker(ByteReader& r, bool carWalks = false) {
     if(cells>r.remaining()/4 || p.waited<0 || p.age<0 || p.dx < -1 || p.dx>1 || p.dz < -1 || p.dz>1)
         throw FormatError("grid: invalid walking path");
     for(std::uint32_t i=0;i<cells;++i) p.path.push_back(r.u32());
+    if (nativeRoutes) {
+        const auto active = r.u32(), count = r.u32();
+        if (active > 1 || count > r.remaining() / 12 || (!active && count))
+            throw FormatError("grid: invalid retained native walking route");
+        p.nativeRoute = active != 0;
+        for (std::uint32_t i = 0; i < count; ++i) p.nativePath.push_back({number(), number(), number()});
+    }
     return out;
 }
-template<class Writer> void writeWalker(Writer& w,const SavedWalker& out) {
+template<class Writer> void writeWalker(Writer& w,const SavedWalker& out, bool nativeRoutes = false) {
     SavedPassenger trip; trip.ride=out.trip; trip.kind=out.kind; trip.paid=out.used;
     trip.rest=out.journey; trip.restPaid=out.journeyPaid;
     writePassenger(w,trip,1);
@@ -41,5 +48,9 @@ template<class Writer> void writeWalker(Writer& w,const SavedWalker& out) {
     for(const float f:{p.position.x,p.position.y,p.position.z,p.yaw,p.phase,p.side,p.waited,p.age,p.heading,p.aimX,p.aimZ}) w.f32(f);
     w.u32(p.serial); w.u32(static_cast<std::uint32_t>(p.path.size()));
     for(const auto cell:p.path) w.u32(cell);
+    if (nativeRoutes) {
+        w.u32(p.nativeRoute ? 1 : 0); w.u32(static_cast<std::uint32_t>(p.nativePath.size()));
+        for (const auto point : p.nativePath) for (const float f : {point.x, point.y, point.z}) w.f32(f);
+    }
 }
 }

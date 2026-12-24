@@ -1,25 +1,33 @@
-# Stabilisation avant la version 1.0
+# Stabilisation and validation log
 
-Ce suivi regroupe le travail autorisé pour terminer les chantiers de ROADMAP.md.
-Une case ne sera cochée qu'après validation ; un rendu sans erreur ne constitue
-pas à lui seul une validation visuelle.
+## Current development status after 1.0.5
 
-- [ ] Rendu : comparer fenêtres, vitraux, cabines et phares de jour et de nuit,
-  à plusieurs distances, sur les bâtiments et véhicules du jeu et des extensions.
-- [ ] Circulation : éliminer les chevauchements des trains de Londres, conserver
-  le seuil du test existant et vérifier aussi les autres véhicules.
-- [ ] Scénarios : atteindre les objectifs par les actions du joueur, vérifier
-  échec, récompenses, sauvegarde/reprise et passage au scénario suivant.
-- [ ] Sauvegardes : restaurer citoyens, véhicules en déplacement et passagers ;
-  vérifier la continuité des trajets et les allers-retours de sauvegarde.
-- [ ] Plateformes : exécuter les vérifications sur Windows, Linux, Steam Deck,
-  macOS Intel et Apple Silicon. La CI de compilation ne remplace pas les essais
-  graphiques avec les fichiers du jeu.
-- [ ] Version 1.0 : suite complète sans échec, compatibilité/documentation à jour,
-  contrat de modding défini et testé, paquets de distribution vérifiés.
+The [English campaign tracker](CAMPAIGN-VALIDATION.md) records all 49 objective
+IDs in the initial targeted list as completed, including the last 16 previously
+open. Full chronological progression, failures, rewards and save
+resumption remain open. The general twelve-scenario test passes 1,036 assertions;
+the six targeted construction, fleet, policy and reputation tests pass 885.
 
-Les routes libres, courbes et ronds-points restent le chantier ultérieur indiqué
-par ROADMAP.md ; ils ne sont pas nécessaires à la stabilisation de l'existant.
+Animals now use original walk/flight and idle clips, roam locally and spawn at
+animal markers. OpenCiM saves preserve targets, pauses, animation phases and
+random states and still read the earlier pose-only extension. Native planar walking routes are now imported for citizens, strollers and ground
+animals and retained across OpenCiM saves. Native animal animation progress, bird
+flight behaviour and future walking heights on layered surfaces remain incomplete.
+See the [native save report](NATIVE-SAVE-VALIDATION.md).
+Scenario vectors and rotations retain their types through script export.
+
+The local unit suite passes 196 tests and 204,931 assertions. These checks do
+not establish complete gameplay or platform compatibility.
+
+- [ ] Finish visual comparisons across the installed cities and vehicle packs.
+- [ ] Complete chronological campaign validation, failures, rewards and save resumption.
+- [ ] Complete native save interoperability and journey-continuity coverage.
+- [ ] Complete Windows, Linux, Steam Deck and physical Intel Mac runtime checks.
+- [ ] Finish the remaining script compatibility and distribution checks.
+
+The dated sections below retain the validation history and earlier results.
+Free-form roads, curves and roundabouts remain the later work listed in
+[ROADMAP.md](../ROADMAP.md).
 
 ## Point de départ
 
@@ -754,3 +762,199 @@ en 1 352 secondes. Les 184 tests unitaires passent aussi sous Rosetta.
   Deux objectifs de test vérifient séparément les effets de l’échec et
   de la réussite sur la trésorerie. La validation de tous les objectifs
   en conditions de jeu reste ouverte.
+
+## Contrôles ciblés de la version 1.0.5
+
+Sur Apple Silicon, avec les fichiers du jeu et les installations requis :
+
+- L'objectif final de Berlin, sa sauvegarde et le passage au scénario suivant
+  réussissent. La reprise directe des véhicules passe sur les 32 cartes :
+  25 631 conducteurs, 30 arrivées après stationnement, 16 411 véhicules
+  stationnés, 407 trains, 301 bateaux et 51 avions.
+- Les 32 paquets natifs passent par le menu de chargement, puis sont enregistrés
+  au format OpenCiM. Les identifiants de tous leurs citoyens, le nombre de lignes
+  et la présence des programmes de citoyens sont contrôlés dans chaque nouvelle
+  sauvegarde. Ces nouvelles sauvegardes sont ensuite reprises par la simulation :
+  comparaison des états de déplacement, des modèles possédés et utilisés et du
+  stationnement de chaque citoyen, ainsi que des nombres de conducteurs,
+  passagers et marcheurs. Chaque partie reprise avance pendant dix secondes.
+  Le test étendu passe 4 536 318 assertions sur les 32 paquets. Cela couvre la
+  reprise par la simulation, pas le rechargement de ces nouvelles archives par
+  le menu ni l'absence de blocages à long terme ; l'interopérabilité complète
+  reste à vérifier.
+- Le test des douze scénarios démarre 194 tâches et vérifie 173 objectifs sans
+  erreur de script ; 617 assertions réussies. Il signale désormais les objectifs
+  qu'il n'a pas accomplis. Ce relevé est propre à ce parcours : certains de ces
+  objectifs sont couverts par d'autres tests. La validation en jeu de tous les
+  objectifs et des états natifs reste ouverte.
+
+### Positions des objectifs conservées à la reprise
+
+Un parcours supplémentaire de Berlin a reproduit une erreur dans
+`player.script:236` après sauvegarde et reprise : les positions vectorielles
+contenues dans les variables du scénario étaient exportées sous la forme
+`null`. Les calculs de distance des objectifs échouaient alors avec
+« not a number: [Vector] ». Les vecteurs et les quaternions disposent maintenant
+d'une représentation script conservant leurs composantes. Un test unitaire
+vérifie leur aller-retour à l'intérieur d'une table d'objectif.
+
+Les 186 tests unitaires passent (204 731 assertions). Le contrôle des 32 paquets
+natifs passe de nouveau ses 4 536 318 assertions avec le correctif.
+
+Le parcours retenu accomplit les objectifs `s01_task04` (parc d'attractions,
+20 arrivées), `s01_task07` (église, 20 arrivées) et `s01_task11` (centre-ville,
+15 arrivées) avec de nouvelles lignes et des bus achetés par les panneaux
+originaux. Les compteurs ne sont pas modifiés par le test. La finale atteint
+ensuite 133 arrivées ; sauvegarde, reprise et passage au scénario suivant
+réussissent sans erreur de script : 320 assertions réussies.
+
+Le parcours a ensuite été étendu aux hôtels (`s01_task10`). La première desserte
+était reconnue par le script mais n'apportait pas assez de voyageurs. De nouvelles
+lignes directes depuis les domiciles des employés, avec des bus achetés par les
+panneaux originaux, permettent de dépasser les 25 arrivées requises (36 relevées
+au dernier point de contrôle). Les quatre objectifs de destination sont accomplis.
+La finale atteint ensuite 123 arrivées et la sauvegarde, la reprise et le passage
+au scénario suivant réussissent : 605 assertions. Le profil de ce test est
+désormais unique à chaque exécution ; une interruption ne peut plus laisser des
+objectifs déjà accomplis dans le profil d'une relance.
+
+### Reprise des poses animales
+
+Les animaux natifs de la table des marcheurs sont maintenant chargés comme
+modèles distincts des citoyens. Les 295 animaux de Berlin (259 mouettes,
+31 vaches et 5 cochons) conservent leurs modèles, positions, altitudes et
+orientations après écriture, rechargement et une seconde de simulation.
+Le cas londonien sans animaux vérifie aussi la table vide. Les agents exposés
+au rendu sont comparés aux poses enregistrées : 1 189 assertions réussies.
+À cette première étape, les animaux étaient immobiles et leurs animations,
+déplacements autonomes et apparitions n'étaient pas implémentés. Le format
+versionné est décrit dans `formats/grid.md`.
+
+Les 187 tests unitaires passent (204 739 assertions), ainsi que la reprise
+directe des véhicules sur les 32 cartes natives (284 881 assertions).
+
+### Objectifs de cession de véhicules
+
+Le test des douze scénarios accomplit désormais `s08_task01` en vendant les
+véhicules dont la date d'achat dépasse la limite d'âge, et `s11_task01` en vendant
+les bus. Les véhicules sont retirés de leurs lignes puis vendus par les panneaux
+originaux ; leurs identifiants textuels sont conservés dans les appels. La
+disparition de chaque véhicule du registre de propriété et l'accomplissement
+des deux tâches sont contrôlés. Le parcours complet passe 738 assertions,
+avec 194 tâches démarrées et 173 objectifs contrôlés sans erreur de script.
+Les autres objectifs non accomplis restent signalés par le test.
+
+### Animations, déplacements et apparitions des animaux
+
+Les modèles utilisent désormais leurs clips originaux de marche/vol et de
+repos. Le rendu distingue les deux cycles dans son cache et ne dessine plus
+une copie statique à l'emplacement des marqueurs. Les animaux terrestres se
+déplacent près de leur origine en respectant les surfaces et le relief ; les
+oiseaux volent à leur altitude. Les cartes sans enregistrements natifs font
+apparaître les animaux à leurs marqueurs. Les règles de déplacement sont des
+approximations OpenCiM, pas une reprise des chemins ou de la progression
+d'animation du moteur d'origine.
+
+La version 2 du format conserve cible, pauses, phase d'animation et état
+aléatoire. La version 1 des poses reste lisible. Les trois espèces installées
+sont contrôlées : déplacement effectif, variation des sommets animés, limite
+spatiale et poursuite identique après sauvegarde. Ces contrôles et la reprise
+native des véhicules sur les 32 cartes passent 288 152 assertions. Les 187 tests
+unitaires passent 204 746 assertions, avec rejet d'états animaux invalides et
+lecture de l'ancien format. Une capture de l'enclos de Berlin a été examinée.
+Un contrôle complémentaire des positions d'apparition aux marqueurs passe
+298 assertions.
+
+### Dix-neuf objectifs supplémentaires de campagne
+
+Les prédicats à retours anticipés sont désormais exercés : `s06_task12`,
+`s06_task13`, `s06_task17`, `s09_task02`, `s09_task04`, `s11_task15`. Le parcours
+réalise ainsi 51 instances d'objectifs de trajet, contre 45 auparavant.
+
+Sont également accomplis par les opérations du jeu :
+
+- Flottes monomodèles : `s06_task07`, `s11_task09`, `s12_task12` ; vente de deux
+  trams : `s06_task20`.
+- Réseau sans excès de métro et extension lignes/véhicules : `s06_task01`,
+  `s12_task09`. La suppression de ligne passe par son panneau et sa confirmation.
+- Suppressions d'arrêts : `s08_task08`, `s09_task03`, `s10_task10` ; retrait de
+  desserte : `s10_task16`.
+- Conditions de durée sans desserte, avec calendrier avancé jour par jour :
+  `s02_task10`, `s04_task08`, `s08_task20`.
+
+Le parcours des douze scénarios passe 1 036 assertions. Cela ne ferme pas la
+validation exhaustive des campagnes : les autres objectifs non accomplis
+restent signalés, et les tâches dépendantes peuvent offrir d'autres objectifs
+après le relevé initial des 173 objectifs.
+Le [relevé de validation](CAMPAIGN-VALIDATION.md) distingue les objectifs
+accomplis par les nouveaux parcours ciblés de ceux encore ouverts, après
+exclusion des huit objectifs couverts séparément à Berlin. Il reste non exhaustif.
+
+### Compteur des abris de tramway et parcours ciblés
+
+L'objectif `s03_task04` de Vienne demande quatre abris de luxe sur des lignes
+actives. Son script fournit le nom traduit de l'abri à `countStops`, alors
+qu'OpenCiM comparait uniquement le nom interne du modèle. Le compteur accepte
+maintenant le nom traduit, commun aux variantes de route, ainsi que le nom
+interne. Le masque de transport s'applique également lorsqu'un nom est fourni.
+Le test construit les quatre améliorations, vérifie leur comptage et vérifie
+qu'elles ne sont pas comptées comme arrêts de bus.
+
+Les nouveaux parcours utilisent un profil temporaire distinct par objectif.
+Ils construisent des stations et des voies légales, achètent les véhicules par
+les panneaux originaux et financent les dépenses par les banques du jeu. Les
+prix passent par l'économie des scripts et les constructions par `spendMoney`.
+Les parcours de nouvelle desserte vérifient l'activation des lignes et la
+circulation d'un véhicule. Pour les destinations, les lignes desservent les domiciles des
+travailleurs et les trajets observés des citoyens ; seuls les événements
+originaux d'arrivée font progresser les objectifs. Aucun compteur de tâche ni
+statut de réussite n'est affecté par les tests.
+
+Les objectifs sont proposés isolément. La date peut être amenée à la date
+normale d'offre d'un véhicule ; lors des attentes accélérées, l'horloge de la
+simulation et celle du calendrier sont accélérées ensemble. Ces contrôles ne
+remplacent pas une campagne complète dans son ordre chronologique. Les
+identifiants couverts et ceux encore ouverts sont suivis dans
+[CAMPAIGN-VALIDATION.md](CAMPAIGN-VALIDATION.md).
+
+Le relevé ciblé atteint 33 objectifs supplémentaires accomplis : six de métro,
+cinq de desserte/flotte/correspondances, trois de suppression/renouvellement/
+amélioration d'arrêts, six de services tram/bateau/hélicoptère, deux de desserte
+ciblée en tram, un de réputation et dix de destinations de voyageurs. Les
+16 identifiants encore ouverts restent détaillés dans le relevé. Le trajet
+hôtel–casino d'Helsinki atteint ses vingt arrivées réelles et passe 1 242
+assertions dans le parcours avec fréquence adaptée. Les neuf destinations
+hors Tamminiemi passent aussi ensemble 6 628 assertions.
+
+Après la correction du compteur, le parcours général des douze scénarios
+repasse ses 1 036 assertions. La suite unitaire repasse ses 187 tests et
+204 746 assertions. L'application est recompilée avec la correction.
+
+Les six parcours ciblés de construction, réseau, flotte, arrêts, tarifs et
+réputation passent ensemble 885 assertions et accomplissent 23 objectifs. Pour
+les deux trajets particuliers d'Helsinki, les bus sont dimensionnés selon la
+durée du circuit afin de proposer un passage avant que les voyageurs ne
+renoncent à attendre. Les seuils restent ceux des scripts originaux.
+
+Le trajet Tamminiemi–gare atteint aussi ses vingt arrivées : 1 764 assertions
+passent avec le métro et les lignes de rabattement. Un essai séparé par bus
+avec fréquence adaptée passe 3 292 assertions. Le parcours retenu pour ce
+trajet utilise le métro ; les deux essais sont financés par les opérations
+originales et ne modifient pas les compteurs d'objectif.
+
+
+### 2026-12-23 - Close the final sixteen targeted campaign validations
+
+- Completed the sixteen IDs previously open in the [campaign tracker](CAMPAIGN-VALIDATION.md): global passenger totals and fleet condition, advertising, consecutive monthly operating profits, monthly coverage, legal continuous tram routes, boat/helicopter arrivals and boat interchanges. All 49 IDs in the initial targeted list now have passing gameplay checks.
+- Added six installed-game regression cases in `tests/test_campaign.cpp`. They use the original construction costs, vehicle purchases, policies, bank limits and objective thresholds. Completion comes from real service and original events; objective counters and completion states are not assigned. Vienna's operating-profit goal passes its three consecutive months with a funded network of frequent connecting bus lines.
+- Updated the README, roadmap, compatibility notes, architecture, contributor instructions and local CSV report in English. Full chronological progression, dependent objectives beyond the initial snapshot, failures, rewards and save resumption remain outside this targeted completion claim.
+- Validation: each of the sixteen objectives passed an individual installed-game run. The application and test binaries build; the unit suite passes 187 cases and 204,746 assertions. The combined replay also passed: six installed-game cases covering all sixteen objectives, with 4,792 assertions (result confirmed on 24 December).
+
+
+### 2026-12-24 - Resume original walking paths before rebuilding journeys
+
+- Decoded the native quarter-cell walking stream directly from the saved data: direction nibbles, repeat runs and the progress cursor inside a repeat. Across the 32 installed maps, all 31,922 nonempty path blocks match their encoded lengths and cursors; 31,841 have a usable current waypoint, among 33,795 walker records.
+- Citizens and ground animals now follow the recorded remaining planar route when available. Logical-trip path searches remain the recovery for missing origins or paths. Imported walkers retain their actual position and first waypoint height, and still wait before entering road traffic. Ground animals finish their original route before local roaming; the local roaming radius does not truncate that route.
+- Versioned OpenCiM extensions retain the remaining native route for citizens, strollers and animals. The updated readers accept walking extension versions 1–3, stroller extension versions 1–2 and animal extension versions 1–3. Synthetic tests cover stroller playback because the selected native continuity fixtures have no unreferenced human walkers with paths.
+- Validation: 196 unit cases and 204,931 assertions pass. Three installed route/inventory/animal cases pass together with 9,986,239 assertions, including exact state restoration and continued walking under identical traffic inputs for 2,611 citizen paths and 56 animal paths in Berlin, Vienna and London. The application and tests build with warnings treated as errors. The existing native-vehicle and load-menu checks also pass: all 32 packages reopen and all 51 autonomous aircraft match their recorded routes.
+- Still open: future heights on layered walking surfaces, native animal animation progress, bird flight behaviour, exact traffic-interaction timing after reservation reacquisition, arbitrary external saves and loading OpenCiM saves back into the original executable. See the [native save report](NATIVE-SAVE-VALIDATION.md). These changes do not close full original-save interoperability.

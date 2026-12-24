@@ -41,24 +41,24 @@ public:
     /// `out`, over (0, 0, outWidth, outHeight). False when unavailable: the
     /// caller then shows the scene as it is.
     bool apply(GLuint scene, int width, int height, GLuint out, int outWidth, int outHeight, const BloomParams& params);
-    float exposure() const { return exposure_; }
     /// Starts over from the original's first value (a new city).
-    void reset();
+    void reset() { fresh_ = true; }
 
 private:
     bool create();
     void quad(const Shader& shader, GLuint texture0, GLuint texture1 = 0);
 
-    Shader scale_, blur_, add_, final_;
+    Shader scale_, blur_, add_, adapt_, final_;
     static constexpr int kLevels = 4;
     std::array<GLuint, kLevels> aTexture_{}, aTarget_{}, bTexture_{}, bTarget_{};
-    std::array<GLuint, 2> readBuffer_{};
-    std::array<bool, 2> reading_{};
-    int nextRead_ = 0;
+    /// E, the script field `scale`, of this frame and of the one before: one
+    /// pixel each. It stays on the graphics card: reading the measure back,
+    /// even through a buffer, waits for the whole frame on macOS.
+    std::array<GLuint, 2> exposureTexture_{}, exposureTarget_{};
+    int current_ = 0;
+    bool fresh_ = true; ///< starts from 0.5, as the engine
     GLuint vao_ = 0;
     bool ready_ = false, failed_ = false;
-    float exposure_ = 0.5f; ///< E, the script field `scale`; 0.5 at first, as the engine
-    float measured_ = 0.0f; ///< m of an earlier frame
     std::chrono::steady_clock::time_point last_{};
 };
 

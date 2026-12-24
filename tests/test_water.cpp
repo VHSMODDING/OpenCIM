@@ -63,6 +63,72 @@ TEST_CASE("water profiles follow connected bodies and survive grid and timeline 
     CHECK(GridMap::parse(bad).waterKinds.empty());
 }
 
+TEST_CASE("open water swell fades near banks, in shallow water and in sheltered canals") {
+    auto map = basin();
+    WaterSurface water;
+    water.reset(map);
+    const int centre = 24 * water.width() + 24;
+    CHECK(water.openWater()[centre] == 1);
+    map.cells[24 * map.width + 24].height = -330;
+    water.terrain(map);
+    CHECK(water.openWater()[centre] < 0.05f);
+    map = basin();
+    for (std::uint32_t z = 0; z < map.depth; ++z) {
+        map.cells[z * map.width + 20].attributes = 0;
+        map.cells[z * map.width + 28].attributes = 0;
+    }
+    water.terrain(map);
+    CHECK(water.openWater()[centre] == 0);
+    CHECK(water.openWater()[centre + 5] == 0);
+    CHECK(water.openWater()[centre + 18] > 0);
+}
+
+TEST_CASE("wind responds to channel width, bank edits and weather") {
+    auto map = basin();
+    WaterSurface open, canal, calm;
+    open.reset(map);
+    calm.reset(map);
+    for (std::uint32_t z = 0; z < map.depth; ++z)
+        for (std::uint32_t x = 0; x < map.width; ++x)
+            if (x < 21 || x >= 27) map.cells[z * map.width + x].attributes = 0;
+    canal.reset(map);
+    const auto middle = 24 * open.width() + 24;
+    CHECK(canal.exposure()[middle] < 0.25f * open.exposure()[middle]);
+    for (int frame = 0; frame <= 300; ++frame) {
+        open.advance(frame / 30.0f, {}, 1);
+        canal.advance(frame / 30.0f, {}, 1);
+        calm.advance(frame / 30.0f, {}, 0);
+    }
+    CHECK(energy(calm) == 0);
+    CHECK(energy(canal) > 0);
+    // Compare mean squared height over the same central strip.
+    float inside = 0, outside = 0;
+    for (int z = 8; z < 40; ++z) for (int x = 21; x < 27; ++x) {
+        const auto i = z * open.width() + x;
+        inside += canal.pixels()[i][0] * canal.pixels()[i][0];
+        outside += open.pixels()[i][0] * open.pixels()[i][0];
+    }
+    CHECK(inside < 0.15f * outside);
+    open.terrain(map);
+    CHECK(open.exposure() == canal.exposure());
+}
+
+TEST_CASE("wind and hull pressure conserve volume in a closed basin with variable depth") {
+    auto map = basin();
+    for (std::uint32_t z = 0; z < map.depth; ++z) map.cells[z * map.width + 1].height = -325;
+    WaterSurface water;
+    water.reset(map);
+    std::array<WaterSurface::Boat, 1> boats{{{9, 60, 0, 1}}};
+    for (int frame = 0; frame <= 300; ++frame) {
+        boats[0][1] += 0.15f;
+        water.advance(frame / 30.0f, boats, 3.5f);
+    }
+    double sum = 0;
+    for (const auto& pixel : water.pixels()) sum += pixel[0];
+    CHECK(std::abs(sum) < 0.0001);
+    CHECK(energy(water) > 0.001f);
+}
+
 TEST_CASE("boat disturbances propagate persist and dissipate without crossing a dry bank") {
     auto map = basin();
     for (std::uint32_t z = 0; z < map.depth; ++z) map.cells[std::size_t(z) * map.width + 24].attributes = 0;

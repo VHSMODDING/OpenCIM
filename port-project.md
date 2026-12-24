@@ -1986,3 +1986,54 @@ Accidents in saved games (corrects "not done: saving" of the entry on accidents)
 - Water geometry now samples that field and restrained wind waves. The original water textures, palette, lighting, transparency and optional city reflections remain. Lake, river and sea profiles change background waves, surface detail and damping. This is a visual surface model: no volume transport, river currents, breaking waves or boat buoyancy yet.
 - The native editor water tool now has Add/remove, River, Lake and Sea choices, translated in French, English, German and Spanish. A profile click classifies the connected water body without draining it. Profiles persist in grid extension 0x4f43570b and undoable timeline action 0x4f435701. Existing maps default to River. See docs/WATER.md.
 - Build passes with warnings as errors. Unit suite passes; five water cases pass 10,981 assertions. Native editor profile/save and timeline/undo cases pass 121 assertions. All installed maps load and all 48 original timelines round-trip unchanged (99 assertions). Final OpenGL shader/render check passes on Amsterdam, M1 Pro. A 1280x800 Amsterdam benchmark measured median render times of 9.3 to 18.7 ms across the five camera distances; no before/after overhead comparison is claimed.
+
+
+### 2026-12-23 - Campaign objectives and animal runtime after 1.0.5
+
+- The general twelve-scenario test now completes 51 route-objective instances and passes 1,036 assertions. Targeted tests complete 33 additional objective types, including metro construction, fleet renewal, luxury tram shelters, reputation and ten destination-arrival objectives. The [campaign tracker](docs/CAMPAIGN-VALIDATION.md) retains the 16 known IDs still awaiting validation. These tests offer tasks in isolation; complete chronological progression, failures and rewards remain open.
+- Fixed Vienna's luxury tram shelter counter: `countStops` accepts the translated display name as well as the internal model name and applies the transport mask in both cases. Scenario vectors and rotations also retain their types through script export and reload.
+- Animals use original walk/flight and idle clips, roam locally and spawn at the map's animal markers. Version 2 of the animal runtime extension retains targets, pauses, animation phases and random states; the earlier pose-only version remains readable. Native paths and animation progress are not imported, and movement remains an OpenCiM approximation.
+- Validation: 187 unit tests pass 204,746 assertions; six targeted construction, fleet, policy and reputation tests pass 885 assertions. The nine destination objectives outside Tamminiemi pass 6,628 assertions together. Tamminiemi reaches twenty actual arrivals through metro service and feeders (1,764 assertions); a separate bus-frequency test also passes (3,292 assertions). The application builds. These results describe the development working tree after 1.0.5.
+
+
+### 2026-12-23 - Water material detail and reflection quality
+
+- The water material now decodes the native normal textures and blends rotated slopes, with slowly varying coordinates to reduce repeating bands. Broken directional ripples and small capillary detail fade with projected pixel size. Sun highlights are filtered by normal variation to limit shimmer.
+- Retained the muted grey-green palette, with depth-dependent density and stronger grazing reflections. Environment and optional city reflections are softened. Shallow foam follows broken wave crests rather than a uniform grey border, and persistent hull foam responds to scene lighting. The existing surface simulation and editor profiles are unchanged.
+- Validation: application builds with warnings as errors; the unit suite passes. OpenGL captures of Amsterdam were inspected at city and close range, and at night in rain. See docs/WATER.md for the material choices and surface simulation limits.
+
+
+### 2026-12-23 - Remove patterned water in overhead views
+
+- User screenshots showed conspicuous repeating ripple contours. The preceding close-view material checks had not caught the overhead artefact. Replaced domain-warped ripple bands with twelve independent directional wave components, filtered by projected pixel footprint; native texture detail is limited to 80 m from the eye.
+- Reduced overhead environment reflection to 2.5 percent and replaced the sharply modulated highlight with a broad microfacet lobe. The persistent disturbance field, shore mask and editor profiles are unchanged.
+- Validation: warnings-as-errors build and unit suite pass. Compared identical near-vertical Amsterdam captures before and after, checked a second overhead capture at noon and inspected a close view. The contour pattern is absent in those corrected captures; further visual tuning remains possible.
+
+
+### 2026-12-23 - Close the final sixteen targeted campaign validations
+
+- Completed the sixteen IDs previously open in the [campaign tracker](docs/CAMPAIGN-VALIDATION.md): global passenger totals and fleet condition, advertising, consecutive monthly operating profits, monthly coverage, legal continuous tram routes, boat/helicopter arrivals and boat interchanges. All 49 IDs in the initial targeted list now have passing gameplay checks.
+- Added six installed-game regression cases in `tests/test_campaign.cpp`. They use the original construction costs, vehicle purchases, policies, bank limits and objective thresholds. Completion comes from real service and original events; objective counters and completion states are not assigned. Vienna's operating-profit goal passes its three consecutive months with a funded network of frequent connecting bus lines.
+- Updated the README, roadmap, compatibility notes, architecture, contributor instructions and local CSV report in English. Full chronological progression, dependent objectives beyond the initial snapshot, failures, rewards and save resumption remain outside this targeted completion claim.
+- Validation: each of the sixteen objectives passed an individual installed-game run. The application and test binaries build; the unit suite passes 187 cases and 204,746 assertions. The combined replay also passed: six installed-game cases covering all sixteen objectives, with 4,792 assertions (result confirmed on 24 December).
+
+
+### 2026-12-24 - New York at speed 3
+
+- Reported: New York lags at speed 3 (x10). Measured in the real game, New York City sandbox, realistic city, time and capacities, shadows and bloom, 1512 x 945, M1 Pro, same scenario before and after: the update went from 30.6 to 24.3 ms a frame, drawing (waiting for the graphics card) from 25.3 to 23.1 ms, with 46,400 agents.
+- As played, the new build gives 33.3 frames a second (new `pace:N` action of `--ui-actions`), but the game then runs at 38 % of the x10 asked for: the processor cannot do more with this many people. The old build had no such measure.
+- Late frames no longer snowball: a late frame used to make the next one simulate up to a full second. At the fast speeds each frame now lives what about 18 ms of simulation allow (`App::updateUi`), the clock with it. This is OpenCiM's choice. The adaptive resolution no longer drops because of the simulation.
+- Bloom: the automatic exposure is worked out on the graphics card. Reading the light back, even through a buffer, blocked the processor until the picture was done (about 14 ms a frame on macOS), so simulation and drawing could not overlap.
+- Same results, checked with a fingerprint of cars and walkers now printed by `opencim-cli frames`: route searches read their data by segment in one place, cars only work out the bodies of those near enough, walkers advance on all the cores, distant ships and out-of-sight agents are skipped early.
+- Tried and left: three equal steps a frame at x10 instead of four, and claiming a crossing from the gap seen at the start of the step. The update went down to 17.4 ms, but a campaign tram did not move and Amsterdam boats fell short of the 1,000 m required of them. The original steps and gap are back; the fingerprint of New York 2010 (realistic, x10, 10 s) is the one from before this work.
+- Validation: the 196 unit cases pass, and 162 of the 163 installed-game cases in the full run, campaign trams, boats and destination objectives included. The remaining one, the query tool on people and cars, failed once in that run (no car name for the driver picked) and passed five times out of five on its own; its scripts draw at random, so it differs from one run to the next. Not fixed.
+- Still open: full x10 speed on the largest realistic cities. What remains is mostly traffic, spread over many small parts, and waiting for car routes.
+
+
+### 2026-12-24 - Resume original walking paths before rebuilding journeys
+
+- Decoded the native quarter-cell walking stream directly from the saved data: direction nibbles, repeat runs and the progress cursor inside a repeat. Across the 32 installed maps, all 31,922 nonempty path blocks match their encoded lengths and cursors; 31,841 have a usable current waypoint, among 33,795 walker records.
+- Citizens and ground animals now follow the recorded remaining planar route when available. Logical-trip path searches remain the recovery for missing origins or paths. Imported walkers retain their actual position and first waypoint height, and still wait before entering road traffic. Ground animals finish their original route before local roaming; the local roaming radius does not truncate that route.
+- Versioned OpenCiM extensions retain the remaining native route for citizens, strollers and animals. The updated readers accept walking extension versions 1–3, stroller extension versions 1–2 and animal extension versions 1–3. Synthetic tests cover stroller playback because the selected native continuity fixtures have no unreferenced human walkers with paths.
+- Validation: 196 unit cases and 204,931 assertions pass. Three installed route/inventory/animal cases pass together with 9,986,239 assertions, including exact state restoration and continued walking under identical traffic inputs for 2,611 citizen paths and 56 animal paths in Berlin, Vienna and London. The application and tests build with warnings treated as errors. The existing native-vehicle and load-menu checks also pass: all 32 packages reopen and all 51 autonomous aircraft match their recorded routes.
+- Still open: future heights on layered walking surfaces, native animal animation progress, bird flight behaviour, exact traffic-interaction timing after reservation reacquisition, arbitrary external saves and loading OpenCiM saves back into the original executable. See the [native save report](docs/NATIVE-SAVE-VALIDATION.md). These changes do not close full original-save interoperability.

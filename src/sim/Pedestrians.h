@@ -102,8 +102,9 @@ public:
     const std::vector<Person>& people() const { return people_; }
     std::vector<std::pair<Person,std::uint8_t>> saveWalks() const;
     bool restoreStroller(const Person& person);
-    bool resumeNativeWalk(std::uint32_t citizen, std::uint16_t model, Vec3 position, float yaw, Vec3 destination);
-    bool resumeNativeStroller(std::uint16_t model, Vec3 position, float yaw);
+    bool resumeNativeWalk(std::uint32_t citizen, std::uint16_t model, Vec3 position, float yaw, Vec3 destination,
+                          const std::vector<Vec3>& route = {});
+    bool resumeNativeStroller(std::uint16_t model, Vec3 position, float yaw, const std::vector<Vec3>& route = {});
     void resetNativeTraffic();
     std::uint64_t randomState() const { return random_.state(); }
     void restoreRandomState(std::uint64_t state) { random_.restoreState(state); }
@@ -152,6 +153,7 @@ private:
     std::vector<std::uint32_t> cells_;
     std::vector<float> cumulative_;
     std::vector<Person> people_;
+    std::vector<std::uint8_t> reached_; ///< by person, in a step: at the point walked to
     std::size_t strollers_ = 0;
     std::uint32_t serial_ = 0;
     unsigned modelMask_ = ~0u;

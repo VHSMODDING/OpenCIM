@@ -1402,7 +1402,9 @@ void MetroLayout::finish(Plan& plan, const std::unordered_set<std::uint32_t>& or
         if (!isCarRoad(*centre.def) && !changedRails) continue;
         const auto [nx, nz] = wayNodeOf(*centre.def, centre.rotation, centre.x, centre.z);
         for (int dz = -8; dz <= 8; dz += 4) for (int dx = -8; dx <= 8; dx += 4) {
-            if (!dx && !dz) continue;
+            // Extending a stub off the street also changes the bed on
+            // the very same tile, even when only the rail was replanned.
+            if (!dx && !dz && (!changedRails || centre.parent != kNone)) continue;
             const auto found = roadNodes_.find(nodeKey(nx+dx, nz+dz));
             if (found == roadNodes_.end()) continue;
             for (const RoadNode& road : found->second) {
@@ -1725,6 +1727,10 @@ void MetroLayout::finish(Plan& plan, const std::unordered_set<std::uint32_t>& or
             if (align && turn32(base->connections, road.rotation) == connections) rails.rotation = road.rotation;
             rails.def = base;
             std::tie(rails.x, rails.z) = wayCornerOf(*base, rails.rotation, node.first, node.second);
+            // Do not paint a reserved lane around a bend the rails bypass.
+            if (!align && std::popcount(connections) == 2 && isOneWayTramRoad(road.def->variation))
+                if (const auto* bare = city_.catalog.find(tramRoadWithoutAdapter(road.def->name) + "_ports1"))
+                    plan.pieces[i].def = bare;
             auto [entry, exit] = align ? railAdapters[i] : std::pair{0,0};
             const auto& roadPaths = pathsOf(road.def);
             const auto& railPaths = pathsOf(base);
@@ -1914,6 +1920,42 @@ void MetroLayout::finish(Plan& plan, const std::unordered_set<std::uint32_t>& or
     }
     for (const auto& [key, ends] : seams) {
         (void)key;
+        // A single track can leave a curving street and continue onto
+        // ordinary double track. Test both directions of the proposed
+        // turnout against the actual rail ports, including existing tiles.
+        if (ends.size() == 1 && !ends.front().stub) {
+            const auto& end = ends.front();
+            Piece& rail = *end.piece;
+            auto [entry, exit] = tramRoadAdapter(rail.def->name);
+            (end.entry ? entry : exit) = 1;
+            const auto* turnout = city_.catalog.find(tramRoadWithoutAdapter(rail.def->name) + tramRoadAdapterSuffix(entry, exit));
+            if (!turnout || turnout == rail.def || pathsOf(turnout).size() != 2) continue;
+            const auto& lanes = pathsOf(turnout);
+            const auto in = worldPoint(rail, lanes[end.entry ? 0 : 1].points.front());
+            const auto out = worldPoint(rail, lanes[end.entry ? 1 : 0].points.back());
+            const auto matches = [](const PathNode& a, const PathNode& b) {
+                return length(a.position-b.position) < 0.1f && dot(a.forward,b.forward) > 0.95f;
+            };
+            const auto connects = [&](const Piece& other) {
+                if (!isTramTrack(*other.def) || isTramRoad(other.def->variation)) return false;
+                bool incoming = false, outgoing = false;
+                for (const auto& lane : pathsOf(other.def)) {
+                    incoming |= matches(in, worldPoint(other, lane.points.back()));
+                    outgoing |= matches(out, worldPoint(other, lane.points.front()));
+                }
+                return incoming && outgoing;
+            };
+            if (std::any_of(plan.pieces.begin(), plan.pieces.end(), connects)) rail.def = turnout;
+            else {
+                const auto [nx,nz] = wayNodeOf(*rail.def, rail.rotation, rail.x, rail.z);
+                for (const RoadNode* other : roadsNear(nx, nz, 12))
+                    if (!replaced.contains(other->id) && connects({defOf(other->id), other->x, other->z, other->height, other->rotation})) {
+                        rail.def = turnout;
+                        break;
+                    }
+            }
+            continue;
+        }
         if (ends.size() != 2 || dot(ends[0].outward, ends[1].outward) > -0.95f) continue;
         // Two single tracks never need a double-track turnout. If the
         // reserved side changes, bring both ends to the same centre.
@@ -2031,8 +2073,7 @@ void MetroLayout::finish(Plan& plan, const std::unordered_set<std::uint32_t>& or
 
 std::uint32_t MetroLayout::rootOf(std::uint32_t id, bool bulldozer) const {
     for (auto it = parents_.find(id); it != parents_.end() && part(id) && defOf(it->second); it = parents_.find(id)) {
-        // Rails remain selectable with the in-game bulldozer even though
-        // their supporting street is part of the city's protected roads.
+        // Remove integrated rails first, restoring the street underneath.
         const auto* def = defOf(id);
         if (bulldozer && def && isTramTrack(*def) && isCarRoad(*defOf(it->second)) && isTramRoad(defOf(it->second)->variation)) break;
         id = it->second;

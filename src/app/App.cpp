@@ -226,6 +226,7 @@ void App::loadGraphics() {
     } else {
         std::ifstream file(userDataDir() / "userdata/settings.script", std::ios::binary);
         const std::string text(std::istreambuf_iterator<char>(file), {});
+        windowSettings_ = WindowSettings::fromScript(text);
         graphics_.read(text);
         remastered_ = {};
         remastered_.read(text);
@@ -540,48 +541,17 @@ void App::handleEvent(const SDL_Event& event) {
     }
 }
 
-namespace {
-
-/// The window the game asks for in its settings (metro/ui/menus/graphics.script
-/// writes them; the original applies them when it starts): full screen, or a
-/// window of that size. Without settings, the game's defaults.
-struct GameWindow { bool fullscreen = true; int width = 1024, height = 768; };
-
-GameWindow gameWindow(const std::filesystem::path& settings) {
-    GameWindow w;
-    std::ifstream in(settings);
-    std::string line;
-    while (std::getline(in, line)) {
-        const auto value = [&](const char* name) -> std::optional<std::string> {
-            const std::string key = std::string("$") + name;
-            const auto at = line.find(key);
-            if (at == std::string::npos || line.find_first_not_of(" \t") != at) return std::nullopt;
-            const auto eq = line.find('=', at + key.size());
-            if (eq == std::string::npos || line.find_first_not_of(" \t", at + key.size()) != eq) return std::nullopt;
-            std::string v = line.substr(eq + 1);
-            v.erase(0, v.find_first_not_of(" \t"));
-            v.erase(v.find_last_not_of(" \t;\r") + 1);
-            return v;
-        };
-        if (const auto v = value("fullscreen")) w.fullscreen = *v != "false" && *v != "0";
-        if (const auto v = value("screenwidth")) w.width = std::max(320, std::atoi(v->c_str()));
-        if (const auto v = value("screenheight")) w.height = std::max(240, std::atoi(v->c_str()));
-    }
-    return w;
-}
-
-} // namespace
-
 void App::applyGameWindow() {
-    const GameWindow want = gameWindow(userDataDir() / "userdata" / "settings.script");
-    // The game's interface is laid out once for the window it starts in, as
-    // in the original: the window keeps that size.
+    // Keep the live script layout and scene. UiRenderer and uiScaleX/Y map
+    // drawing and pointer input between that layout and the new window.
+    const auto& want = windowSettings_;
     SDL_SetWindowResizable(window_, false);
     if (want.fullscreen) {
         SDL_SetWindowFullscreenMode(window_, nullptr); // the desktop's own size
         SDL_SetWindowFullscreen(window_, true);
     } else {
         SDL_SetWindowFullscreen(window_, false);
+        SDL_SyncWindow(window_);
         int w = want.width, h = want.height;
         SDL_Rect usable{};
         if (const SDL_DisplayID display = SDL_GetDisplayForWindow(window_); display && SDL_GetDisplayUsableBounds(display, &usable)) {
@@ -662,6 +632,50 @@ void App::measureFrames(int count, int w, int h) {
     char line[200];
     std::snprintf(line, sizeof line, "frames: %d, update %.2f ms, drawing %.2f ms a frame, worst %.1f ms; %zu agents, %zu draw calls", count, update / std::max(1, count),
                   draw / std::max(1, count), worst, ui_ && ui_->grid() && ui_->grid()->simulation() ? ui_->grid()->simulation()->agents().size() : std::size_t{0}, stats_.drawCalls);
+    log::info(line);
+}
+
+double App::updateUi(double elapsed) {
+    // At the fast speeds a late frame would ask the next one for more of the
+    // city's life, later still, down to a few frames a second. Each frame
+    // lives what the simulation can do in kBudget instead: when a city is too
+    // much for the processor, the game slows down, its clock with it.
+    constexpr double kBudget = 0.018, kLeast = 1.0 / 120, kMost = 1.0 / 30;
+    const auto grid = ui_->grid();
+    const bool fast = grid && grid->timeSpeed() > 1;
+    double lived = std::min(elapsed, 0.1);
+    if (fast) lived = std::min(lived, std::clamp(kBudget / std::max(updateCost_, 1e-3), kLeast, kMost));
+    const Uint64 before = SDL_GetTicksNS();
+    ui_->update(lived);
+    updateSeconds_ = static_cast<double>(SDL_GetTicksNS() - before) * 1e-9;
+    if (!fast) updateCost_ = 0;
+    else if (lived > 1e-4) updateCost_ += 0.15 * (updateSeconds_ / lived - updateCost_);
+    return lived;
+}
+
+void App::measurePace(int count, int w, int h) {
+    // As one plays: each frame lives the time the one before took, and the
+    // graphics card works beside the simulation.
+    const Uint64 start = SDL_GetTicksNS();
+    Uint64 last = start;
+    double elapsed = 1.0 / 60, worst = 0, played = 0;
+    for (int f = 0; f < count && ui_; ++f) {
+        const double lived = updateUi(elapsed);
+        played += lived;
+        updateRemastered(lived);
+        const bool scene = drawUiScene(w, h, static_cast<float>(ui_->seconds()));
+        drawSceneShots();
+        uiRenderer_->draw(*ui_, w, h, w, h, !scene);
+        SDL_GL_SwapWindow(window_);
+        const Uint64 now = SDL_GetTicksNS();
+        elapsed = static_cast<double>(now - last) * 1e-9;
+        worst = std::max(worst, elapsed);
+        last = now;
+    }
+    glFinish();
+    const double seconds = static_cast<double>(SDL_GetTicksNS() - start) * 1e-9;
+    char line[160];
+    std::snprintf(line, sizeof line, "pace: %d frames, %.1f a second, worst %.1f ms; the game ran at %.0f %% of its speed", count, count / seconds, worst * 1000, 100 * played / seconds);
     log::info(line);
 }
 
@@ -1375,6 +1389,7 @@ int App::takeScreenshot() {
             due = t + 1;
             if (a.starts_with("wait:")) due = t + std::atof(a.c_str() + 5);
             else if (a.starts_with("shot:")) shoot(a.substr(5));
+            else if (a.starts_with("pace:")) measurePace(std::atoi(a.c_str() + 5), w, h);
             else if (a.starts_with("frames:")) measureFrames(std::atoi(a.c_str() + 7), w, h);
             else if (!ui_->act(a)) log::warning("interface: cannot do " + a);
         }
@@ -1472,12 +1487,15 @@ int App::run() {
             cutout.height *= uiScaleY();
             ui_->setDisplayCutout(cutout);
             const Uint64 now = SDL_GetTicksNS();
-            const double elapsed = std::min(static_cast<double>(now - last) * 1e-9, 0.1);
+            const double frame = static_cast<double>(now - last) * 1e-9;
             last = now;
-            ui_->update(elapsed);
+            const double elapsed = updateUi(frame);
             if (ui_->settingsWrites() != uiSettingsWrites_) { // the graphics menu, perhaps
                 uiSettingsWrites_ = ui_->settingsWrites();
+                const auto previous = windowSettings_;
                 loadGraphics();
+                // Unrelated saves must leave a temporary F11 toggle alone.
+                if (previous != windowSettings_) applyGameWindow();
             }
             updateRemastered(elapsed);
             stepParticles(static_cast<float>(elapsed));
@@ -1495,7 +1513,8 @@ int App::run() {
             int w = 0, h = 0, pw = 0, ph = 0;
             SDL_GetWindowSize(window_, &w, &h);
             SDL_GetWindowSizeInPixels(window_, &pw, &ph);
-            adjustRenderScale(elapsed, uiCityDrawn_);
+            // Fewer pixels do not help a frame that waits for the simulation.
+            adjustRenderScale(std::clamp(frame - std::max(0.0, updateSeconds_ - 0.004), 0.0, 0.1), uiCityDrawn_);
             const bool scene = drawUiScene(pw, ph, static_cast<float>(now % 1'000'000'000'000ull) * 1e-9f);
             if (!scene && sound_) sound_->hearVehicles(nullptr, {}, 0, 0, 0, false);
             drawSceneShots();

@@ -3,6 +3,7 @@ add_executable(opencim-tests
   test_archive.cpp
   test_audio.cpp
   test_company.cpp
+  test_campaign.cpp
   test_firefighters.cpp
   test_formats.cpp
   test_game.cpp

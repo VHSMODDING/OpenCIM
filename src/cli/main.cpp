@@ -29,6 +29,7 @@
 #include "vfs/Vfs.h"
 
 #include <algorithm>
+#include <bit>
 #include <cmath>
 #include <cstdio>
 #include <fstream>
@@ -844,9 +845,14 @@ int frames(const Vfs& vfs, const std::string& path, int seconds, bool realistic,
         slow += ms > 16;
         ++count;
         if ((f + 1) % 600) continue;
-        std::printf("%4d s  %.2f ms a frame, worst %.1f ms, %d frames over 16 ms; %zu cars, %zu on foot, %.1f %% of them still, %.1f %% at the kerb\n", (f + 1) / 60,
+        // A fingerprint of where everyone is: two builds that simulate alike print the same.
+        std::uint32_t state = 2166136261u;
+        const auto mix = [&](float v) { state = (state ^ std::bit_cast<std::uint32_t>(v)) * 16777619u; };
+        for (const auto& c : sim.traffic().cars()) mix(static_cast<float>(c.path[c.at])), mix(c.s), mix(c.speed);
+        for (const auto& p : people) mix(p.position.x), mix(p.position.z);
+        std::printf("%4d s  %.2f ms a frame, worst %.1f ms, %d frames over 16 ms; %zu cars, %zu on foot, %.1f %% of them still, %.1f %% at the kerb; state %08x\n", (f + 1) / 60,
                     total / count, worst, slow, sim.traffic().stats().cars, people.size(), seen ? 100.0 * static_cast<double>(still) / static_cast<double>(seen) : 0.0,
-                    seen ? 100.0 * static_cast<double>(waiting) / static_cast<double>(seen) : 0.0);
+                    seen ? 100.0 * static_cast<double>(waiting) / static_cast<double>(seen) : 0.0, state);
         total = worst = 0;
         slow = count = 0;
         still = seen = waiting = 0;

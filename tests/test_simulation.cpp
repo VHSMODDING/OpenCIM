@@ -787,6 +787,63 @@ TEST_CASE("walks whose way is looked for beside the simulation") {
     CHECK(arrived == std::vector<std::uint32_t>{7, 8});
 }
 
+TEST_CASE("native quarter-cell walks preserve bends and resume without a duplicate arrival") {
+    Pedestrians::Model model; model.speed=1;
+    Pedestrians source(pavement(),{model},{},1), resumed(pavement(),{model},{},2);
+    const std::vector<Vec3> route{{9.75f,6,45.75f},{9.75f,6,45},{9,6,45}};
+    REQUIRE(source.resumeNativeWalk(42,0,{8.25f,6,45},0,{100,0,45},route));
+    source.step(1);
+    REQUIRE(source.people().size()==1);
+    CHECK(source.people().front().position.x==doctest::Approx(9.25));
+    CHECK(source.people().front().position.z==45);
+    const auto saved=source.saveWalks(); REQUIRE(saved.size()==1);
+    REQUIRE(resumed.restoreWalk(saved.front().first,saved.front().second));
+    for(int tick=0;tick<20;++tick) {
+        source.step(0.125f); resumed.step(0.125f);
+        REQUIRE(source.people().size()==resumed.people().size());
+        if(!source.people().empty()) {
+            CHECK(length(source.people().front().position-resumed.people().front().position)<0.0001f);
+            CHECK(source.people().front().phase==resumed.people().front().phase);
+        }
+    }
+    CHECK(source.people().empty());
+    CHECK(source.takeArrivals()==std::vector<std::uint32_t>{42});
+    CHECK(resumed.takeArrivals()==std::vector<std::uint32_t>{42});
+    source.step(1); resumed.step(1);
+    CHECK(source.takeArrivals().empty()); CHECK(resumed.takeArrivals().empty());
+}
+
+TEST_CASE("native stroller routes finish before normal pavement roaming") {
+    Pedestrians::Model model; model.speed=1;
+    Pedestrians source(pavement(),{model},{},1), restored(pavement(),{model},{},2);
+    REQUIRE(source.resumeNativeStroller(0,{8.25f,6,45},0,{{9.75f,6,45.75f},{9.75f,6,45},{9,6,45}}));
+    source.step(1);
+    REQUIRE(source.people().size()==1);
+    REQUIRE(restored.restoreStroller(source.people().front()));
+    restored.restoreRandomState(source.randomState());
+    for(int tick=0;tick<20;++tick) {
+        source.step(0.125f);restored.step(0.125f);
+        REQUIRE(source.people().size()==1);REQUIRE(restored.people().size()==1);
+        CHECK(length(source.people().front().position-restored.people().front().position)<0.001f);
+        CHECK(source.people().front().nativeRoute==restored.people().front().nativeRoute);
+    }
+    CHECK_FALSE(source.people().front().nativeRoute);
+    CHECK(source.takeArrivals().empty());CHECK(restored.takeArrivals().empty());
+}
+
+TEST_CASE("imported walking routes still wait before entering road traffic") {
+    Pedestrians::Model model; model.speed=1;
+    Pedestrians people(pavement(),{model},{},1);
+    REQUIRE(people.resumeNativeWalk(42,0,{59.25f,0,45},0,{},{{60.75f,0,45},{60,0,45}}));
+    people.step(1,[](Vec3) { return true; });
+    REQUIRE(people.people().size()==1);
+    CHECK(people.people().front().position.x==59.25f);
+    CHECK(people.people().front().waited==1);
+    people.step(1,[](Vec3) { return false; });
+    CHECK(people.people().front().position.x==doctest::Approx(60.25));
+    CHECK(people.people().front().waited==0);
+}
+
 TEST_CASE("walking snapshots preserve active pending and arrived phases without advancing the source") {
     for(const bool pending:{false,true}) {
         Pedestrians::Model model;

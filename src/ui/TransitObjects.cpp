@@ -124,16 +124,19 @@ bool GridLines::call(Interpreter& in, const std::string& name, const Args& a, Va
             }
         result = Value(found);
     } else if (name == "countStops") {
-        // (mask, on active lines only, model): without the lines every stop
-        // counts, and with a model's name only those of that model.
+        // (mask, on active lines only, model name). Original scenarios use
+        // the translated display name, shared by a stop's road variants.
+        // Keep accepting the internal model name as well.
         const std::int64_t mask = a.empty() ? -1 : a[0].toInt();
         const std::string wanted = a.size() > 2 ? a[2].toString() : std::string();
         std::size_t n = 0;
         if (s && grid())
             for (const auto& stop : grid()->stops()) {
-                if (!wanted.empty() && stop->model() != wanted) continue;
+                if (!masked(mask, s->transit().sites()[stop->site].way)) continue;
+                if (!wanted.empty() && stop->model() != wanted &&
+                    in.member(grid()->type(stop->model()), "displayName").toString() != wanted) continue;
                 if (!arg(a, 1).truthy()) {
-                    n += !wanted.empty() || masked(mask, s->transit().sites()[stop->site].way);
+                    ++n;
                     continue;
                 }
                 n += std::any_of(children.begin(), children.end(), [&](const auto& c) {

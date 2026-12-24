@@ -212,11 +212,29 @@ std::optional<std::string> UiEngine::readFile(const std::string& pathIn) const {
             return std::string("// Line Statistics Plus disabled in General settings.\nfunction updateERA($year) {}\n");
     }
     if (toLower(path).ends_with("metro/ui/menus/mainmenu.script")) return extendMainMenuScript(vfs_.readText(path));
+    if (toLower(path).ends_with("metro/ui/menus/audio.script")) {
+        // SDL already follows the system default, the only device and speaker
+        // option exposed by Sound.cpp, even with old FMOD values on disk.
+        auto script = vfs_.readText(path);
+        if (const auto save = script.find("$settings.exportVariables("); save != std::string::npos)
+            script.insert(save, "if ($device == \"Default\" && $speakers == \"Default\") $requireRestart = false;\n  ");
+        return script;
+    }
     if (toLower(path).ends_with("ui/menus/graphics.script")) return extendGraphicsMenu(vfs_.readText(path));
     if (toLower(path).ends_with("metro/ui/menus/sandbox.script")) return extendSandboxMenu(vfs_.readText(path));
     if (toLower(path).ends_with("metro/scripts/main.script")) return extendMainMenuActions(extendMainScript(vfs_.readText(path)));
     if (toLower(path).ends_with("metro/scripts/editor.script")) return extendWaterEditor(streetMenu(vfs_.readText(path)));
     if (toLower(path).ends_with("metro/scripts/controls.script")) return extendCameraControls(vfs_.readText(path));
+    if (toLower(path).ends_with("metro/ui/ui.script")) {
+        // A choice with only a selected texture (e.g. the pause flag)
+        // must release it on deselection. A zero background alone leaves
+        // the previous image visible with the default white tint.
+        auto script = vfs_.readText(path);
+        constexpr std::string_view fallback = "else $button.background = 0;";
+        if (const auto at = script.find(fallback); at != std::string::npos)
+            script.replace(at, fallback.size(), "else { $button.setImage(null); $button.background = 0; }");
+        return script;
+    }
     if (toLower(path).ends_with("metro/scripts/ui.script")) return addCameraFollow(extendGameUi(vfs_.readText(path)));
     if (toLower(path).ends_with("metro/ui/secondaryview/secondaryview.script")) return extendSecondaryView(vfs_.readText(path));
     if (toLower(path).ends_with("/scenariopanel.script")) {

@@ -79,7 +79,6 @@ $language = MAIN.$language;
 $requireRestart = false;
 
 $languageText = "Language";
-$languageNoteText = "The new language is fully applied the next time the game starts.";
 $freeCameraText = "Free camera (right button turns and tilts the view)";
 $dayNightText = "Day and night";
 $dayMinutesText = "Length of a day: ";
@@ -104,7 +103,6 @@ $buildModText = "Build Mod (from the next city loaded)";
 $lineStatisticsPlusText = "Line Statistics Plus (from the next city loaded)";
 if (MAIN.$language == "fr") {
   $languageText = "Langue";
-  $languageNoteText = "La nouvelle langue sera entièrement appliquée au prochain lancement.";
   $freeCameraText = "Caméra libre (le clic droit tourne et incline la vue)";
   $dayNightText = "Cycle jour et nuit";
   $dayMinutesText = "Durée d'une journée : ";
@@ -130,7 +128,6 @@ if (MAIN.$language == "fr") {
 }
 if (MAIN.$language == "de") {
   $languageText = "Sprache";
-  $languageNoteText = "Die neue Sprache wird beim nächsten Spielstart vollständig angewendet.";
   $freeCameraText = "Freie Kamera (rechte Taste dreht und neigt die Ansicht)";
   $dayNightText = "Tag und Nacht";
   $dayMinutesText = "Dauer eines Tages: ";
@@ -156,7 +153,6 @@ if (MAIN.$language == "de") {
 }
 if (MAIN.$language == "es") {
   $languageText = "Idioma";
-  $languageNoteText = "El nuevo idioma se aplicará por completo al iniciar el juego.";
   $freeCameraText = "Cámara libre (el botón derecho gira e inclina la vista)";
   $dayNightText = "Ciclo de día y noche";
   $dayMinutesText = "Duración de un día: ";
@@ -261,7 +257,6 @@ with ($languageBox = MAIN.$ui.createScrollArea($languageArea, 2, 2, $languageAre
     $i++;
   }
 }
-$languageNoteItem = textItem(40, 190, $half - 80, $languageNoteText);
 function selectLanguage($value) {
   $language = $value;
 }
@@ -381,7 +376,36 @@ with ($backButton = $menu.createMenuButton($box.$content, $strings.$menu_cancel_
   .setRect($box.$content.width - .width - 40, $box.$content.height - .height - 20, .width, .height);
 }
 
+// Rebuild the same translation layers as addons.script without re-running
+// add-on initialization or replacing the object held by existing scripts.
+function mergeTranslations($table, $root) {
+  foreach (list_dirs($root)) {
+    $dir = "/" + $root + "/" + current + "/strings/";
+    $path = $dir + $language + ".strings";
+    if (!file_exists($path)) $path = $dir + "en_US.strings";
+    if (file_exists($path)) {
+      $extra = load $path;
+      $table.mergeVariables($extra);
+      delete $extra;
+    }
+  }
+}
+
+function applyLanguage() {
+  $table = load "/metro/strings/" + $language + ".strings";
+  mergeTranslations($table, "addons");
+  mergeTranslations($table, "metro/addons");
+  mergeTranslations($table, "userdata/addons");
+  foreach ($table.listVariables()) {
+    $strings.setVariable(current, $table.getVariable(current));
+  }
+  delete $table;
+  MAIN.$language = $language;
+  MAIN.$window.title = $strings.$window_title;
+}
+
 function save() {
+  if ($language != MAIN.$language) applyLanguage();
   $settings.$freeCamera = $freeCamera;
   $settings.$dayNight = $dayNight;
   $settings.$dayMinutes = $dayMinutes;

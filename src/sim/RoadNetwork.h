@@ -3,6 +3,7 @@
 #include "formats/ObjectMesh.h"
 #include "game/City.h"
 
+#include <array>
 #include <cstdint>
 #include <optional>
 #include <span>
@@ -194,16 +195,30 @@ private:
             std::uint32_t segment = 0;
             bool operator<(const Open& o) const { return estimate > o.estimate; }
         };
-        std::vector<std::uint32_t> seen, before, cached;
-        std::vector<float> cost, heuristic, traversal;
+        /// One segment's, together: a search goes from one to another all over the map.
+        struct Reached {
+            std::uint32_t seen = 0, cached = 0, before = 0;
+            float cost = 0, heuristic = 0, traversal = 0;
+        };
+        std::vector<Reached> reached;
         std::vector<Open> open;
         std::uint32_t round = 0;
     };
-    struct Landmark {
-        std::vector<float> from, to;
+    /// What a route search reads of a segment.
+    struct RouteStep {
+        float seconds = 0, penalty = 0; ///< at the speed limit; for changing lanes
+        std::uint32_t lane = 0, firstNext = 0, nextCount = 0;
+        float x = 0, z = 0; ///< of its end
+        bool rails = false; ///< may have a track turn at its end
+    };
+    static constexpr std::size_t kLandmarks = 8;
+    /// Seconds at least from each landmark to a segment, and from it to them.
+    struct LandmarkTimes {
+        std::array<float, kLandmarks> from{}, to{};
     };
     void prepareLandmarks() const;
-    mutable std::vector<Landmark> landmarks_;
+    mutable std::vector<RouteStep> routeSteps_;
+    mutable std::vector<LandmarkTimes> landmarkTimes_; ///< by segment; empty without roads
     mutable std::size_t landmarkSize_ = 0;
     mutable bool landmarksReady_ = false;
     float greed_ = 1;

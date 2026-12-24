@@ -279,6 +279,44 @@ Simulation::Simulation(const Vfs& vfs, const City& city, const Options& options)
             log::warning("pedestrian " + name + ": " + e.what());
         }
     }
+    std::unordered_map<std::string, std::pair<std::uint16_t, std::uint16_t>> animalKinds;
+    auto animalPoses = map.animals ? *map.animals : map.nativeWalkers;
+    if (!map.animals && map.nativeWalkers.empty() && map.nativeCitizens.empty())
+        for (const auto& place : city.placements)
+            if (place.def->meshPath.find("/animals/") != std::string::npos) {
+                GridMap::NativeWalker pose;
+                pose.model = place.def->name; pose.position = place.position; pose.yaw = place.yaw;
+                if (place.def->meshPath.find("/birds/") != std::string::npos) pose.position.y += 20;
+                animalPoses.push_back(pose);
+            }
+    for (auto pose : animalPoses) {
+        const auto* def = city.catalog.find(pose.model);
+        if (!def || def->meshPath.find("/animals/") == std::string::npos) continue;
+        auto found = animalKinds.find(pose.model);
+        if (found == animalKinds.end()) {
+            try {
+                const auto index = static_cast<std::uint16_t>(kinds_.size());
+                kinds_.push_back({def, WalkCycle::load(vfs, def->meshPath)});
+                auto idle = index;
+                try {
+                    auto animation = WalkCycle::load(vfs, def->meshPath, "idle");
+                    idle = static_cast<std::uint16_t>(kinds_.size());
+                    kinds_.push_back({def, std::move(animation)});
+                } catch (const FormatError&) { /* Some birds have only a flight cycle. */ }
+                found = animalKinds.emplace(pose.model, std::pair{index, idle}).first;
+            } catch (const std::exception& e) {
+                log::warning("animal " + pose.model + ": " + e.what());
+                continue;
+            }
+        }
+        if (!pose.runtime) {
+            pose.origin = pose.target = pose.position;
+            pose.random = Random(seed + animals_.size() + 13).state();
+            pose.runtime = true;
+            if (!pose.route.empty()) { pose.target = pose.route.back(); pose.moving = true; }
+        }
+        animals_.push_back({pose, found->second.first, found->second.second, def->meshPath.find("/birds/") != std::string::npos});
+    }
     Pavements pavements = Pavements::build(city, *network_);
     // Crews have their own silhouette and hose poses, independent of the
     // civilians available in this location and era.
@@ -616,7 +654,7 @@ void Simulation::restoreNativePassengers() {
                 saved.stopPoint = destination;
             }
             if (!citizens_->restoreWalking(saved, false) ||
-                !pedestrians_->resumeNativeWalk(id, model->second, walker.position, walker.yaw, destination)) continue;
+                !pedestrians_->resumeNativeWalk(id, model->second, walker.position, walker.yaw, destination, walker.route)) continue;
             citizens_->restoreWalking(saved);
             ++walking;
             continue;
@@ -710,7 +748,7 @@ void Simulation::restoreNativeWalkers() {
             destination = citizens_->parkingPosition(id).value_or(kerb);
         } else if (state == 0x220) saved.state = static_cast<std::uint8_t>(Citizens::State::FromCar);
         if (!citizens_->restoreWalking(saved, false) ||
-            !pedestrians_->resumeNativeWalk(id, model->second, walker.position, walker.yaw, destination)) continue;
+            !pedestrians_->resumeNativeWalk(id, model->second, walker.position, walker.yaw, destination, walker.route)) continue;
         citizens_->restoreWalking(saved);
         ++walking;
     }
@@ -718,7 +756,7 @@ void Simulation::restoreNativeWalkers() {
         if (referenced.contains(i + 1)) continue;
         const auto& walker = map.nativeWalkers[i];
         const auto model = models.find(walker.model);
-        if (model != models.end() && pedestrians_->resumeNativeStroller(model->second, walker.position, walker.yaw)) ++strollers;
+        if (model != models.end() && pedestrians_->resumeNativeStroller(model->second, walker.position, walker.yaw, walker.route)) ++strollers;
     }
     if (!strollers) pedestrians_->setStrollers(citizens_->count() / 50);
     log::info("save: resumed " + std::to_string(walking) + " native pedestrians and " + std::to_string(strollers) + " strollers");
@@ -1353,16 +1391,21 @@ bool Simulation::demolish(Thing thing) {
         collectAgents();
         return true;
     }
-    const MetroLayout::Plan plan = metro_->planRemoval(thing);
+    const auto plan = planDemolition(thing);
     refusal_ = plan.refusal;
-    for (const std::uint32_t id : plan.removed)
-        if (serves(siteOf(id))) refusal_ = kServed;
-    // A stop of a line on rails or a road that goes without another piece in its place.
-    for (const auto& [stop, position, way] : stopsOnRemoved(plan))
-        if (transit_->used(stop) && !replacedUnder(plan, position, way)) refusal_ = kServed;
     if (!refusal_.empty()) return false;
     build(plan);
     return true;
+}
+
+MetroLayout::Plan Simulation::planDemolition(Thing thing) const {
+    auto plan = metro_->planRemoval(thing);
+    for (const std::uint32_t id : plan.removed)
+        if (const auto site = siteOf(id); site != Transit::kNone && transit_->used(site)) plan.refusal = "A line stops there.";
+    // A stop of a line on rails or a road that goes without another piece in its place.
+    for (const auto& [stop, position, way] : stopsOnRemoved(plan))
+        if (transit_->used(stop) && !replacedUnder(plan, position, way)) plan.refusal = "A line stops there.";
+    return plan;
 }
 
 const std::vector<RoadNetwork::TileLane>& Simulation::metroLanes(const ObjectDef& def) const {
@@ -1494,14 +1537,18 @@ std::vector<std::tuple<std::uint32_t, Vec3, RoadNetwork::Way>> Simulation::stops
 }
 
 bool Simulation::replacedUnder(const MetroLayout::Plan& plan, Vec3 position, RoadNetwork::Way way) const {
-    // A new piece of the same way within a few metres: the stop moves onto it.
-    for (const MetroLayout::Piece& piece : plan.pieces) {
-        const bool fits = way == RoadNetwork::Tram ? isTramTrack(*piece.def) : isCarRoad(*piece.def) || isMetroTrack(*piece.def) || isMonorail(*piece.def);
-        if (!fits) continue;
-        const Placement place = metro_->place(piece);
-        const float reach = static_cast<float>(std::max(piece.def->width, piece.def->length)) * city_.map.cellSize;
-        if (std::hypot(place.position.x - position.x, place.position.z - position.z) < reach) return true;
+    // A neighbouring straight can become a buffer with no stop sites.
+    // Use the same tile geometry and two-metre reach as build() when
+    // relocating a stop, so an active line cannot retain a retired site.
+    RoadNetwork replacement;
+    for (const auto& piece : plan.pieces) {
+        const auto& def = *piece.def;
+        if (def.generatedDiagonal || !(isCarRoad(def) || isTramTrack(def) || isMetroTrack(def) || isMonorail(def))) continue;
+        const auto place = metro_->place(piece);
+        replacement.addObject(def, metroLanes(def), place.position, place.yaw, city_.map.cellSize);
     }
+    for (const auto& site : replacement.stopSites())
+        if (site.way == way && length(site.position - position) < 2.0f) return true;
     return false;
 }
 
@@ -1509,9 +1556,9 @@ void Simulation::build(const MetroLayout::Plan& plan) {
     // Stops on rails or roads that are replaced move onto the new pieces, as
     // with layRails; those left without any go.
     const auto kept = stopsOnRemoved(plan);
-    bool changedTramStreet = false;
+    bool removedStreet = false;
     for (const std::uint32_t id : plan.removed) {
-        if (const auto* def = metro_->defOf(id); def && isCarRoad(*def) && isTramRoad(def->variation)) changedTramStreet = true;
+        if (const auto* def = metro_->defOf(id); def && isCarRoad(*def)) removedStreet = true;
         if (const std::uint32_t site = siteOf(id); site != Transit::kNone) dropStop(site);
         if (id & MetroLayout::kLaid) {
             LaidMetro& m = metroLaid_[id & ~MetroLayout::kLaid];
@@ -1549,7 +1596,7 @@ void Simulation::build(const MetroLayout::Plan& plan) {
     network_->addFlights(city_.map.cellSize);
     network_->connect();
     traffic_->grow();
-    if (changedTramStreet || std::any_of(plan.pieces.begin(), plan.pieces.end(), [](const auto& p) { return isTramRoad(p.def->variation); })) {
+    if (removedStreet || std::any_of(plan.pieces.begin(), plan.pieces.end(), [](const auto& p) { return isTramRoad(p.def->variation); })) {
         traffic_->reconcileRemovedLanes();
         citizens_->refreshRoadAccess(*network_);
     }
@@ -2859,6 +2906,7 @@ void Simulation::update(float seconds) {
     clock_ += static_cast<double>(seconds);
     while (seconds > 1e-5f) {
         const float step = std::min(seconds, kStep);
+        updateAnimals(step);
         this->step(step);
         for (int months = company_.advance(step); months > 0; --months)
             if (!scripted_) closeMonth();
@@ -2866,6 +2914,73 @@ void Simulation::update(float seconds) {
     }
     collectAgents();
     hearVehicles();
+}
+
+void Simulation::updateAnimals(float seconds) {
+    const auto& map = city_.map;
+    for (auto& animal : animals_) {
+        auto& state = animal.state;
+        const auto* def = kinds_[animal.walk].def;
+        const auto safe = [&](Vec3 point) {
+            const int x = static_cast<int>(std::floor(point.x / map.cellSize));
+            const int z = static_cast<int>(std::floor(point.z / map.cellSize));
+            if (x < 0 || z < 0 || x >= static_cast<int>(map.width) || z >= static_cast<int>(map.depth)) return animal.flying;
+            if (animal.flying) return point.y > city_.groundHeight(point.x, point.z) + 2;
+            const auto& cell = map.cells[static_cast<std::size_t>(z) * map.width + static_cast<std::size_t>(x)];
+            const int ox = std::clamp(static_cast<int>(state.origin.x / map.cellSize), 0, static_cast<int>(map.width) - 1);
+            const int oz = std::clamp(static_cast<int>(state.origin.z / map.cellSize), 0, static_cast<int>(map.depth) - 1);
+            const auto& origin = map.cells[static_cast<std::size_t>(oz) * map.width + static_cast<std::size_t>(ox)];
+            return !cell.water() && cell.field() == origin.field() && cell.yard() == origin.yard() &&
+                cell.coverMask() == origin.coverMask() && std::abs(city_.groundHeight(point.x, point.z) - state.origin.y) < 1.5f;
+        };
+        state.phase = std::fmod(state.phase + seconds, 3600.0f);
+        if (!state.route.empty()) {
+            float budget = std::max(0.1f, def->speed) * seconds;
+            while (!state.route.empty()) {
+                state.target = state.route.back();
+                const Vec3 delta = state.target - state.position;
+                const float distance = length(delta);
+                if (distance > 1e-4f) {
+                    if (budget <= 0) break;
+                    const float used = std::min(distance, budget);
+                    state.position = state.position + delta * (used / distance);
+                    state.yaw = std::atan2(-delta.x, -delta.z);
+                    budget -= used;
+                    if (used < distance) break;
+                }
+                state.position = state.target;
+                state.route.pop_back();
+            }
+            state.moving = !state.route.empty();
+            if (!state.moving) { state.origin = state.position; state.pause = animal.flying ? 0 : 1; }
+            continue;
+        }
+        if (state.pause > 0) { state.pause = std::max(0.0f, state.pause - seconds); continue; }
+        Random random(1); random.restoreState(state.random);
+        if (!state.moving) {
+            const float radius = animal.flying ? 40.0f : 6.0f;
+            for (int attempt = 0; attempt < 12; ++attempt) {
+                const float angle = random.range(0, 6.2831853f), distance = random.range(radius * 0.25f, radius);
+                Vec3 target = state.origin + Vec3{std::sin(angle) * distance, 0, std::cos(angle) * distance};
+                if (!animal.flying) target.y = city_.groundHeight(target.x, target.z);
+                if (safe(target) && length(target - state.position) > 0.5f) { state.target = target; state.moving = true; break; }
+            }
+            if (!state.moving) state.pause = 1;
+        }
+        if (state.moving) {
+            const Vec3 delta = state.target - state.position;
+            const float distance = length(delta), speed = std::max(0.1f, def->speed);
+            const Vec3 next = distance > 0 ? state.position + delta * (std::min(distance, speed * seconds) / distance) : state.target;
+            if (safe(next)) {
+                if (distance > 0.01f) state.yaw = std::atan2(-delta.x, -delta.z);
+                state.position = next;
+            } else state.moving = false;
+            if (!state.moving || distance <= speed * seconds) {
+                state.moving = false; state.pause = animal.flying ? 0 : random.range(1, 5);
+            }
+        }
+        state.random = random.state();
+    }
 }
 
 void Simulation::animateKinds() {
@@ -3288,9 +3403,17 @@ void Simulation::collectAgents() {
         }
     }
     citizens_->appendParked(*traffic_, agents_);
+    for (const auto& animal : animals_) {
+        Agent agent;
+        agent.kind = animal.state.moving || animal.flying ? animal.walk : animal.idle;
+        agent.position = animal.state.position; agent.yaw = animal.state.yaw;
+        const auto& cycle = kinds_[agent.kind].walk;
+        if (cycle) agent.frame = static_cast<std::uint16_t>(std::fmod(animal.state.phase, cycle->seconds) / cycle->seconds * WalkCycle::kFrames);
+        agents_.push_back(agent);
+    }
     for (const auto& p : pedestrians_->people()) {
         Agent a = pedestrians_->agent(p);
-        a.position.y = city_.groundHeight(a.position.x, a.position.z);
+        if (!p.nativeRoute) a.position.y = city_.groundHeight(a.position.x, a.position.z);
         agents_.push_back(a);
     }
     crossoverAgents();
@@ -4193,6 +4316,8 @@ GridMap Simulation::saveMap() const {
             const auto item=city_.placements[*placement].item;
             *placement=item<kept.size() ? kept[item] : kNoItem;
         }
+    map.animals.emplace();
+    for (const auto& animal : animals_) map.animals->push_back(animal.state);
     return map;
 }
 

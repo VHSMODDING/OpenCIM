@@ -217,6 +217,22 @@ std::vector<Lane> tramJunction(const std::vector<Lane>& source, std::uint32_t di
         if (doubleArms & (1u << b)) to.position = to.position + Vec3{-to.forward.z, 0, to.forward.x}*1.5f;
         from.forward = from.forward * -1;
         lane.points = {from, to};
+        // A wide street meeting a narrow one has unequal approach
+        // lengths. Keep straight until the corner instead of fitting a
+        // single spline across the pavement. Both tracks share a centre.
+        const Vec3 delta = ports[b].position - ports[a].position;
+        const float run = dot(delta, from.forward), rise = dot(delta, to.forward);
+        if (doubleArms == ~0u && std::abs(dot(from.forward, to.forward)) < 0.001f &&
+            std::min(run, rise) >= 11.99f && std::abs(run-rise) > 5.99f &&
+            std::abs(from.position.y-to.position.y) < 0.01f) {
+            const float leadIn = run - 6.0f, leadOut = rise - 6.0f;
+            const Vec3 start = from.position + from.forward * leadIn;
+            const Vec3 finish = to.position - to.forward * leadOut;
+            const Vec3 centre = start + to.forward * dot(finish-start, to.forward);
+            const Vec3 mid = centre + (start + finish - centre*2.0f) * std::sqrt(0.5f);
+            lane.points = {from, {"", start, from.forward}, {"", mid, normalize(from.forward + to.forward)},
+                           {"", finish, to.forward}, to};
+        }
         lane.intersection = true;
         lanes.push_back(std::move(lane));
     }
@@ -476,7 +492,20 @@ void mountTramRoads(Vfs& vfs) {
                         centre[n].position = (centre[n].position + other[other.size() - 1 - n].position) * 0.5f + Vec3{0, 0.21f, 0};
                     addStrip(object.mesh, centre, 3.0f, -0.02f, "tramgrass", 0x80808080, 0, (entry ? 1 : 0) | (exit ? 2 : 0));
                 }
+                const std::string stem = stripExtension(source.substr(source.find_last_of('/') + 1));
+                const std::string kind = road ? "road" : "rail";
+                const auto mount = [&](const std::string& name) {
+                    const std::string path = "addons/opencim/streets/" + name;
+                    vfs.mountMemory(path + ".object", objectBytes(object));
+                    vfs.mountMemory(path + ".script", Bytes(script.begin(), script.end()));
+                    if (vfs.exists(stripExtension(source) + ".bmp")) vfs.mountMemory(path + ".bmp", vfs.read(stripExtension(source) + ".bmp"));
+                    environment += "MAIN.$grid.loadGridObject(\"" + name + "\", \"/" + path + ".object\");\n";
+                };
+                const std::string name = "ocim" + std::to_string(profile) + "_" + kind + "_" + stem + (backward ? "_reverse" : "") +
+                    ((singleJunction || singleEnd || isolated) && variant ? "_ports" + std::to_string(variant) : tramRoadAdapterSuffix(entry, exit));
                 if (road && isOneWayTramRoad(profile) && !junction && nativeLanes.size() >= 2) {
+                    // Same traffic paths, without concrete following an unused turn.
+                    if (!adapter && stem == "small_turn") mount(name + "_ports1");
                     const bool forward = profile == kRightTramStreet;
                     const Lane reserved = backward ? (forward ? nativeLanes.front() : reversed(nativeLanes.back()))
                                                    : (forward ? nativeLanes.back() : reversed(nativeLanes.front()));
@@ -484,15 +513,7 @@ void mountTramRoads(Vfs& vfs) {
                     // the other lane remains the only car path on this street.
                     addStrip(object.mesh, reserved.points, 1.5f, 0.18f, "tramreserve", 0x80808080);
                 }
-                const std::string stem = stripExtension(source.substr(source.find_last_of('/') + 1));
-                const std::string kind = road ? "road" : "rail";
-                const std::string name = "ocim" + std::to_string(profile) + "_" + kind + "_" + stem + (backward ? "_reverse" : "") +
-                    ((singleJunction || singleEnd || isolated) && variant ? "_ports" + std::to_string(variant) : tramRoadAdapterSuffix(entry, exit));
-                const std::string path = "addons/opencim/streets/" + name;
-                vfs.mountMemory(path + ".object", objectBytes(object));
-                vfs.mountMemory(path + ".script", Bytes(script.begin(), script.end()));
-                if (vfs.exists(stripExtension(source) + ".bmp")) vfs.mountMemory(path + ".bmp", vfs.read(stripExtension(source) + ".bmp"));
-                environment += "MAIN.$grid.loadGridObject(\"" + name + "\", \"/" + path + ".object\");\n";
+                mount(name);
                 }
                 }
             }

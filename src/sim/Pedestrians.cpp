@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "sim/Pedestrians.h"
+#include "core/Parallel.h"
 
 #include <algorithm>
 #include <cmath>
@@ -267,6 +268,7 @@ Pedestrians::Pedestrians(Pavements pavements, std::vector<Model> models, std::ve
 }
 
 Vec3 Pedestrians::goal(const Person& p) const {
+    if (p.nativeRoute) return p.nativePath.empty() ? p.position : p.nativePath.back();
     // Keep to one's own side so that people do not walk in single file.
     const float l = std::sqrt(static_cast<float>(p.dx * p.dx + p.dz * p.dz));
     const float ox = l > 0 ? -static_cast<float>(p.dz) / l * p.side : 0, oz = l > 0 ? static_cast<float>(p.dx) / l * p.side : 0;
@@ -361,7 +363,7 @@ bool Pedestrians::restoreWalk(const Person& person,std::uint8_t phase,bool apply
     if(phase>2 || person.citizen==kStroller) return false;
     if(phase!=2) {
         if(person.model>=models_.size() || person.x<0 || person.z<0 || person.x>=static_cast<int>(pavements_.width) || person.z>=static_cast<int>(pavements_.depth)) return false;
-        if(!pavements_.cost[static_cast<std::size_t>(person.z)*pavements_.width+static_cast<std::size_t>(person.x)]) return false;
+        if(!person.nativeRoute && !pavements_.cost[static_cast<std::size_t>(person.z)*pavements_.width+static_cast<std::size_t>(person.x)]) return false;
         for(const auto cell:person.path) if(cell>=pavements_.cost.size() || !pavements_.cost[cell]) return false;
     }
     for(const auto& existing:people_) if(existing.citizen==person.citizen) return false;
@@ -395,13 +397,25 @@ void Pedestrians::settle() {
 }
 
 bool Pedestrians::restoreStroller(const Person& person) {
-    if(person.citizen!=kStroller || person.model>=models_.size() || !pavements_.at(person.x,person.z)) return false;
+    if(person.citizen!=kStroller || person.model>=models_.size() ||
+       (!person.nativeRoute && !pavements_.at(person.x,person.z))) return false;
     people_.push_back(person); serial_=std::max(serial_,person.serial); ++strollers_;
     return true;
 }
 
-bool Pedestrians::resumeNativeWalk(std::uint32_t citizen, std::uint16_t model, Vec3 position, float yaw, Vec3 destination) {
+bool Pedestrians::resumeNativeWalk(std::uint32_t citizen, std::uint16_t model, Vec3 position, float yaw, Vec3 destination,
+                                   const std::vector<Vec3>& route) {
     if (model >= models_.size()) return false;
+    if (!route.empty()) {
+        Person person;
+        person.citizen = citizen; person.model = model; person.serial = ++serial_;
+        person.position = position; person.yaw = person.heading = yaw; person.phase = random_.unit();
+        person.x = std::clamp(static_cast<int>(position.x / pavements_.cellSize), 0, static_cast<int>(pavements_.width) - 1);
+        person.z = std::clamp(static_cast<int>(position.z / pavements_.cellSize), 0, static_cast<int>(pavements_.depth) - 1);
+        person.nativeRoute = true; person.nativePath = route;
+        people_.push_back(std::move(person));
+        return true;
+    }
     const auto start = pavements_.closest(position, 6), end = pavements_.closest(destination, 14);
     if (start < 0 || end < 0 || pavements_.apart(static_cast<std::uint32_t>(start), static_cast<std::uint32_t>(end))) return false;
     Person person;
@@ -418,7 +432,12 @@ bool Pedestrians::resumeNativeWalk(std::uint32_t citizen, std::uint16_t model, V
     return true;
 }
 
-bool Pedestrians::resumeNativeStroller(std::uint16_t model, Vec3 position, float yaw) {
+bool Pedestrians::resumeNativeStroller(std::uint16_t model, Vec3 position, float yaw, const std::vector<Vec3>& route) {
+    if (!route.empty()) {
+        if (!resumeNativeWalk(kStroller, model, position, yaw, {}, route)) return false;
+        ++strollers_;
+        return true;
+    }
     if (model >= models_.size()) return false;
     const auto cell = pavements_.closest(position, 2);
     if (cell < 0) return false;
@@ -512,31 +531,15 @@ void Pedestrians::step(float seconds, const std::function<bool(Vec3)>& danger) {
     std::erase_if(people_, [&](const Person& p) {
         if (p.citizen == kStroller) return false;
         // A visible walk ends at its destination, never at a clock deadline.
-        if (!p.path.empty() || length(goal(p) - p.position) > 0.3f) return false;
+        if (!p.path.empty() || !p.nativePath.empty() || length(goal(p) - p.position) > 0.3f) return false;
         arrivals_.push_back(p.citizen);
         return true;
     });
-    for (Person& p : people_) {
-        const Model& m = models_[p.model];
-        p.age += seconds;
-        const Vec3 d = goal(p) - p.position;
-        const float distance = length(d), move = m.speed * seconds;
-        if (distance <= std::max(move, 0.05f)) {
-            if (danger && !p.path.empty() && p.waited < kPatience && !roadway(p.x, p.z)) {
-                const std::uint32_t next = p.path.back();
-                const int x = static_cast<int>(next % pavements_.width), z = static_cast<int>(next / pavements_.width);
-                if (roadway(x, z) && danger({(static_cast<float>(x) + 0.5f) * pavements_.cellSize, 0, (static_cast<float>(z) + 0.5f) * pavements_.cellSize})) {
-                    p.waited += seconds;
-                    continue;
-                }
-            }
-            p.waited = 0;
-            choose(p);
-            if (length(goal(p) - p.position) < 0.05f) continue; // nowhere to go
-        }
+    const auto walk = [&](Person& p, const Model& m) {
+        const float move = m.speed * seconds;
         const Vec3 aim = goal(p), way = aim - p.position;
         const float remaining = length(way);
-        if (remaining < 1e-4f) continue;
+        if (remaining < 1e-4f) return;
         p.position = p.position + way * (std::min(move, remaining) / remaining);
         // Walking straight to the same goal, the heading stays the same.
         if (aim.x != p.aimX || aim.z != p.aimZ) {
@@ -549,6 +552,81 @@ void Pedestrians::step(float seconds, const std::function<bool(Vec3)>& danger) {
         p.yaw += turn * std::min(1.0f, seconds * 6);
         p.phase += seconds / m.cycleSeconds;
         p.phase -= std::floor(p.phase);
+    };
+    // Most only walk on towards the same point: on all the cores. Those who
+    // reach it look at the traffic and choose, one after another.
+    reached_.assign(people_.size(), 0);
+    for (auto& p : people_) {
+        if (!p.nativeRoute) continue;
+        const auto& m = models_[p.model];
+        p.age += seconds;
+        float budget = m.speed * seconds;
+        while (!p.nativePath.empty()) {
+            const Vec3 target = p.nativePath.back();
+            const auto onRoad = [&](Vec3 at) {
+                const int x = static_cast<int>(std::floor(at.x / pavements_.cellSize));
+                const int z = static_cast<int>(std::floor(at.z / pavements_.cellSize));
+                return x >= 0 && z >= 0 && x < static_cast<int>(pavements_.width) && z < static_cast<int>(pavements_.depth) && roadway(x,z);
+            };
+            if (danger && p.waited < kPatience && !onRoad(p.position) && onRoad(target) && danger(target)) {
+                p.waited += seconds;
+                break;
+            }
+            p.waited = 0;
+            const Vec3 delta = target - p.position;
+            const float distance = length(delta);
+            if (distance > 1e-4f) {
+                if (budget <= 0) break;
+                const float used = std::min(distance, budget);
+                p.position = p.position + delta * (used / distance);
+                budget -= used;
+                p.heading = std::atan2(-delta.x, -delta.z);
+                float turn = p.heading - p.yaw;
+                turn -= 2 * kPi * std::round(turn / (2 * kPi));
+                p.yaw += turn * std::min(1.0f, seconds * 6);
+                p.phase += used / std::max(0.01f, m.speed) / m.cycleSeconds;
+                p.phase -= std::floor(p.phase);
+                if (used < distance) break;
+            }
+            p.position = p.nativePath.back();
+            p.nativePath.pop_back();
+        }
+    }
+    parallelFor(people_.size(), 1024, [&](std::size_t begin, std::size_t end) {
+        for (std::size_t i = begin; i < end; ++i) {
+            Person& p = people_[i];
+            const Model& m = models_[p.model];
+            if (p.nativeRoute) continue;
+            p.age += seconds;
+            if (length(goal(p) - p.position) <= std::max(m.speed * seconds, 0.05f)) reached_[i] = 1;
+            else walk(p, m);
+        }
+    });
+    for (std::size_t i = 0; i < people_.size(); ++i) {
+        auto& person = people_[i];
+        if (person.nativeRoute && person.nativePath.empty() && person.citizen == kStroller) {
+            const auto cell = pavements_.closest(person.position, 6);
+            if (cell >= 0) {
+                person.x = static_cast<int>(cell % pavements_.width); person.z = static_cast<int>(cell / pavements_.width);
+                person.position.y = 0; person.nativeRoute = false;
+                person.dx = static_cast<int>(std::round(-std::sin(person.yaw)));
+                person.dz = static_cast<int>(std::round(-std::cos(person.yaw)));
+            }
+        }
+        if (!reached_[i]) continue;
+        Person& p = people_[i];
+        if (danger && !p.path.empty() && p.waited < kPatience && !roadway(p.x, p.z)) {
+            const std::uint32_t next = p.path.back();
+            const int x = static_cast<int>(next % pavements_.width), z = static_cast<int>(next / pavements_.width);
+            if (roadway(x, z) && danger({(static_cast<float>(x) + 0.5f) * pavements_.cellSize, 0, (static_cast<float>(z) + 0.5f) * pavements_.cellSize})) {
+                p.waited += seconds;
+                continue;
+            }
+        }
+        p.waited = 0;
+        choose(p);
+        if (length(goal(p) - p.position) < 0.05f) continue; // nowhere to go
+        walk(p, models_[p.model]);
     }
 }
 

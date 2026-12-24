@@ -11,6 +11,40 @@ chunks:
 | `0x07020000` | Objects |
 | `0x07040000` to `0x07070000` | State of a running game, see below. Empty on the plain city maps |
 
+## Animal runtime (OpenCiM)
+
+Extension `0x4f43570c`, version `u32 1`, stores a `u32` count followed by
+records: `u32` byte length, unpadded model-name bytes, three `f32` world
+coordinates and `f32` yaw in OpenCiM orientation. An empty table is distinct
+from an absent extension. Coordinates and yaw must be finite. Names must be
+nonempty and at most 4,096 bytes. Version 2 appends, per record: origin and
+target (six `f32`), pause and animation phase (two `f32`), the random-generator
+state (`u64`, low word first), and a moving flag (`u32`, 0 or 1). Runtime
+coordinates must be finite, pause and phase nonnegative, and the generator state
+nonzero. Version 1 remains readable; unsupported versions are skipped.
+
+Native animals are identified by their catalogue mesh under `/animals/` in
+the native walker table. Their poses are kept independently of pavement paths,
+including the altitude of birds. OpenCiM uses the models' walk/flight and idle
+clips, with independent animation frames in the renderer. Ground animals roam
+within 6 m of their origin, with 1–5 s pauses, avoiding water, different surface
+and coverage flags, and terrain more than 1.5 m above or below their origin.
+Birds fly within 40 m at their recorded altitude, avoiding low terrain clearance.
+Speed comes from the model. These movement rules are OpenCiM approximations;
+ground animals first follow their decoded native planar walking routes. Native
+animation progress and bird flight behaviour are not decoded. Future heights
+on layered walking surfaces remain approximate.
+
+A map without native walker/citizen records or an animal extension creates one
+animal per animal placement, with birds starting 20 m above their marker.
+An explicit saved animal table, including an empty one, takes precedence.
+Targets, pauses, animation phases and per-animal random states survive saves,
+so reloading continues the same OpenCiM movements. Version 3 additionally
+appends a `u32` waypoint count and that many world-space `Vec3` values per
+animal, next waypoint last. Earlier versions remain readable. The route is
+finished before local roaming resumes; the local roaming radius does not limit
+the original route.
+
 ## Cell
 
 `i16` height, `u16` attributes. 256 height units are 3 m. Flat ground is 512, the water surface is -302.
@@ -96,6 +130,51 @@ Start of a vehicle record:
 
 A segment is `(1 + item index) << 8 | segment number in the tile`. Segments are numbered lane by lane: lanes with a lane
 change first, then by number of segments, then by name. The earlier candidate ordering resolves many links, but those links point rearwards. Comparing the stored adjacent-list endpoints to the original citizen targets showed movement towards the target in 920/1,015 records in Berlin, 1,331/1,442 in London and 1,070/1,248 in Helsinki. The linked train units also lie on the side of the offset-72 segment. OpenCiM now follows the contiguous forward entries in the recorded list, matches the adjacent rear tile, and measures distance along the resolved forward segment. This distance convention is verified by 417 linked pairs of vehicles sharing a segment, all with the leading unit at a greater distance than its follower. Only the unresolved remainder is searched on its own graph. Unresolved references are left for normal simulation.
+
+### Native walking route
+
+Checked from the data in 33,795 walker records across 32 installed maps.
+In each `0x07050200` record, offsets 36, 40 and 44 are the current target's
+integer x, height and z. Horizontal targets are quarter-cell centres:
+`(coordinate + 0.5) * cellSize / 4`; height uses `cellSize / 256` units.
+Offsets 48–56 hold the current centred world position; yaw is at offset 72.
+A motion word follows at 76, then child chunks beginning at 80.
+
+Child `0x07030100` has:
+
+| Offset | Type | Meaning |
+| --- | --- | --- |
+| 0 | `u32` | Expanded step count |
+| 4 | `u32` | Encoded nibble count |
+| 8 | `f32` | Original path cost, unused by import |
+| 12 | `u32` | Packed progress cursor |
+| 16 | `u32` | Original path flags, not interpreted |
+| 20 | bytes | Direction nibbles, low nibble first, padded to words |
+
+Codes 0–7 mean east, south, west, north, southeast, northeast, southwest
+and northwest. Each step is one quarter cell on each affected axis. Codes
+8–15 repeat the preceding direction 1–8 additional times. Decoding must match
+the expanded count. A repeat cannot precede the first direction.
+
+The next code index is `cursor / 8`. A nonzero remainder denotes a partially
+consumed repeat, with `8 - cursor % 8` steps left. That remainder must fit the
+repeat code. The current waypoint precedes the remaining decoded steps.
+Missing paths and negative origin coordinates use logical-trip recovery.
+All 31,922 nonempty path blocks match these count and cursor rules; 31,841
+have a usable current waypoint. Two original routes briefly leave the map's
+edge; a four-cell margin is accepted.
+
+The stream describes planar movement. The recorded first waypoint height is
+kept; subsequent heights use terrain interpolation, so exact bridge/layer
+continuity is still open. Original animation progress is not decoded.
+
+Retained native routes are appended to OpenCiM walking extension
+`0x4f435703` version 3 and stroller extension `0x4f435707` version 2. Each
+walking record appends an active flag (`u32`, 0 or 1), a waypoint count (`u32`)
+and world-space `Vec3` points with the next point last. The active flag also
+retains an exhausted walk pending its single arrival notification. Earlier
+walking/stroller extension versions remain readable. See the
+[validation report](../NATIVE-SAVE-VALIDATION.md) for scope and limits.
 
 ### Line
 
@@ -216,6 +295,9 @@ Measured on those records, or read in the engine where a function is quoted. Ope
   otherwise. OpenCiM does the same (`Citizens::opened`), counting with the game date in both clocks.
 - **Plans** (`FUN_100cbd50`, `FUN_100cbdf0`): three draws among work, shopping, leisure and government, with the chances of
   `setReasonProbability`. A reason drawn twice counts once. Without a job, work is never drawn.
+  The original setter (`FUN_100cc470`, checked on 23 December 2026) stores the four values directly. A draw out of
+  100 is compared with the cumulative first three values; the remaining range leads to government. The values
+  are not normalized by their sum, even when the script supplies a total above 100.
 - **Choice of a place** (`FUN_100ce5d0`): up to 32 random places, each taken with the chance `131072 / (131072 + d * d)`,
   `d` being the distance **from home** in cells. Half of the places 362 cells (1,086 m) away are refused.
 - **Jobs** (`FUN_100ce420`): the same draw among the work places still free. A place taken leaves the pool. Before each new
@@ -537,8 +619,8 @@ pieces left are San Francisco's express bridges, which mix `rexpress` and `rexpr
   ground over its middle pieces ("Too close to the surface" otherwise), a bridge must not go below the ground nor more
   than 0xa00 above it (`FUN_100ba2e0`).
 - **Demolishing**: as for the metro (`FUN_100fa330`). The neighbours lose the way to the piece taken: another piece takes
-  their place, or they go too when none fits. The editor's bulldozer (toolMode 0, `editor.script`) takes the roads and
-  railways of the city; the game's (toolMode 1, `game.script`) leaves them.
+  their place, or they go too when none fits. OpenCiM allows road removal in both modes. City railway tracks remain
+  editor-only. In game, removing an integrated tram track restores the street before the player can remove it.
 - *Assumed*: the elevated ramp's heights follow a simpler pass than the engine's.
 
 ### Bulldozer script rules
@@ -555,10 +637,15 @@ and `metro/ui/hoverinfo/hoverinfo.script`; native selection details are not esta
   objects cost one quarter of their price; player transport structures use the campaign's demolition
   percentage. The scripts handle payment, refunds, sounds and particles.
 
-OpenCiM integration tests cover protected roads in mode 1, road removal in mode 0, removal of a second
-road while the button stays held, and stopping that stroke on release. Editor building removal and
-road junction reconstruction have separate integration checks. Pixel-level selection parity with the
-original executable remains unverified.
+OpenCiM integration tests cover paid road removal in mode 1, editor removal in mode 0, removal of a second
+road while the button stays held, and stopping that stroke on release. They also cover editor building
+removal, junction reconstruction and the protection of served metro stations. Layout tests remove
+bridge and tunnel sections, railway tracks, alleys and several street widths.
+
+Before charging for a road or tram track, OpenCiM checks whether replacement tiles still offer
+a boarding site within two metres of each affected active stop. This prevents a neighbouring
+dead end from invalidating the stop. Traffic and building access are refreshed after street removal.
+Pixel-level selection parity with the original executable remains unverified.
 
 ## Boats
 

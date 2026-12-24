@@ -158,7 +158,7 @@ jobs:
           codesign --verify --deep --strict "$app"
           cp README.md LICENSE THIRD_PARTY.md COMPATIBILITY.md dist/
           mkdir -p dist/docs
-          cp -R docs/MODDING.md docs/formats dist/docs
+          cp -R docs/MODDING.md docs/CAMPAIGN-VALIDATION.md docs/NATIVE-SAVE-VALIDATION.md docs/RELEASE-1.0.0.md docs/formats dist/docs
           if [[ -f "docs/RELEASE-$version.md" ]]; then
             cp "docs/RELEASE-$version.md" dist/docs/
           fi
@@ -205,7 +205,7 @@ jobs:
           Copy-Item -Recurse content "$dir/content"
           Copy-Item README.md, LICENSE, THIRD_PARTY.md, COMPATIBILITY.md $dir
           New-Item -ItemType Directory -Force "$dir/docs" | Out-Null
-          Copy-Item -Recurse docs/MODDING.md, docs/formats "$dir/docs/"
+          Copy-Item -Recurse docs/MODDING.md, docs/CAMPAIGN-VALIDATION.md, docs/NATIVE-SAVE-VALIDATION.md, docs/RELEASE-1.0.0.md, docs/formats "$dir/docs/"
           if (Test-Path "docs/RELEASE-$version.md") {
             Copy-Item "docs/RELEASE-$version.md" "$dir/docs/"
           }
@@ -246,7 +246,7 @@ jobs:
           cp build/opencim build/opencim-cli README.md LICENSE THIRD_PARTY.md COMPATIBILITY.md "$dir/"
           cp -R content "$dir/content"
           mkdir -p "$dir/docs"
-          cp -R docs/MODDING.md docs/formats "$dir/docs"
+          cp -R docs/MODDING.md docs/CAMPAIGN-VALIDATION.md docs/NATIVE-SAVE-VALIDATION.md docs/RELEASE-1.0.0.md docs/formats "$dir/docs"
           if [[ -f "docs/RELEASE-$version.md" ]]; then
             cp "docs/RELEASE-$version.md" "$dir/docs/"
           fi

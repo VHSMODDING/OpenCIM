@@ -300,8 +300,11 @@ bool GridPlayer::apply() {
             const auto stop = std::dynamic_pointer_cast<GridStop>(done.added.front());
             built = grid->buildStop(done.site, *stop->planned, names.empty() ? std::string() : names.front().second);
         } else {
-            if (mode_ == kRemove) built = sim->demolish(done.thing);
-            else built = sim->buildMetro(done.metro);
+            if (mode_ == kRemove) {
+                const auto target = sim->standing(done.thing);
+                built = sim->demolish(done.thing);
+                if (built && target && isTramTrack(*target->def)) removedRails_ = true;
+            } else built = sim->buildMetro(done.metro);
             if (built) grid->changed(names);
         }
         if (!built) log::warning("tool: " + sim->refusal());
@@ -594,6 +597,13 @@ void GridPlayer::aimRename() {
 GridPlayer::Project GridPlayer::projectRemoval(Simulation::Thing thing) const {
     Project p;
     const auto grid = engine.grid();
+    // The game script charges before applyTool. Do not quote a road
+    // whose removal would destroy a stop in use on this or an adjacent tile.
+    if (const auto place = grid->simulation()->standing(thing); place && !place->def->stop) {
+        if (dragging_ && removedRails_ && isCarRoad(*place->def)) return p;
+        if ((isCarRoad(*place->def) || isTramTrack(*place->def)) &&
+            !grid->simulation()->planDemolition(thing).refusal.empty()) return p;
+    }
     p.thing = thing;
     for (const Simulation::Thing t : grid->simulation()->partsOf(thing))
         if (const auto o = grid->thing(t)) p.replaced.push_back(o);
@@ -605,8 +615,7 @@ void GridPlayer::aim(bool always) {
     const auto grid = engine.grid();
     if (!grid || !grid->simulation() || !grid->city()) return;
     if (mode_ == kRemove) {
-        // toolMode 0, the editor's bulldozer (editor.script), takes the roads and
-        // railways of the city too; the game's, toolMode 1 (game.script), leaves them.
+        // The editor can also take railway tracks and integrated streets directly.
         const Simulation::Thing thing =
             grid->pickThing(static_cast<float>(engine.mouseX()), static_cast<float>(engine.mouseY()), toolMode() == 0);
         if (always || thing != project_.thing) plan(projectRemoval(thing));
@@ -775,6 +784,7 @@ void GridPlayer::pressed(int button) {
     }
     dragging_ = true;
     if (mode_ == kRemove) {
+        removedRails_ = false;
         aim();
         if (!project_.empty()) in.fire(shared_from_this(), "onTryApplyTool");
         return;

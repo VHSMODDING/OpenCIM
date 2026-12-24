@@ -105,6 +105,13 @@ private:
     bool drawUiScene(int pixelsW, int pixelsH, float seconds);
     /// `frames:N` of --ui-actions: N frames of the game as the window runs them, timed, in the log.
     void measureFrames(int count, int w, int h);
+    /// The same played in real time, for the frame rate one gets.
+    void measurePace(int count, int w, int h);
+    /// Runs the game's interface and city for the time since the last frame,
+    /// or less at the fast speeds if the processor cannot follow. Returns the time lived.
+    double updateUi(double elapsed);
+    double updateSeconds_ = 0; ///< of work, the last time
+    double updateCost_ = 0; ///< seconds of work for a second lived at a fast speed, followed slowly
     /// A small 3D scene of the interface (the trams of the main menu), see UiRenderer::SceneDrawer.
     bool drawMenuScene(const ui::Viewport& viewport, int x, int y, int width, int height);
     /// The picture of a render target of the interface: the city as the
@@ -177,6 +184,7 @@ private:
 
     Camera camera_;
     RenderOptions render_;
+    WindowSettings windowSettings_;
     GraphicsSettings graphics_;
     int adaptiveScale_ = 100;
     double slowFrames_ = 0, fastFrames_ = 0;

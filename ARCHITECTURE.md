@@ -24,7 +24,7 @@ as the application. Each layer only uses the ones below it.
 | `src/vfs` | GS archives and the merged file tree |
 | `src/formats` | Parsers: images, meshes, materials, maps. Bytes in, plain structures out |
 | `src/game` | Meaning of the data: object catalogue, city assembly, citizen rules, light, map names, integrity check |
-| `src/sim` | What moves: road network, traffic, citizens, pedestrians, lines of every kind, metro and rails, the city's own trains, planes and boats, the company |
+| `src/sim` | What moves: road network, traffic, citizens, pedestrians, lines of every kind, metro and rails, the city's own trains, planes and boats, animals, the company |
 | `src/script` | Interpreter for the game's own script language: parser, compiler, values, state machines, built-in functions |
 | `src/ui` | The objects the game's scripts drive: controls, fonts, sounds, the grid and the player's tools, and OpenCiM's additions to the scripts |
 | `src/audio` | Mixer with fades and loops; produces samples, knows no sound card |
@@ -61,6 +61,7 @@ as the application. Each layer only uses the ones below it.
 5. `Transit` holds the stops, the lines, their vehicles and who waits or rides. It tells `Citizens` which line leads to a place, and
    `Traffic` where each bus goes next. A bus is a car that stays at the end of its route until it is sent on.
 6. `Pedestrians` finds ways over pavements and open ground. People wait at the kerb while a car is close.
+7. `Simulation::updateAnimals` advances local animal targets and pauses, retaining each animal's origin, animation phase and random state. `WalkCycle` reads the original walk/flight and idle clips; the renderer caches the clips separately. Maps without native animal records spawn animals at their animal markers. Ground animals finish their decoded native walking route before local roaming. Roaming and future heights on layered walking surfaces remain approximate; native animation progress and bird flight behaviour are not decoded.
 
 Steps last at most 0.05 s. The same seed always gives the same traffic. On loading, 125 s are simulated, as the game does.
 
@@ -87,5 +88,23 @@ Steps last at most 0.05 s. The same seed always gives the same traffic. On loadi
 
 Original saved game packages are read through the VFS and their citizen and vehicle states are imported by `Simulation`. OpenCiM's own saves are
 written by `Simulation::saveMap` (`GridMap::write`) and `writeGsArchive`, and read back through the `Vfs` like any map.
-Versioned grid extensions preserve ongoing journeys and simulation state. Full original-save interoperability and a stable modding interface
-remain on the [roadmap](ROADMAP.md).
+Versioned grid extensions preserve ongoing journeys and simulation state. The animal runtime extension
+(`0x4f43570c`, version 3) retains targets, pauses, animation phases, random states and remaining native
+walking waypoints. Versions 1 and 2 remain readable. Native citizen and stroller walking routes use
+walking extension version 3 and stroller extension version 2; earlier versions remain readable. See the [grid format notes](docs/formats/grid.md) for the layouts.
+
+Script exports preserve native `Vector` and `Quat` values through their `Object::source()` implementations,
+so saved scenario positions and rotations reload with their types.
+
+[Content API v1](docs/MODDING.md) defines the supported content contract. Full original-save interoperability
+and wider mod compatibility remain on the [roadmap](ROADMAP.md).
+
+## Campaign validation
+
+The installed-game tests use `tests/CampaignFixture.h` to start isolated objectives through the original
+interface and scripts. Construction costs, vehicle purchases, policies and loans follow the original
+script operations. `tests/test_campaign.cpp` covers legal continuous tram routes,
+mode-specific arrivals, monthly coverage and consecutive operating profits. Passenger
+objectives complete through actual arrival events. The
+[campaign tracker](docs/CAMPAIGN-VALIDATION.md) records all 49 completed targeted objective IDs and explains
+why these targeted tests do not establish complete chronological campaign coverage.

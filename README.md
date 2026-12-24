@@ -9,15 +9,33 @@ OpenCiM reimplements the game engine and loads the cities, vehicles, textures an
 <p align="center">
   <img src="https://img.shields.io/badge/macOS-Apple_Silicon-black?style=plastic&amp;logo=apple&amp;logoColor=white" alt="macOS Apple Silicon">
   <img src="https://img.shields.io/badge/Windows-10_%7C_11-0078D6?style=plastic&amp;logo=windows&amp;logoColor=white" alt="Windows 10 and 11">
-  <img src="https://img.shields.io/badge/engine-1.0.5-blue?style=plastic" alt="Engine version 1.0.5">
+  <img src="https://img.shields.io/badge/engine-1.0.6-blue?style=plastic" alt="Engine version 1.0.6">
 </p>
 
 <p align="center">
-  <strong>OpenCiM 1.0.5</strong><br>
+  <strong>OpenCiM 1.0.6</strong><br>
   <a href="https://github.com/VHSMODDING/OpenCIM/releases/latest"><strong>Download</strong></a> · <a href="#download-and-install">Install</a> · <a href="COMPATIBILITY.md">Compatibility notes</a>
 </p>
 
-> **OpenCiM engine 1.0.5.** The game runs in its own interface, driven by its scripts: menus, sandbox games, every kind of line (bus, tram, metro, boat, helicopter), the building tools, saving, scenarios and the campaign, and the map editor. Campaign integration tests complete 45 route objectives, eight line-count objectives, ten cash-balance objectives and additional fleet, modernization and company objectives, including Berlin’s final passenger-and-balance objective. Native saved citizen and vehicle states are partially supported. This is not a complete replacement for the original game yet. See [What works](#what-works) for the current limits.
+> **OpenCiM engine 1.0.6.** The game runs in its own interface, driven by its scripts: menus, sandbox games, every kind of line (bus, tram, metro, boat, helicopter), the building tools, saving, scenarios and the campaign, and the map editor. Campaign integration tests exercise route, fleet, company and passenger objectives, including Berlin’s final passenger-and-balance objective. Native saved citizen and vehicle states are partially supported. This is not a complete replacement for the original game yet. See [What works](#what-works) for the current limits.
+
+## Updates in 1.0.6
+
+Version 1.0.6 completes 51 route-objective instances in the general
+campaign test and all 49 objective IDs in the targeted validation list. The last
+16 now pass through actual service, passenger arrivals, coverage and operating
+profits. Full campaign progression, failure conditions and rewards remain open. See the [campaign validation tracker](docs/CAMPAIGN-VALIDATION.md)
+for the completed IDs and the scope of these tests.
+
+Animals use the original walk, flight and idle clips, roam locally and spawn at
+animal markers on maps without native animal records. OpenCiM saves preserve
+their movement and animation state. Ground animals first finish their imported native walking route. Native animal
+animation progress and bird flight behaviour remain unverified; subsequent
+roaming remains an OpenCiM approximation. Saved scenario vectors
+and rotations also retain their types when exported by the scripts. Original
+citizen and stroller walking routes now retain their quarter-cell waypoints
+and progress across OpenCiM saves; see the
+[native save validation report](docs/NATIVE-SAVE-VALIDATION.md) for the remaining limits.
 
 ## About this project
 
@@ -49,12 +67,12 @@ The [development journal](port-project.md) records the work as it progresses.
 
 | Platform | Release archive name | Status |
 |---|---|---|
-| macOS 15 Sequoia or later, Apple Silicon (M1 and later) | `OpenCiM-1.0.5-macOS-AppleSilicon.zip` | Tested on macOS Sequoia and an M1 Pro, with compatibility gaps |
-| Windows 10 and 11, 64-bit | `OpenCiM-1.0.5-Windows-x64.zip` | Cross-compiled on macOS, pending testing on Windows |
-| macOS 15 Sequoia or later, Intel | `OpenCiM-1.0.5-macOS-Intel.zip` | x86-64 build, tests and rendering verified under Rosetta |
-| Linux, SteamOS, Steam Deck | `OpenCiM-1.0.5-Linux-x64.tar.gz` | Linux build workflow configured; runtime verification pending |
+| macOS 15 Sequoia or later, Apple Silicon (M1 and later) | `OpenCiM-1.0.6-macOS-AppleSilicon.zip` | Tested on macOS Sequoia and an M1 Pro, with compatibility gaps |
+| Windows 10 and 11, 64-bit | `OpenCiM-1.0.6-Windows-x64.zip` | Cross-compiled on macOS, pending testing on Windows |
+| macOS 15 Sequoia or later, Intel | `OpenCiM-1.0.6-macOS-Intel.zip` | x86-64 build, tests and rendering verified under Rosetta |
+| Linux, SteamOS, Steam Deck | `OpenCiM-1.0.6-Linux-x64.tar.gz` | Linux build workflow configured; runtime verification pending |
 
-Version **1.0.0** introduces [Content API v1](docs/MODDING.md) and fixes the Berlin tram terminus slowdown. See [release validation](docs/RELEASE-1.0.0.md) and [COMPATIBILITY.md](COMPATIBILITY.md) for validation results and known differences from the original.
+Version **1.0.0** introduced [Content API v1](docs/MODDING.md) and fixes the Berlin tram terminus slowdown. See [release validation](docs/RELEASE-1.0.0.md) and [COMPATIBILITY.md](COMPATIBILITY.md) for validation results and known differences from the original.
 
 ## Requirements
 
@@ -83,6 +101,8 @@ Download the file for your system from the [latest release](https://github.com/V
 OpenCiM looks for the Steam installation of the game and asks for its folder when it cannot find it. The game's own interface opens automatically: start a sandbox game, a scenario or the campaign, or open the map editor from its menus.
 
 In the original interface, *Settings > General* offers, in three sections, the language and the optional free camera (Interface), day and night cycle, seasons and weather (World), and realistic capacities, boarding by every door, services traffic, the realistic city and realistic time, where a sandbox day follows hours, weekdays and holidays (Simulation). These additions are disabled by default and work with the installed Collection cities and vehicle packs.
+
+Confirm graphics changes with **OK** to apply them while playing. Full screen uses the desktop resolution. The selected window size applies in windowed mode. Changing the language updates the menus immediately, though existing panels may keep their previous text until reopened. Options marked *from the next city loaded* take effect when you load a city.
 
 With the day and night cycle, window lights follow household hours: many are lit in the evening, most go dark overnight, and they return around waking time before fading with daylight. Friday and Saturday nights end later, with later weekend mornings and rare residential parties whose windows slowly change between red, violet, yellow and green.
 
@@ -162,15 +182,16 @@ Trams can use the map's rails, and rails can be laid along roads. Metro tracks c
 | Metro | Saved map lines and new lines, track laying and station construction at the three levels, demolition, underground view |
 | Boats and helicopters | Docks, heliports, waterways, flights and lines |
 | Company finances | Calendar, ticket income, purchases, operating costs, loans, repairs and vehicle wear; partial implementation, with interface checks still needed |
-| Scenarios and campaign | Started from the game's menus with their briefing; cities grow with their timeline; every task starts and its condition is checked without a script error; 45 route objectives, eight line-count objectives, ten cash-balance objectives and additional fleet, modernization, wage, fare reduction, vehicle sale and Berlin final passenger-and-balance objectives have been completed in integration tests |
+| Scenarios and campaign | Started from the game’s menus with their briefing; cities grow with their timeline; all 194 tasks start and 173 initially offered objectives are checked without a script error. The general test completes 51 route-objective instances; targeted tests complete all 49 objective IDs in the initial validation list. Complete chronological campaign validation remains open: see the [tracker](docs/CAMPAIGN-VALIDATION.md) |
 | Map editor | New maps, buildings, props and markers, bulldozer, names, terrain, water, trees, roads, alleys, the railway, bridges, tunnels, the timeline and undo, saving, loading and playing a map |
 | Audio | Music, district and weather ambience, positional vehicle sounds, ticket payments and regional emergency sirens |
 | OpenCiM options | Off by default: free camera, day and night, seasons and weather, realistic capacities, boarding by every door, services traffic, realistic city and realistic time |
-| Original saved games | All 32 installed native saves load, with citizen identities, drivers, walkers, line vehicles and passengers. Direct tests restore all recorded private drivers, parked vehicles and autonomous trains, boats and aircraft. Full interoperability and native animal state remain incomplete |
+| Original saved games | All 32 installed native saves load, with citizen identities, drivers, walkers, line vehicles and passengers. Direct tests restore all recorded private drivers, parked vehicles and autonomous trains, boats and aircraft. Animal models, poses and bird altitude are imported; citizen and ground-animal native planar walking routes are retained, including across OpenCiM saves. Layered walking heights, bird flight behaviour, native animation progress and full interoperability remain incomplete: see the [save report](docs/NATIVE-SAVE-VALIDATION.md) |
+| Animals | Original walk, flight and idle clips, local roaming and spawning at animal markers; OpenCiM saves retain targets, pauses, animation phases and random states. Movement rules remain approximate |
 | Vehicles and ambience | Helicopter rotors animate from model metadata. Buildings with a configured loop emit spatial sound |
 | Remaining gaps | Building-specific sound events and full mod compatibility |
 
-OpenCiM's own saves retain the company, lines, operating hours, citizen identities and schedules, ongoing trips, parked vehicles, autonomous traffic, and service state through versioned extensions.
+OpenCiM's own saves retain the company, lines, operating hours, citizen identities and schedules, ongoing trips, parked vehicles, autonomous traffic, service state, animal roaming and animation state through versioned extensions.
 
 See [COMPATIBILITY.md](COMPATIBILITY.md) for detailed feature and platform status, known differences and tested add-ons, and [ROADMAP.md](ROADMAP.md) for the plan.
 
@@ -206,7 +227,7 @@ Read [ARCHITECTURE.md](ARCHITECTURE.md) for the engine structure, [docs/formats]
 ## Roadmap
 
 1. Verify graphics and controls on Windows, Linux, Steam Deck and Intel Macs.
-2. Exercise the remaining campaign objectives, failure conditions and rewards.
+2. Validate failure conditions, rewards, save resumption and complete chronological campaign progression beyond the [completed targeted objective list](docs/CAMPAIGN-VALIDATION.md).
 3. Expand native save coverage and verify vehicle lighting across more maps.
 4. Extend script compatibility while preserving Content API v1.
 

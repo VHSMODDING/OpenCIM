@@ -3,10 +3,10 @@
 
 namespace ocim {
 
-// Shared by the vertex and fragment stages: the same broad waves displace
+// Shared by the vertex and fragment stages: the same simulated waves displace
 // the mesh and tilt its reflected sky. The native normal maps supply detail.
 inline constexpr const char* kWaterSurface = R"glsl(
-uniform sampler2D uWaterState;
+uniform sampler2D uWaterState, uWaterExposure;
 uniform usampler2D uWaterKinds;
 uniform isampler2D uHeight;
 uniform usampler2D uAttributes;
@@ -18,28 +18,26 @@ uniform float uLevel;
 vec4 waterState(vec2 p) {
     return texture(uWaterState, (p / uWaterSpacing + 0.5) / vec2(textureSize(uWaterState, 0)));
 }
-vec3 broadWaterWaves(vec2 p) {
-    ivec2 size = textureSize(uHeight, 0);
-    vec2 g = p / uCellSize;
-    ivec2 c = ivec2(floor(g));
-    vec2 f = fract(g);
-    float h00 = float(texelFetch(uHeight, clamp(c, ivec2(0), size - 1), 0).r);
-    float h10 = float(texelFetch(uHeight, clamp(c + ivec2(1,0), ivec2(0), size - 1), 0).r);
-    float h01 = float(texelFetch(uHeight, clamp(c + ivec2(0,1), ivec2(0), size - 1), 0).r);
-    float h11 = float(texelFetch(uHeight, clamp(c + ivec2(1,1), ivec2(0), size - 1), 0).r);
-    float depth = max(0.0, (float(uWaterUnits) - mix(mix(h00,h10,f.x), mix(h01,h11,f.x), f.y)) * (3.0/256.0));
-    // A profile belongs to a whole connected water body.
-    uint kind = texelFetch(uWaterKinds, clamp(c, ivec2(0), textureSize(uWaterKinds,0)-1), 0).r;
-    float amplitude = kind == 2u ? 0.16 : (kind == 1u ? 0.025 : 0.045);
-    float wind = clamp(uWaterWind, 0.25, 2.5);
-    amplitude *= smoothstep(0.0, 2.5, depth) * wind;
-    vec2 d1 = vec2(0.85, 0.53), d2 = vec2(-0.38, 0.925);
-    float k1 = kind == 2u ? 0.12 : 0.25;
-    float k2 = 0.34;
-    float p1 = dot(p, d1) * k1 - uTime * sqrt(9.81 * k1);
-    float p2 = dot(p, d2) * k2 - uTime * sqrt(9.81 * k2) * 0.85;
-    return vec3(amplitude * (sin(p1) + 0.38 * sin(p2)),
-                amplitude * (cos(p1) * k1 * d1 + 0.38 * cos(p2) * k2 * d2));
+vec2 waterConditions(vec2 p) {
+    return texture(uWaterExposure, (p / uWaterSpacing + 0.5) / vec2(textureSize(uWaterExposure, 0))).rg;
+}
+
+// Longer waves on broad reaches. Sum travelling components directly so that
+// the slope and the displacement share phase even at different camera scales.
+vec3 swell(vec2 p, float openness, uint kind) {
+    if (openness <= 0.0) return vec3(0.0);
+    const vec2 wave[8] = vec2[8](
+        vec2(0.091, 0.042), vec2(0.119, -0.021), vec2(0.102, 0.109), vec2(0.173, 0.023),
+        vec2(0.147, 0.142), vec2(0.233, -0.066), vec2(0.256, 0.121), vec2(0.189, 0.269));
+    vec3 result = vec3(0.0);
+    for (int i = 0; i < 8; ++i) {
+        vec2 k = wave[i];
+        float f = length(k);
+        float phase = dot(k, p) - uTime * sqrt(9.81 * f) + float(i*i+1) * 2.173;
+        result += vec3(sin(phase), k * cos(phase)) / f;
+    }
+    float strength = kind == 2u ? 0.016 : (kind == 1u ? 0.003 : 0.009);
+    return result * (strength * openness * sqrt(clamp(uWaterWind, 0.0, 3.5)));
 }
 )glsl";
 

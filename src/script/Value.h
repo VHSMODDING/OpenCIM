@@ -124,6 +124,8 @@ public:
         (void)result;
         return false;
     }
+    /// Script representation for engine value objects retained in saves.
+    virtual std::string source() const { return "null"; }
     /// `delete`: the engine object goes away.
     virtual void destroy() { destroyed = true; }
 

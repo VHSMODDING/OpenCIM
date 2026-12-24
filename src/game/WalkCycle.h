@@ -14,10 +14,11 @@ struct WalkCycle {
     ObjectMesh mesh;
     std::vector<std::vector<Vertex>> frames; ///< kFrames sets of vertices for mesh
     float seconds = 1;                       ///< length of one cycle
+    std::string animation = "walk";           ///< distinguishes cycles sharing a mesh
 
-    /// Reads the skeleton and the "walk" animation named by the character's
-    /// script. Throws FormatError when one is missing.
-    static WalkCycle load(const Vfs& vfs, const std::string& meshPath);
+    /// Reads the skeleton and named animation from the model's script.
+    /// Throws FormatError when one is missing.
+    static WalkCycle load(const Vfs& vfs, const std::string& meshPath, const std::string& animationName = "walk");
 };
 
 /// Moves vertices from the skeleton's rest pose to another pose.

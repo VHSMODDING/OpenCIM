@@ -5,6 +5,7 @@
 #include "formats/Bmp.h"
 
 #include "script/Interpreter.h"
+#include "script/Library.h"
 #include "ui/UiEngine.h"
 
 #include <cmath>
@@ -49,6 +50,17 @@ Vec3 vectorOf(const Value& v) {
 }
 
 Value makeVector(Vec3 v) { return Value(std::static_pointer_cast<script::Object>(std::make_shared<Vector>(v))); }
+
+std::string Vector::source() const {
+    return "vector(" + script::toSource(Value(static_cast<double>(v.x))) + ", " +
+        script::toSource(Value(static_cast<double>(v.y))) + ", " + script::toSource(Value(static_cast<double>(v.z))) + ")";
+}
+
+std::string Quat::source() const {
+    return "quat(" + script::toSource(Value(static_cast<double>(x))) + ", " +
+        script::toSource(Value(static_cast<double>(y))) + ", " + script::toSource(Value(static_cast<double>(z))) + ", " +
+        script::toSource(Value(static_cast<double>(w))) + ")";
+}
 
 Value Vector::get(Interpreter& in, const std::string& name) {
     if (name == "x") return Value(static_cast<double>(v.x));

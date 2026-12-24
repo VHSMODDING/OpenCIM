@@ -353,6 +353,8 @@ public:
     /// go as well when no piece fits. Nothing is paid here. Refused while a
     /// line uses a stop that would go.
     bool demolish(Thing thing);
+    /// Check a map object before the hover script charges for removal.
+    MetroLayout::Plan planDemolition(Thing thing) const;
     /// Places of stops that became others when rails were replaced, since the last call: before and after.
     std::vector<std::pair<std::uint32_t, std::uint32_t>> takeMovedStops() { return std::exchange(movedStops_, {}); }
     /// Marks in the city the ground covered and uncovered by what was built and demolished.
@@ -627,6 +629,13 @@ private:
     Happened happened_;
     std::unordered_map<std::uint32_t, std::uint32_t> stopItems_; ///< stops of the map, by site
     std::vector<Agent> agents_;
+    struct Animal {
+        GridMap::NativeWalker state;
+        std::uint16_t walk=0, idle=0;
+        bool flying=false;
+    };
+    std::vector<Animal> animals_;
+    void updateAnimals(float seconds);
     std::vector<Firefighter> firefighters_;
     std::vector<VehicleSound> vehicleSounds_;
     std::vector<std::uint32_t> audibleBuildings_;

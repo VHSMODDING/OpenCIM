@@ -3,6 +3,7 @@
 
 #include "core/Log.h"
 #include "formats/Bmp.h"
+#include "game/TramRoads.h"
 #include "game/VehicleCapacity.h"
 #include "game/RealisticCity.h"
 #include "game/Weather.h"
@@ -1140,12 +1141,14 @@ std::optional<Vec3> Grid::atHeight(float x, float y, float height) const {
     return t > 0 && t < 3000 ? std::optional(eye + *ray * t) : std::nullopt;
 }
 
-/// The roads and railways of a city, which the player cannot demolish.
-static bool cityWay(const ObjectDef& def) {
-    return isCarRoad(def) || def.type == "GRID_ITEM_SINGLE_TRACK" || def.type == "GRID_ITEM_DOUBLE_TRACK" || def.type.ends_with("_RAMP");
+// Keep the supporting street out of the way until its reserved tram
+// track has been removed. City railways remain editor-only.
+static bool editorOnlyWay(const ObjectDef& def) {
+    return (isCarRoad(def) && isTramRoad(def.variation)) ||
+           def.type == "GRID_ITEM_SINGLE_TRACK" || def.type == "GRID_ITEM_DOUBLE_TRACK";
 }
 
-Simulation::Thing Grid::pickThing(float x, float y, bool ways) const {
+Simulation::Thing Grid::pickThing(float x, float y, bool allWays) const {
     const auto ray = sight(x, y);
     if (!ray || !sim_) return Simulation::kNothing;
     const Vec3 eye = projection()->eye;
@@ -1187,15 +1190,15 @@ Simulation::Thing Grid::pickThing(float x, float y, bool ways) const {
         }
     };
     for (const Placement& p : city_->placements)
-        if ((ways || !cityWay(*p.def)) && sim_->standing(p.item)) consider(p.item, p);
+        if ((allWays || !editorOnlyWay(*p.def)) && sim_->standing(p.item)) consider(p.item, p);
     for (const Simulation::Thing t : sim_->builtThings())
-        if (const auto p = sim_->standing(t); p && (ways || !cityWay(*p->def))) consider(t, *p); // roads of the timeline as those of the map
+        if (const auto p = sim_->standing(t); p && (allWays || !editorOnlyWay(*p->def))) consider(t, *p); // roads of the timeline as those of the map
     for (const auto& s : stops_)
         if (const Simulation::Thing t = sim_->thingOf(s->site); t == (Simulation::kStopThing | s->site))
             if (const auto p = sim_->standing(t)) consider(t, *p);
     // The pillar of a bridge stands for the bridge.
     const auto whole = sim_->standing(sim_->wholeOf(best, true));
-    return whole && (ways || !cityWay(*whole->def)) ? sim_->wholeOf(best, true) : Simulation::kNothing;
+    return whole && (allWays || !editorOnlyWay(*whole->def)) ? sim_->wholeOf(best, true) : Simulation::kNothing;
 }
 
 std::optional<Vec3> Grid::pickUnderground(float x, float y) const {

@@ -5,6 +5,11 @@ A version is done when its features have been tested with the real game files.
 The [1.0.0 engine build](docs/RELEASE-1.0.0.md) includes [Content API v1](docs/MODDING.md).
 The [stabilisation log](docs/STABILIZATION.md) tracks remaining compatibility checks.
 
+Current development work after **1.0.5** completes all 49 objective IDs in the
+initial targeted list, including the last 16 previously open. The
+[campaign tracker](docs/CAMPAIGN-VALIDATION.md) records these validations. These isolated tests do not close
+full campaign progression, failure, reward or save-resumption coverage.
+
 - [x] **0.0.1 Foundation**: build system, game detection, archives, log, tests
 - [x] **0.0.2 Asset Explorer**: format parsers, file explorer, city viewer, command-line tool
 - [ ] **0.1 First City**: faithful look
@@ -42,14 +47,15 @@ The [stabilisation log](docs/STABILIZATION.md) tracks remaining compatibility ch
   - [x] Single scenarios and the campaign start from the game's menus
   - [x] A finished scenario leads to the next one of the campaign (Berlin final objective reached through gameplay, saved, resumed and followed by scenario 2)
   - [x] The city grows with its timeline (`.timeline`) at the start and during the game
-  - [ ] Every objective of the scenarios checked by playing: each task starts and its condition is checked without a script error; Berlin transport, interconnected lines, modernization, fleet petitions and the final passenger-and-cash objective completed; scenario 4 wage and vehicle-sale objectives completed; 45 pure road-route objectives and eight line-count objective instances also fulfilled by building lines; ten cash-balance objectives fulfilled with company funds and bank loans; three additional model-specific fleet petitions fulfilled through the original shop and calendar; Vienna student-arrival objective fulfilled with ten actual arrivals; Vienna scenario 9 and Berlin scenario 12 fare-reduction objectives and scenario 12 wage-rise objective completed through the original company policy panel; other objectives still need gameplay verification
-  - [ ] Original saved games with their passengers, citizens and vehicles under way: all 32 installed native save packages load via the game menu; direct import restores 25,661/25,661 driving-state records (25,631 moving, 30 parked arrivals), 16,411/16,411 parked vehicles, 407/407 trains, 301/301 boats and 51/51 aircraft; native ownership, parking, car-access walks, water routes, dynamic flight geometry and both native helicopters supported; all recorded autonomous train and aircraft route references matched; complete interoperability remains open
+  - [ ] Every scenario objective checked through gameplay: all 194 tasks start and 173 initially offered objectives are checked without script errors; the general test completes 51 route-objective instances, seven general line-count instances, one additional mode-specific line-count objective and ten cash-balance objectives. Targeted tests complete all 49 objective IDs in the initial validation list, including metro construction, fleet renewal, upgraded shelters, reputation and actual destination arrivals. The [initial targeted list](docs/CAMPAIGN-VALIDATION.md) is closed; complete chronological campaign validation remains open.
+  - [ ] Original saved games with their passengers, citizens and vehicles under way: all 32 installed native save packages load via the game menu; direct import restores 25,661/25,661 driving-state records (25,631 moving, 30 parked arrivals), 16,411/16,411 parked vehicles, 407/407 trains, 301/301 boats and 51/51 aircraft; native ownership, parking, car-access walks, water routes, dynamic flight geometry and both native helicopters supported; all recorded autonomous train and aircraft route references matched; animal models, poses and bird altitude imported, and scenario vectors/rotations retain their script types; native planar walking routes and their repeat cursors imported and retained in OpenCiM saves; layered walking heights, bird flight behaviour, native animation progress and complete interoperability remain open
   - [x] Map editor (`editor.script`)
     - [x] Stage 1: new map, buildings, props and markers (with their turns and "b" models), bulldozer, renaming, saving (`.grid`, `.dds`, `.scenario`), loading, save and play
     - [x] Stage 2: terrain, water, pavements, fields, ruins, trees
     - [x] Stage 3: roads, alleys, bridges, tunnels, railways and the network
     - [x] Stage 4: timeline (actions dated by the time bar) and undo
 - [ ] **0.9 Living city**: the citizens as the player sees and follows them
+  - [x] Animal walk/flight and idle clips, local roaming, marker spawning and saved runtime state; movement rules remain approximate
   - [x] Persistent citizen identities, household and job assignments, schedules and ongoing journeys in OpenCiM saves
   - [x] Clicking a walker or a car opens the secondary view on its citizen (portrait, name, home, work, destination, way of travel, pins, camera following), as in the original
   - [x] Realistic time without endless jams: trips seen at most an hour and a half of the day, drivers leave a car after standing a minute, departures for work count the trip, evening outings spread out

@@ -112,8 +112,15 @@ struct GridMap {
         std::string model;
         Vec3 position;
         float yaw=0; ///< original angle, converted to OpenCiM orientation
+        Vec3 origin={}, target={};
+        float pause=0, phase=0;
+        std::uint64_t random=1;
+        bool runtime=false, moving=false;
+        std::vector<Vec3> route = {}; ///< remaining native quarter-cell waypoints, next at the back
     };
     std::vector<NativeWalker> nativeWalkers;
+    /// Animal poses retained independently of the citizen pavement network.
+    std::optional<std::vector<NativeWalker>> animals;
     std::uint32_t citizenDrivers = 0;
     std::uint32_t citizens = 0; ///< population of a saved game, 0 on plain maps
 

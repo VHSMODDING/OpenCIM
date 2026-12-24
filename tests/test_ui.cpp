@@ -8,12 +8,34 @@
 #include "ui/UiEngine.h"
 #include "ui/DisplayCutout.h"
 #include "ui/UpdateCheck.h"
+#include "ui/Scene.h"
+#include "script/Library.h"
 
 #include <doctest/doctest.h>
 #include <fstream>
 
 using namespace ocim;
 using namespace ocim::ui;
+
+TEST_CASE("scenario positions and rotations survive script export") {
+    Vfs vfs;
+    UiEngine engine(vfs, {});
+    auto& in = engine.interpreter();
+    installScene(engine);
+    const auto value = in.evaluate("return map [\"targetPos0\", vector(123.25, -4.5, 987.125), \"rotation\", quat(0.1, 0.2, 0.3, 0.4)];", "before-export", nullptr);
+    const auto source = script::toSource(value);
+    const auto restored = in.evaluate("return " + source + ";", "after-export", nullptr).map();
+    REQUIRE(restored);
+    const auto point = vectorOf(restored->at("targetPos0"));
+    CHECK(point.x == 123.25f);
+    CHECK(point.y == -4.5f);
+    CHECK(point.z == 987.125f);
+    const auto rotation = std::dynamic_pointer_cast<Quat>(restored->at("rotation").object());
+    REQUIRE(rotation);
+    CHECK(rotation->x == doctest::Approx(0.1f));
+    CHECK(rotation->w == doctest::Approx(0.4f));
+    CHECK(in.errors().empty());
+}
 
 TEST_CASE("the top HUD splits around the notch on its original single row") {
     Vfs vfs;
@@ -229,6 +251,15 @@ TEST_CASE("a graph keeps its newest values and scales to them") {
     g.call(in, "reset", {}, r);
     CHECK(g.drawing().lines.empty());
     CHECK(g.get(in, "maxValue").toFloat() == doctest::Approx(0));
+}
+
+TEST_CASE("window settings follow the saved display mode and ignore unrelated changes") {
+    const auto window = WindowSettings::fromScript("$fullscreen = false;\r\n$screenwidth = 1280;\n$screenheight = 800;");
+    CHECK_FALSE(window.fullscreen);
+    CHECK(window.width == 1280);
+    CHECK(window.height == 800);
+    CHECK(WindowSettings::fromScript("$screenwidth = 0;\n$screenheight = 0;\n$vsync = false;") == WindowSettings{});
+    CHECK(WindowSettings::fromScript("$fullscreen = 0;\n$screenwidth = 1280;\n$screenheight = 800;\n$volume = 0.5;") == window);
 }
 
 TEST_CASE("graphics settings are read from the game's settings file and written back") {

@@ -52,6 +52,17 @@ void write(std::string& text, std::string_view name, const std::string& value) {
 
 } // namespace
 
+WindowSettings WindowSettings::fromScript(std::string_view script) {
+    WindowSettings window;
+    if (const auto v = valueOf(script, "fullscreen")) window.fullscreen = *v != "false" && *v != "0";
+    // Zero means the game has not selected a resolution yet.
+    if (const auto v = valueOf(script, "screenwidth"); v && std::atoi(v->c_str()) > 0)
+        window.width = std::max(320, std::atoi(v->c_str()));
+    if (const auto v = valueOf(script, "screenheight"); v && std::atoi(v->c_str()) > 0)
+        window.height = std::max(240, std::atoi(v->c_str()));
+    return window;
+}
+
 void GraphicsSettings::read(std::string_view script) {
     const auto number = [&](const char* name, int& out, int low, int high) {
         if (const auto v = valueOf(script, name); v && !v->empty()) out = std::clamp(static_cast<int>(std::strtod(v->c_str(), nullptr)), low, high);

@@ -120,7 +120,9 @@ function setAgentDistance() {
 
 )script";
 
-constexpr std::string_view kSave = R"($settings.$lightModels = $lightModels;
+// CityRenderer, TextureCache and the SDL window consume the saved settings live.
+constexpr std::string_view kSave = R"($requireRestart = false;
+  $settings.$lightModels = $lightModels;
   $settings.$renderScale = $renderScale;
   $settings.$adaptiveResolution = $adaptiveResolution;
   $settings.$agentDistance = $agentDistance;

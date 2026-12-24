@@ -14,6 +14,7 @@ class Vector : public script::Object {
 public:
     explicit Vector(Vec3 v = {}) : v(v) {}
     std::string className() const override { return "Vector"; }
+    std::string source() const override;
     Value get(script::Interpreter& in, const std::string& name) override;
     void set(script::Interpreter& in, const std::string& name, const Value& value) override;
     bool operate(char op, const Value& other, bool left, Value& result) override;
@@ -24,6 +25,7 @@ public:
 class Quat : public script::Object {
 public:
     std::string className() const override { return "Quat"; }
+    std::string source() const override;
     Value get(script::Interpreter& in, const std::string& name) override;
     /// quat * quat composes the rotations (the right one first), quat * vector
     /// turns the vector.

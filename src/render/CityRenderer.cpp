@@ -13,6 +13,7 @@
 #include "game/WalkCycle.h"
 
 #include <cstddef>
+#include <cmath>
 #include <iterator>
 #include <limits>
 #include <map>
@@ -1481,26 +1482,23 @@ void main() {
     int vertex = gl_VertexID % 6;
     const vec2 corners[6] = vec2[6](vec2(0,0), vec2(0,1), vec2(1,0), vec2(1,0), vec2(0,1), vec2(1,1));
     vec2 p = min((vec2(tile % int(uWaterGrid.x), tile / int(uWaterGrid.x)) + corners[vertex]) * (uWaterSpacing * 2.0), uSize);
-    float displacement = broadWaterWaves(p).x + waterState(p).r;
+    ivec2 cell = clamp(ivec2(p / uCellSize), ivec2(0), textureSize(uWaterKinds, 0) - 1);
+    float displacement = waterState(p).r + swell(p, waterConditions(p).g, texelFetch(uWaterKinds, cell, 0).r).x;
     vPosition = vec3(p.x, uLevel + displacement, p.y);
     gl_Position = uViewProjection * vec4(vPosition, 1.0);
 }
 )";
 
-// The original's water (metro/shaders/water/water.vertex and .fragment, the
-// engine's waterMaterial in metro/scripts/engine.script: water-n and water-n2,
-// the sky map textures/envmap.dds, ambient and diffuse 0xAA0C1010, specular
-// 0x606060, glossiness 128, reflection 0.2). Its alpha is the depth below the
-// surface: (water level - ground) / 4 height units a step out of 255, twice
-// (GSystem.dll createWaterVertex, after Pfahli's OpenCiM docs/renderer/terrain.md
-// section 7); so the bed shows through near the bank, with foam. OpenCiM's
-// own: persistent surface waves, rain rings, the sky dimmed at night and an
-// optional reflection of the city.
+// Native normal textures, environment map and muted body palette. OpenCiM's
+// material combines decoded normal slopes, filtered ripples, depth-dependent
+// density and grazing reflections with the persistent simulated wave field.
+// The depth scale still follows the native vertex alpha (255 steps of four
+// terrain height units); optional planar reflections reuse the city render.
 constexpr const char* kWaterFragment = R"(
 in vec3 vPosition;
 out vec4 oColor;
 uniform sampler2D uWaves;   // water-n
-uniform sampler2D uWaves2;  // water-n2
+uniform sampler2D uWaves2;  // signed spectral slopes
 uniform samplerCube uSkyMap; // textures/envmap.dds
 uniform sampler2D uReflection;
 uniform mat4 uReflectionProjection;
@@ -1526,60 +1524,93 @@ void main() {
     vec2 f = g - vec2(c);
     float depth = mix(mix(depthAt(c), depthAt(c + ivec2(1, 0)), f.x), mix(depthAt(c + ivec2(0, 1)), depthAt(c + ivec2(1, 1)), f.x), f.y);
     if (depth <= 0.0) discard;
-    float wave = sin(vPosition.x * (3.14159 / 8.0) + uTime * 2.30097118) * sin(vPosition.z * (3.14159 / 8.0) + uTime * 1.30081570) * 0.25;
-    float vertexAlpha = 2.0 * depth * (1.0 + wave * 0.1);
-
+    float depthMetres = depth * (255.0 * 4.0 * 3.0 / 256.0);
     uint kind = texelFetch(uWaterKinds, cell, 0).r;
-    float drift = uTime * (kind == 1u ? 0.45 : (kind == 2u ? 1.1 : 0.9));
-    vec2 uv = vPosition.xz * 0.5; // 1.5 a cell
-    vec4 n1 = texture(uWaves, vec2(uv.x + drift * 0.314814815, uv.y + drift) * 0.052734375) - 0.5;
-    vec4 n2 = texture(uWaves2, vec2(uv.x - drift * 0.406250000, uv.y - drift * 0.718750000) * 0.031250000) - 0.5;
-    vec4 n3 = texture(uWaves, vec2(uv.x - drift * 0.532608696, uv.y + drift) * 0.089843750) - 0.5;
-    vec4 n4 = texture(uWaves2, vec2(uv.x + drift * 0.291666667, uv.y - drift * 1.097222222) * 0.070312500) - 0.5;
-    vec4 m = n1 * n2 + n3 * n4;
-    // Its tangent frame: x along x, y along -z, z up.
-    vec3 normal = normalize(vec3(m.x, m.z, -m.y));
-    normal = normalize(mix(vec3(0, 1, 0), normal, kind == 1u ? 0.45 : (kind == 2u ? 1.0 : 0.85)));
+    float lake = kind == 1u ? 1.0 : 0.0;
+    float sea = kind == 2u ? 1.0 : 0.0;
+    vec2 p = vPosition.xz;
+    float footprint = max(length(dFdx(p)), length(dFdy(p)));
+    float fineFade = 1.0 - smoothstep(0.12, 0.85, footprint);
+    vec2 conditions = waterConditions(p);
+    float openness = conditions.g;
+    float exposure = mix(conditions.r, 1.0, openness);
+    vec3 longWave = swell(p, openness, kind);
+    float wind = clamp(uWaterWind, 0.0, 3.5);
+    float ripple = sqrt(wind * exposure) * smoothstep(0.0, 0.6, depthMetres);
+    // Use the mip-filtered slopes directly. Independent scales and rotations
+    // break up long specular bands without warping the sampling coordinates.
+    mat2 turn = mat2(0.8, -0.6, 0.6, 0.8);
+    mat2 crossWind = mat2(0.96, 0.28, -0.28, 0.96);
+    vec2 a = texture(uWaves2, (turn * p - vec2(2.1, 0.0) * uTime) / 62.0).rg;
+    vec2 b = texture(uWaves2, (crossWind * p - vec2(1.35, 0.0) * uTime) / 27.0).rg;
+    vec2 fine = texture(uWaves, p / 12.0 - uTime * vec2(0.011, 0.006)).xy * 2.0 - 1.0;
+    vec2 shortWaves = texture(uWaves2, (p - vec2(0.82, 0.24) * uTime) / 15.7).rg;
+    vec2 detail = transpose(turn) * a + transpose(crossWind) * b * 0.85 + shortWaves * 0.55 + fine * fineFade;
+    detail *= (0.036 + 0.016 * openness + sea * 0.012 - lake * 0.013) * ripple;
 
-    vec4 state = waterState(vPosition.xz);
-    vec3 broad = broadWaterWaves(vPosition.xz);
-    vec2 slope = rainRipples(vPosition) * 1.4 - broad.yz - state.gb;
-    float foam = state.a * (0.45 + 0.55 * valueNoise(vPosition.xz * 1.7));
-    // Keep the original material, but let the simulated surface orient it.
-    normal = normalize(normal + vec3(slope.x, 0.0, slope.y));
-
+    vec4 state = waterState(p);
+    vec2 slope = rainRipples(vPosition) * 1.4 - state.gb - longWave.yz;
+    vec3 normal = normalize(vec3(detail.x + slope.x, 1.0, detail.y + slope.y));
     vec3 view = normalize(vPosition - uEye); // from the eye
     vec3 toSun = normalize(uToSun);
-    float shadow = sunlight(vPosition, vec3(0.0, 1.0, 0.0));
-    // The material against the usual 0x80 of OpenCiM's light.
-    vec3 material = vec3(0x0C, 0x10, 0x10) / 128.0;
+    float shadow = sunlight(vPosition + vec3(normal.x, 0.0, normal.z) * 2.5, vec3(0.0, 1.0, 0.0));
+    float facing = clamp(dot(normal, -view), 0.0, 1.0);
+    // Keep the native grey-green body colour. Depth changes its density;
+    // the sky supplies the blue, rather than a saturated turquoise tint.
+    vec3 material = mix(vec3(0.135, 0.205, 0.18), vec3(0.075, 0.126, 0.122),
+                        1.0 - exp(-depthMetres * 0.45));
+    material = mix(material, vec3(0.045, 0.155, 0.195), openness);
     vec3 diffuse = max(0.0, dot(normal, toSun)) * uSunColor * material * (0.2 + 0.8 * shadow);
-    vec3 specular = uSunColor * (float(0x60) / 128.0) * pow(max(0.0, dot(normalize(reflect(toSun, normal)), view)), 128.0) * shadow;
-    float r = 0.2 * (2.0 + dot(normal, view) * 1.4);
+    // Filter the sun glint and roll off highlights before bloom.
+    float normalVariance = dot(dFdx(normal), dFdx(normal)) + dot(dFdy(normal), dFdy(normal));
+    float rough = mix(0.085, 0.065, lake) + sea * 0.025;
+    float a2 = rough * rough + min(normalVariance * 0.15, 0.006);
+    vec3 halfVector = normalize(toSun - view);
+    float nh = max(dot(normal, halfVector), 0.0);
+    float nl = max(dot(normal, toSun), 0.0);
+    float hv = max(dot(halfVector, -view), 0.0);
+    float distributionDenom = 1.0 + nh * nh * (a2 - 1.0);
+    float distribution = a2 / (3.141593 * distributionDenom * distributionDenom);
+    float visibilityK = (rough + 1.0) * (rough + 1.0) * 0.125;
+    float visibility = facing / max(facing * (1.0 - visibilityK) + visibilityK, 0.001) *
+                       nl / max(nl * (1.0 - visibilityK) + visibilityK, 0.001);
+    float sunFresnel = 0.02 + 0.98 * pow(1.0 - hv, 5.0);
+    float glint = sunFresnel * distribution * visibility / max(4.0 * facing, 0.05);
+    vec3 specular = uSunColor * (glint / (1.0 + 5.0 * glint)) * shadow;
+    float fresnel = pow(1.0 - facing, 5.0);
+    float r = 0.025 + 0.775 * fresnel + 0.10 * pow(1.0 - facing, 2.0);
     vec3 reflected = reflect(view, normal);
-    // A little roughness suppresses sharp edges in the baked environment.
-    vec3 sky = textureLod(uSkyMap, reflected, 2.0).rgb * (1.0 - 0.85 * uDarkness);
-    if (uLiveSky) {
-        // The original cube contains a fixed sunny city and a bright sun.
-        // Reflect the displayed sky during rain and the night cycle instead.
-        sky = atmosphericSky(reflected, false);
-    }
+    float roughness = mix(3.8, 2.5, lake) + sea * 0.5 + (1.0 - fineFade) * 0.5;
+    vec3 sky = textureLod(uSkyMap, reflected, roughness).rgb * (1.0 - 0.85 * uDarkness);
+    // The sun already has a specular term. Limit a second highlight from the sky.
+    if (uLiveSky) sky = min(atmosphericSky(reflected, false), vec3(1.0));
     if (uHasReflection) {
         vec4 projected = uReflectionProjection * vec4(vPosition, 1.0);
-        vec2 reflectionUv = projected.xy / max(projected.w, 0.0001) * 0.5 + 0.5 + normal.xz * 0.004;
-        if (projected.w > 0.0 && all(greaterThan(reflectionUv, vec2(0.002))) && all(lessThan(reflectionUv, vec2(0.998))))
-            sky = mix(sky, texture(uReflection, reflectionUv).rgb, 0.8);
+        vec2 reflectionUv = projected.xy / max(projected.w, 0.0001) * 0.5 + 0.5 + normal.xz * 0.055;
+        vec2 blur = vec2(0.0007, 0.0004) * (1.0 - lake * 0.55);
+        if (projected.w > 0.0 && all(greaterThan(reflectionUv, vec2(0.003))) && all(lessThan(reflectionUv, vec2(0.997)))) {
+            vec3 scene = texture(uReflection, reflectionUv).rgb * 0.5 +
+                         texture(uReflection, reflectionUv + blur).rgb * 0.25 +
+                         texture(uReflection, reflectionUv - blur).rgb * 0.25;
+            sky = mix(sky, scene, 0.8);
+        }
     }
-    vec3 ref = sky * r * (0.5 + 0.5 * shadow);
-    vec3 color = uAmbient * material + diffuse + specular + ref;
-    float alpha = (float(0xAA) / 255.0 + r) * vertexAlpha;
-    // Foam where it is shallow.
-    float clear = clamp(float(0xAA) / 255.0 * vertexAlpha * 8.0 - m.z * 8.0 + 2.0, 0.3, 1.0);
-    vec3 foamColor = vec3(0.55, 0.55, 0.60) * (1.0 - 0.75 * uDarkness);
-    color = mix(foamColor, color, clear);
-    alpha = mix(vertexAlpha * vertexAlpha * 4.0, alpha, clear);
-    color = mix(color, foamColor * 1.1, clamp(foam * 1.8, 0.0, 0.45));
-    alpha = max(alpha, clamp(foam * 1.8, 0.0, 0.45));
+    vec3 body = uAmbient * material + diffuse;
+    // The scene and reflected image use display colours. Blend their
+    // approximate linear intensities so dark water still picks up the sky.
+    vec3 color = sqrt(mix(body * body, sky * sky, r)) + specular;
+    float alpha = clamp(1.0 - exp(-depthMetres * 0.62) + fresnel * 0.3, 0.0, 1.0);
+    // Broken foam follows shallow wave crests, instead of a continuous grey
+    // band at every quay. Hull foam keeps the simulation's persistent coverage.
+    float grain = valueNoise(p * 1.3 - uTime * vec2(0.04, 0.025));
+    float shallow = smoothstep(0.03, 0.22, depthMetres) * (1.0 - smoothstep(0.45, 1.4, depthMetres));
+    float crest = smoothstep(0.025, 0.11, state.r + longWave.x);
+    float shoreFoam = shallow * crest * smoothstep(0.38, 0.72, grain) * (0.035 + sea * 0.22);
+    float foam = clamp(state.a * mix(0.15, 0.70, smoothstep(0.25, 0.8, grain)) + shoreFoam, 0.0, 0.65);
+    vec3 foamLight = uAmbient * 0.65 + uSunColor * (0.25 + 0.20 * shadow);
+    vec3 foamColor = vec3(0.62, 0.64, 0.63) * foamLight;
+    color = mix(color, foamColor, foam);
+    alpha = max(alpha, foam * 0.85);
     float fog = fogFactor(vPosition);
     oColor = vec4(mix(color, uFogColor, fog), clamp(alpha, 0.0, 1.0));
 }
@@ -2024,6 +2055,41 @@ GLuint mapTexture(GLint internalFormat, GLenum format, GLenum type, std::uint32_
     return id;
 }
 
+// Periodic slope texture built once from a directional wave spectrum.
+// Integer wave vectors give seamless edges. Random phases break up crests.
+GLuint rippleTexture() {
+    constexpr int size = 256;
+    static const auto slopes = [] {
+        std::vector<std::array<float, 2>> field(size * size);
+        std::array<float, size> cosine{};
+        for (int i = 0; i < size; ++i) cosine[i] = std::cos(6.2831853f * i / size);
+        std::uint32_t seed = 719;
+        const auto random = [&] {
+            seed = 1664525u * seed + 1013904223u;
+            return static_cast<float>(seed >> 8) / 16777216.0f;
+        };
+        for (int n = 0; n < 320; ++n) {
+            const float angle = (random() + random() - 1) * 1.18f;
+            const float frequency = 8 * std::pow(10.0f, random());
+            const int kx = static_cast<int>(std::round(frequency * std::cos(angle)));
+            const int kz = static_cast<int>(std::round(frequency * std::sin(angle)));
+            const int phase = static_cast<int>(random() * size);
+            for (int z = 0; z < size; ++z) for (int x = 0; x < size; ++x) {
+                const float v = cosine[(x * kx + z * kz + phase) & (size - 1)] * (0.079f / frequency);
+                auto& slope = field[z * size + x];
+                slope[0] += kx * v;
+                slope[1] += kz * v;
+            }
+        }
+        return field;
+    }();
+    const GLuint texture = mapTexture(GL_RG16F, GL_RG, GL_FLOAT, size, size, slopes.data());
+    gl::GenerateMipmap(GL_TEXTURE_2D);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    return texture;
+}
+
 void bindTexture(int unit, GLuint id) {
     gl::ActiveTexture(GL_TEXTURE0 + static_cast<GLenum>(unit));
     glBindTexture(GL_TEXTURE_2D, id);
@@ -2262,7 +2328,7 @@ void CityRenderer::clear() {
     waterKinds_.clear();
     boatWakes_.clear();
     hasWater_ = false;
-    for (GLuint* t : {&waterStateTexture_, &waterKindTexture_}) {
+    for (GLuint* t : {&waterStateTexture_, &waterKindTexture_, &waterExposureTexture_, &waterTexture2_}) {
         if (*t) glDeleteTextures(1, t);
         *t = 0;
     }
@@ -2989,7 +3055,7 @@ void CityRenderer::setCity(const City& city) {
     for (const char* name : kGroundTextures) groundPaths.push_back("metro/graphics/" + std::string(name) + ".dds");
     groundTextureArray_ = textures_.array(groundPaths);
     waterTexture_ = textures_.get("metro/graphics/water-n.dds").id;
-    waterTexture2_ = textures_.get("metro/graphics/water-n2.dds").id;
+    waterTexture2_ = rippleTexture();
     const auto& skyMap = textures_.cube("textures/envmap.dds");
     skyMap_ = skyMap.target == GL_TEXTURE_CUBE_MAP ? skyMap.id : 0; // black without it
 
@@ -3020,6 +3086,9 @@ void CityRenderer::setCity(const City& city) {
     std::map<std::string, unsigned> foundationProfiles;
     std::vector<std::pair<std::uint32_t, std::pair<std::size_t, std::size_t>>> where; // item, batch before the erase, instance
     for (const Placement& p : city.placements) {
+        // Animal markers create animated simulation agents; drawing their
+        // placement too would leave a second, motionless animal at the origin.
+        if (p.def->meshPath.find("/animals/") != std::string::npos && p.def->type == "GRID_ITEM_SPAWNPOINT") continue;
         const unsigned variation = p.variation && !p.def->variationMaterials[p.variation - 1].empty() ? p.variation : 0;
         // The map builds flights out of raised city-stairs pieces. Their
         // authored side faces end at local y=0; extend that edge to the quay.
@@ -3232,7 +3301,10 @@ void CityRenderer::updateGround(const City& city, const std::array<std::uint32_t
             heights_[i] = city.map.cells[i].height;
             heights.push_back(heights_[i]);
         }
-    if (moved || waterChanged) updateWaterTerrain(city.map);
+    if (moved || waterChanged) {
+        waterSurface_.terrain(city.map);
+        updateWaterTerrain(city.map);
+    }
     if (!moved) return;
     bindTexture(0, heightTexture_);
     glTexSubImage2D(GL_TEXTURE_2D, 0, static_cast<GLint>(c[0]), static_cast<GLint>(c[1]), static_cast<GLsizei>(w), static_cast<GLsizei>(h), GL_RED_INTEGER,
@@ -3339,7 +3411,7 @@ void CityRenderer::setAgentKinds(const std::vector<AgentKind>& kinds) {
                 (!kind.def->name.starts_with("era") && (land || type == 3 || type == 4)));
             b.reach = std::hypot(static_cast<float>(kind.def->width), static_cast<float>(kind.def->length)) * cellSize_ / 2;
             if (kind.walk) {
-                GpuMesh& g = meshes_[path + "#" + std::to_string(frame)];
+                GpuMesh& g = meshes_[path + "#" + kind.walk->animation + "#" + std::to_string(frame)];
                 if (!g.vao) upload(g, kind.walk->mesh, kind.walk->mesh.mesh, kind.walk->frames[frame]);
                 b.mesh = &g;
                 b.parts = frame ? batches_.back().parts : loadParts(g, path, kind.def, 0);
@@ -3735,7 +3807,15 @@ void CityRenderer::drawEarth(RenderStats& stats) {
 }
 
 void CityRenderer::updateWaterTerrain(const GridMap& map) {
-    waterSurface_.terrain(map);
+    if (waterExposureTexture_) glDeleteTextures(1, &waterExposureTexture_);
+    std::vector<std::array<float, 2>> conditions(waterSurface_.exposure().size());
+    for (std::size_t i = 0; i < conditions.size(); ++i)
+        conditions[i] = {waterSurface_.exposure()[i], waterSurface_.openWater()[i]};
+    waterExposureTexture_ = mapTexture(GL_RG16F, GL_RG, GL_FLOAT, waterSurface_.width(), waterSurface_.depth(), conditions.data());
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
     waterKinds_.resize(map.cells.size());
     for (std::size_t i = 0; i < waterKinds_.size(); ++i) waterKinds_[i] = static_cast<std::uint8_t>(map.waterKind(i));
     if (waterKindTexture_) glDeleteTextures(1, &waterKindTexture_);
@@ -3769,6 +3849,8 @@ void CityRenderer::drawWater(float seconds, bool underground, const Camera&, Ren
     waterShader_.set("uWaterState", 6);
     bindTexture(7, waterKindTexture_);
     waterShader_.set("uWaterKinds", 7);
+    bindTexture(8, waterExposureTexture_);
+    waterShader_.set("uWaterExposure", 8);
     waterShader_.set("uWaterSpacing", waterSurface_.spacing());
     const int gridX = waterSurface_.width() / 2;
     const int gridZ = waterSurface_.depth() / 2;
@@ -3808,6 +3890,7 @@ void CityRenderer::cull(const View& view, RenderStats& stats) {
             const float minimumSquared = smallest * smallest;
             const float lightSquared = view.lightDistance * view.lightDistance;
             const Vec3 local = b.mesh->center;
+            const float offset = std::sqrt(local.x * local.x + local.z * local.z);
             for (std::size_t index = 0; index < b.instances.size(); ++index) {
                 const Instance& i = b.instances[index];
                 if (i.y < -1e5f) continue;
@@ -3827,6 +3910,8 @@ void CityRenderer::cull(const View& view, RenderStats& stats) {
                     radius = b.staticBounds[index].radius;
                 } else {
                     const float scale = std::max(1.0f, std::max(i.scaleX, i.scaleZ));
+                    // Out of sight whichever way it is turned: most of what moves.
+                    if (!view.frustum.sphereVisible({i.x, i.y + local.y, i.z}, b.mesh->radius * scale + offset)) continue;
                     const float c = std::cos(i.yaw), sn = std::sin(i.yaw);
                     center = {i.x + local.x * c + local.z * sn, i.y + local.y, i.z - local.x * sn + local.z * c};
                     radius = b.mesh->radius * scale;
@@ -4889,7 +4974,7 @@ RenderStats CityRenderer::draw(const Camera& camera, int width, int height, floa
     RenderStats stats;
     if (width <= 0 || height <= 0) return stats;
     const auto boats = options.waterDisturbances ? std::span<const WaterSurface::Boat>(boatWakes_) : std::span<const WaterSurface::Boat>{};
-    if (options.water && hasWater_ && waterStateTexture_ && waterSurface_.advance(seconds, boats)) {
+    if (options.water && hasWater_ && waterStateTexture_ && waterSurface_.advance(seconds, boats, options.atmosphere.wind)) {
         bindTexture(6, waterStateTexture_);
         glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, waterSurface_.width(), waterSurface_.depth(), GL_RGBA, GL_FLOAT, waterSurface_.pixels().data());
     }

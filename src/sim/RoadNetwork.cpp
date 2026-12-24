@@ -1214,9 +1214,14 @@ double RoadNetwork::connectedShare() const {
 
 void RoadNetwork::prepareLandmarks() const {
     if (landmarksReady_ && landmarkSize_ == segments_.size()) return;
-    landmarks_.clear();
+    landmarkTimes_.clear();
     landmarkSize_ = segments_.size();
     landmarksReady_ = true;
+    routeSteps_.resize(segments_.size());
+    for (std::size_t i = 0; i < segments_.size(); ++i) {
+        const Segment& s = segments_[i];
+        routeSteps_[i] = {s.length / s.speedLimit, lanes_[s.lane].laneChange ? 1.5f : 0.0f, s.lane, s.firstNext, s.nextCount, s.to.x, s.to.z, s.way == Metro || s.way == Tram};
+    }
     std::vector<std::uint32_t> roads;
     Vec3 low{}, high{};
     for (std::uint32_t i = 0; i < segments_.size(); ++i) {
@@ -1237,7 +1242,8 @@ void RoadNetwork::prepareLandmarks() const {
         });
         if (std::find(roots.begin(), roots.end(), root) == roots.end()) roots.push_back(root);
     }
-    landmarks_.resize(roots.size());
+    struct Landmark { std::vector<float> from, to; };
+    std::vector<Landmark> landmarks(roots.size());
     // Directed landmark distances give a lower bound even around rivers and
     // one-way streets. Ignore congestion and use the minimum possible taste;
     // neither cached distances nor queues replace the actual route costs.
@@ -1266,8 +1272,8 @@ void RoadNetwork::prepareLandmarks() const {
     std::atomic<std::size_t> job{0};
     const auto work = [&] {
         for (auto i = job.fetch_add(1); i < roots.size(); i = job.fetch_add(1)) {
-            distance(roots[i], false, landmarks_[i].from);
-            distance(roots[i], true, landmarks_[i].to);
+            distance(roots[i], false, landmarks[i].from);
+            distance(roots[i], true, landmarks[i].to);
         }
     };
     const unsigned count = segments_.size() > 4096 ? std::min(4u, std::max(1u, std::thread::hardware_concurrency())) : 1;
@@ -1275,6 +1281,14 @@ void RoadNetwork::prepareLandmarks() const {
     for (unsigned i = 1; i < count; ++i) workers.emplace_back(work);
     work();
     for (auto& worker : workers) worker.join();
+    // By segment, so that an estimate reads one place in memory, not sixteen.
+    static_assert(kLandmarks == 8); // as many as the corners and sides above
+    landmarkTimes_.resize(segments_.size());
+    for (std::size_t k = 0; k < roots.size(); ++k)
+        for (std::size_t i = 0; i < segments_.size(); ++i) {
+            landmarkTimes_[i].from[k] = landmarks[k].from[i];
+            landmarkTimes_[i].to[k] = landmarks[k].to[i];
+        }
 }
 
 std::vector<std::uint32_t> RoadNetwork::route(std::uint32_t from, std::uint32_t to, std::uint32_t variety, const std::vector<std::uint16_t>* queues, bool allowStationTurns, bool allowBufferTurns) const {
@@ -1285,85 +1299,88 @@ std::vector<std::uint32_t> RoadNetwork::route(std::uint32_t from, std::uint32_t 
     // at once (prepareRoutes() first). Entries of another network or search
     // never carry this search's number, so the state can be shared.
     thread_local Search s0;
-    const auto prepare = [&](std::uint32_t i) {
-        if (s0.cached[i] == s0.round) return;
-        s0.cached[i] = s0.round;
-        s0.heuristic[i] = i == to ? 0.0f : flatDistance(segments_[i].to, segments_[to].from) / fastest_ * 0.8f;
-        for (const Landmark& landmark : landmarks_) {
-            // Subtract a small tolerance for floating-point accumulation.
-            const float forward = landmark.from[to] - landmark.from[i];
-            const float backward = landmark.to[i] - landmark.to[to];
-            if (std::isfinite(forward)) s0.heuristic[i] = std::max(s0.heuristic[i], forward - 0.01f);
-            if (std::isfinite(backward)) s0.heuristic[i] = std::max(s0.heuristic[i], backward - 0.01f);
-        }
-        const Segment& s = segments_[i];
-        std::uint32_t h = (s.lane ^ variety) * 2654435761u;
-        h ^= h >> 15;
-        const float taste = 0.8f + 0.4f * static_cast<float>(h & 255) / 255.0f;
-        s0.traversal[i] = s.length / s.speedLimit * taste + (lanes_[s.lane].laneChange ? 1.5f : 0) +
-               (queues ? 4.0f * static_cast<float>((*queues)[s.lane]) : 0);
-    };
-    const auto remaining = [&](std::uint32_t i) { prepare(i); return s0.heuristic[i]; };
-    const auto cost = [&](std::uint32_t i) { prepare(i); return s0.traversal[i]; };
     // Cost so far and previous segment, kept between searches: an entry
     // counts only when it carries the number of this search.
-    if (s0.seen.size() != segments_.size()) {
-        s0.seen.assign(segments_.size(), 0);
-        s0.cached.assign(segments_.size(), 0);
-        s0.cost.resize(segments_.size());
-        s0.heuristic.resize(segments_.size());
-        s0.traversal.resize(segments_.size());
-        s0.before.resize(segments_.size());
+    if (s0.reached.size() != segments_.size()) {
+        s0.reached.assign(segments_.size(), {});
         s0.round = 0;
     }
     if (++s0.round == 0) {
-        std::fill(s0.seen.begin(), s0.seen.end(), 0);
-        std::fill(s0.cached.begin(), s0.cached.end(), 0);
+        for (auto& r : s0.reached) r.seen = r.cached = 0;
         s0.round = 1;
     }
-    const auto known = [&](std::uint32_t i) { return s0.seen[i] == s0.round; };
-    const auto set = [&](std::uint32_t i, float c, std::uint32_t b) {
-        s0.seen[i] = s0.round;
-        s0.cost[i] = c;
-        s0.before[i] = b;
+    const std::uint32_t round = s0.round;
+    const bool guided = !landmarkTimes_.empty();
+    const LandmarkTimes goal = guided ? landmarkTimes_[to] : LandmarkTimes{};
+    const Vec3 end = segments_[to].from;
+    // An infinite or undefined difference (no way there) says nothing.
+    const auto finite = [](float v) { return std::abs(v) <= std::numeric_limits<float>::max() ? v : 0.0f; };
+    const auto prepare = [&](std::uint32_t i) -> Search::Reached& {
+        Search::Reached& r = s0.reached[i];
+        if (r.cached == round) return r;
+        r.cached = round;
+        const RouteStep& s = routeSteps_[i];
+        float estimate = i == to ? 0.0f : std::sqrt((s.x - end.x) * (s.x - end.x) + (s.z - end.z) * (s.z - end.z)) / fastest_ * 0.8f;
+        if (guided) {
+            const LandmarkTimes& here = landmarkTimes_[i];
+            float best = 0;
+            for (std::size_t k = 0; k < kLandmarks; ++k)
+                best = std::max(best, std::max(finite(goal.from[k] - here.from[k]), finite(here.to[k] - goal.to[k])));
+            // Subtract a small tolerance for floating-point accumulation.
+            estimate = std::max(estimate, best - 0.01f);
+        }
+        r.heuristic = estimate;
+        std::uint32_t h = (s.lane ^ variety) * 2654435761u;
+        h ^= h >> 15;
+        const float taste = 0.8f + 0.4f * static_cast<float>(h & 255) / 255.0f;
+        r.traversal = s.seconds * taste + s.penalty + (queues ? 4.0f * static_cast<float>((*queues)[s.lane]) : 0);
+        return r;
     };
     // Retain the heap's capacity and evaluate each segment's invariant costs
     // once per search, rather than once per incoming edge and heap removal.
     auto& open = s0.open;
     open.clear();
     const auto push = [&](Open o) { open.push_back(o); std::push_heap(open.begin(), open.end()); };
-    set(from, 0, from);
-    push({greed_ * remaining(from), from});
+    {
+        Search::Reached& first = prepare(from);
+        first.seen = round;
+        first.cost = 0;
+        first.before = from;
+        push({greed_ * first.heuristic, from});
+    }
     while (!open.empty()) {
         const Open o = open.front();
         std::pop_heap(open.begin(), open.end());
         open.pop_back();
-        const float so_far = s0.cost[o.segment];
-        if (o.estimate > so_far + greed_ * remaining(o.segment) + 1e-3f) continue; // outdated
+        const float so_far = s0.reached[o.segment].cost;
+        if (o.estimate > so_far + greed_ * s0.reached[o.segment].heuristic + 1e-3f) continue; // outdated
         if (o.segment == to) {
             std::vector<std::uint32_t> way{to};
-            while (way.back() != from) way.push_back(s0.before[way.back()]);
+            while (way.back() != from) way.push_back(s0.reached[way.back()].before);
             std::reverse(way.begin(), way.end());
             return way;
         }
-        const Segment& s = segments_[o.segment];
+        const RouteStep& s = routeSteps_[o.segment];
         for (std::uint32_t k = 0; k < s.nextCount; ++k) {
-            const std::uint32_t n = next(s, k);
+            const std::uint32_t n = next_[s.firstNext + k];
             if (!allowStationTurns && stationTurn(o.segment, n)) continue;
             // A buffer-stop link is only a fallback for legacy track layouts.
             // Prefer changing cab at a platform and following the actual switches.
             float turnPenalty = 0;
-            if (s.way == Metro || s.way == Tram) {
+            if (s.rails) {
                 const auto turn = turns_.find(o.segment);
                 if (turn != turns_.end() && turn->second == n && !stationTurns_.contains(o.segment)) {
                     if (!allowBufferTurns) continue;
                     turnPenalty = 60.0f;
                 }
             }
-            const float c = so_far + cost(n) + turnPenalty;
-            if (known(n) && s0.cost[n] <= c) continue;
-            set(n, c, o.segment);
-            push({c + greed_ * remaining(n), n});
+            Search::Reached& r = prepare(n);
+            const float c = so_far + r.traversal + turnPenalty;
+            if (r.seen == round && r.cost <= c) continue;
+            r.seen = round;
+            r.cost = c;
+            r.before = o.segment;
+            push({c + greed_ * r.heuristic, n});
         }
     }
     return {};

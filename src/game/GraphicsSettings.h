@@ -5,6 +5,14 @@
 
 namespace ocim {
 
+struct WindowSettings {
+    bool fullscreen = true;
+    int width = 1024, height = 768;
+
+    static WindowSettings fromScript(std::string_view script);
+    bool operator==(const WindowSettings&) const = default;
+};
+
 /// The graphics settings, kept where the original keeps them: lines such as
 /// `$shadows = 2;` in userdata/settings.script. OpenCiM also stores the city resolution, adaptive scaling and drawing
 /// distance in that file.

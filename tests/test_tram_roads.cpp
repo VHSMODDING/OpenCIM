@@ -1278,3 +1278,157 @@ TEST_CASE("rebuilding an integrated street reconnects both buffers after rail de
     }
 }
 }
+
+TEST_SUITE("installation") {
+TEST_CASE("Amsterdam waterfront single track leaves a road bend for a double terminus") {
+    const Vfs* vfs = streetFiles();
+    if (!vfs) return;
+    auto city = City::load(*vfs, "metro/maps/amsterdam.grid");
+    for (float side : {-1.5f, 1.5f}) for (bool split : {false, true}) {
+        CAPTURE(side);
+        CAPTURE(split);
+        Simulation sim(*vfs, city);
+        sim.company().setMoney(1000000000);
+        MetroLayout::RoadTool tool;
+        tool.road = MetroLayout::Road::Tram;
+        tool.variation = kPickTramSide;
+        const Vec3 start{1362+side,6,714}, bend{1362,6,666}, end{1362,6,630};
+        REQUIRE(sim.buildMetro(sim.planRoad(start, split ? bend : end, tool)));
+        if (split) {
+            tool.variation = 0;
+            REQUIRE(sim.buildMetro(sim.planRoad(bend, end, tool)));
+        }
+        const auto check = [](const RoadNetwork& network) {
+            int crossings = 0;
+            for (const auto& segment : network.segments()) {
+                if (segment.way != RoadNetwork::Tram || network.lanes()[segment.lane].removed ||
+                    std::abs(segment.to.z-660) > 0.01f || std::abs(segment.to.x-1362) > 2) continue;
+                REQUIRE(segment.nextCount == 1);
+                const auto& next = network.segments()[network.next(segment, 0)];
+                CHECK(length(segment.to-next.from) < 0.01f);
+                CHECK(dot(segment.toTangent, next.fromTangent) > 0.95f);
+                ++crossings;
+            }
+            CHECK(crossings == 2);
+        };
+        check(sim.network());
+        auto restored = City::fromMap(*vfs, GridMap::parse(sim.saveMap().write()), city.catalog, city.path);
+        Simulation resumed(*vfs, restored);
+        check(resumed.network());
+    }
+}
+}
+
+TEST_SUITE("installation") {
+TEST_CASE("bulldozer preserves active bus and tram stops when a neighbour would become a buffer") {
+    const auto* vfs = streetFiles();
+    if (!vfs) return;
+    auto city = streetCity(*vfs);
+    const Vec3 start{78,0,102}, end{294,0,102}, centre{174,0,102};
+    for (auto way : {RoadNetwork::Road, RoadNetwork::Tram}) {
+        CAPTURE(way);
+        Simulation sim(*vfs, city);
+        sim.company().setMoney(1000000000);
+        REQUIRE(sim.buildMetro(sim.planRoad(start, end, MetroLayout::RoadTool{})));
+        if (way == RoadNetwork::Tram) REQUIRE(sim.buildMetro(sim.planRails(start, end)));
+        const auto line = sim.createLine(way);
+        const auto site = sim.transit().nearestSite(centre, 10, way);
+        REQUIRE(site != Transit::kNone);
+        REQUIRE(sim.addStop(line, site, 0));
+        CHECK_FALSE(sim.demolish(sim.thingOf(site)));
+        const auto tile = [&](int offset) {
+            for (auto id : sim.builtThings()) {
+                const auto p = sim.standing(id);
+                if (p && std::abs(p->position.x-centre.x-offset) < 1 &&
+                    (way == RoadNetwork::Road ? isCarRoad(*p->def) : isTramTrack(*p->def))) return id;
+            }
+            return Simulation::kNothing;
+        };
+        for (int offset : {-12, 0, 12}) {
+            const auto id = tile(offset);
+            REQUIRE(id != Simulation::kNothing);
+            CHECK_FALSE(sim.planDemolition(id).refusal.empty());
+            CHECK_FALSE(sim.demolish(id));
+            CHECK(sim.standing(id).has_value());
+        }
+        REQUIRE(sim.demolish(tile(24)));
+        REQUIRE(sim.transit().line(line)->stops.size() == 1);
+        CHECK_FALSE(sim.transit().sites()[sim.transit().line(line)->stops.front()].removed);
+        sim.removeStop(line, 0);
+        CHECK(sim.demolish(tile(0)));
+    }
+}
+}
+
+TEST_SUITE("installation") {
+TEST_CASE("bulldozing a city street clears cars from retired lanes immediately") {
+    const auto* vfs = streetFiles();
+    if (!vfs) return;
+    auto city = streetCity(*vfs);
+    Simulation sim(*vfs, city);
+    sim.company().setMoney(1000000000);
+    REQUIRE(sim.buildMetro(sim.planRoad({78,0,102}, {294,0,102}, MetroLayout::RoadTool{})));
+    const auto& net = sim.network();
+    auto from = RoadNetwork::kNone, to = RoadNetwork::kNone;
+    for (std::uint32_t i = 0; i < net.segments().size(); ++i) {
+        const auto& s = net.segments()[i];
+        if (s.way != RoadNetwork::Road || s.to.x <= s.from.x) continue;
+        if (std::abs(s.from.x-174) < 1) from = i;
+        if (std::abs(s.from.x-246) < 1) to = i;
+    }
+    REQUIRE(from != RoadNetwork::kNone);
+    REQUIRE(to != RoadNetwork::kNone);
+    Traffic::Model model;
+    model.units.push_back({0,2,2});
+    const auto car = sim.traffic().addModel(model);
+    REQUIRE(sim.traffic().depart(42, car, from, to, {1,1,1}));
+    for (auto id : sim.builtThings()) {
+        auto p = sim.standing(id);
+        if (p && isCarRoad(*p->def) && std::abs(p->position.x-174) < 1) {
+            REQUIRE(sim.demolish(id));
+            break;
+        }
+    }
+    REQUIRE(net.lanes()[net.segments()[from].lane].removed);
+    for (const auto& vehicle : sim.traffic().cars()) {
+        for (auto s : vehicle.path) CHECK_FALSE(net.lanes()[net.segments()[s].lane].removed);
+        for (auto s : vehicle.route) CHECK_FALSE(net.lanes()[net.segments()[s].lane].removed);
+    }
+}
+}
+
+TEST_SUITE("installation") {
+TEST_CASE("Amsterdam waterfront grass tracks stay in the street through both mixed-width turns") {
+    const auto* vfs = streetFiles();
+    if (!vfs) return;
+    auto city = City::load(*vfs, "metro/maps/amsterdam.grid");
+    for (int side : {-1, 1}) {
+        CAPTURE(side);
+        Simulation sim(*vfs, city);
+        sim.company().setMoney(1000000000);
+        MetroLayout::RoadTool tool;
+        tool.road = MetroLayout::Road::Tram;
+        tool.variation = kGrassTramRoad;
+        const Vec3 north{1218,6,1218}, corner{1218,6,1290}, quay{1218+60.0f*side,6,1290};
+        REQUIRE(sim.buildMetro(sim.planRoad(north, corner, tool)));
+        REQUIRE(sim.buildMetro(sim.planRoad(corner, quay, tool)));
+        const auto& net = sim.network();
+        int bends = 0;
+        for (const auto& seg : net.segments()) {
+            if (seg.way != RoadNetwork::Tram || net.lanes()[seg.lane].removed ||
+                length(seg.from-corner) > 20 || length(seg.to-corner) > 20) continue;
+            if (dot(seg.fromTangent, seg.toTangent) < 0.99f) ++bends;
+            REQUIRE(seg.nextCount == 1);
+            const auto& next = net.segments()[net.next(seg, 0)];
+            CHECK(length(seg.to-next.from) < 0.01f);
+            CHECK(dot(seg.toTangent, next.fromTangent) > 0.99f);
+            for (int i = 0; i <= 16; ++i) {
+                const auto p = net.position(static_cast<std::uint32_t>(&seg-net.segments().data()), seg.length*i/16.0f);
+                // Allow for the outside rail, 0.6 m from the track centre.
+                CHECK((std::abs(p.x-corner.x) <= 5.4f || std::abs(p.z-corner.z) <= 2.4f));
+            }
+        }
+        CHECK(bends >= 4);
+    }
+}
+}

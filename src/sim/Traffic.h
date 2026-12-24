@@ -8,7 +8,6 @@
 #include "sim/RoadNetwork.h"
 
 #include <cstdint>
-#include <functional>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -280,8 +279,18 @@ private:
     void index();
     void configureSpace();
     void addSpatial(std::uint32_t car, Vec3 point);
-    bool nearby(Vec3 point, float radius, const std::function<bool(std::uint32_t)>& test) const;
-    bool nearbyIn(const std::vector<std::vector<std::uint32_t>>& grid, Vec3 point, float radius, const std::function<bool(std::uint32_t)>& test) const;
+    template <typename F> bool nearby(Vec3 point, float radius, F&& test) const { return nearbyIn(spatial_, point, radius, test); }
+    /// The cells of a square around a point: first and last column, first and last row.
+    struct Cells { int x0, x1, z0, z1; };
+    Cells cellsAround(Vec3 point, float radius) const;
+    /// Calls `test` for each car listed near a point until it returns true.
+    template <typename F> bool nearbyIn(const std::vector<std::vector<std::uint32_t>>& grid, Vec3 point, float radius, F&& test) const {
+        const Cells c = cellsAround(point, radius);
+        for (int z = c.z0; z <= c.z1; ++z) for (int x = c.x0; x <= c.x1; ++x)
+            for (const auto car : grid[static_cast<std::size_t>(z) * static_cast<std::size_t>(spatialWidth_) + static_cast<std::size_t>(x)])
+                if (test(car)) return true;
+        return false;
+    }
     /// On a lane change, or about to take one.
     bool changing(const Car& c) const;
     float distanceTo(const Car& car, std::size_t pathIndex) const;
@@ -357,7 +366,8 @@ private:
     float tramCrossingGap(const Car& car, float gap) const;
     float time_ = 0;
     std::uint32_t nextId_ = 0;
-    float longest_ = 5;
+    float longest_ = 5; ///< of the models
+    float longestHere_ = 0, longestChanging_ = 0; ///< of the vehicles on the road, and of those in changingSpatial_
 };
 
 } // namespace ocim

@@ -354,7 +354,7 @@ private:
     Shader surfaceShader_, surfaceBakeShader_, sprayShader_, objectShader_, terrainShader_, waterShader_, shadowShader_, earthShader_, skyShader_, fallShader_, lampHaloShader_, sparkleShader_, beaconShader_, fireworksShader_, particleShader_, landmarkGlowShader_, projectorShadowShader_;
     std::vector<std::array<float, 4>> boatWakes_;
     WaterSurface waterSurface_;
-    GLuint waterStateTexture_ = 0, waterKindTexture_ = 0;
+    GLuint waterStateTexture_ = 0, waterKindTexture_ = 0, waterExposureTexture_ = 0;
     std::vector<std::uint8_t> waterKinds_;
     struct Projector {
         Vec3 position, colour, festive;
@@ -420,7 +420,7 @@ private:
     std::vector<EmergencyLight> emergencyLights_;
     GLuint groundTextureArray_ = 0; ///< owned by the texture cache
     GLuint waterTexture_ = 0, earthTexture_ = 0, baseTexture_ = 0;
-    GLuint waterTexture2_ = 0, skyMap_ = 0; ///< water-n2, and the sky map of the water (a cube) ///< idem
+    GLuint waterTexture2_ = 0, skyMap_ = 0; ///< generated ripple slopes and sky cube
     std::vector<std::int16_t> heights_;
     std::vector<std::uint16_t> attributes_; ///< as in attributeTexture_; 0x100 in the second one: dug out
     // The engine digs by blocks of 16 x 16 cells (GSystem.dll, FUN_100d6ab0).

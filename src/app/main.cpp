@@ -35,7 +35,8 @@ Usage: opencim [options]
   --original-ui       start in the game's own interface (menus run by its scripts)
   --ui-actions LIST   with --original-ui and --screenshot: ';' between actions,
                       click:TEXT, key:NAME, wait:SEC, move:X,Y, down:X,Y,BUTTON, up:X,Y,BUTTON,
-                      run:STATEMENTS, shot:FILE.bmp, frames:N (N frames timed, in the log)
+                      run:STATEMENTS, shot:FILE.bmp, frames:N (N frames timed, in the log),
+                      pace:N (N frames as one plays them: frames a second, in the log)
   --ui-seconds SEC    with --original-ui and --screenshot: how long to run it (15)
   --metro LIST        build metro first (screenshots), ';' between: "subway,x,z,x,z" (or ground,
                       elevated) for tracks, "station NAME,x,z,turns" for a station

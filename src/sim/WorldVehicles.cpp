@@ -726,9 +726,17 @@ void WorldVehicles::step(float seconds, bool reservationsReady) {
                     const float clearance = prior < hard ? prior : std::min(room,std::max(hard,prior-0.001f));
                     return waterHullDistance(own,other,clearance) < clearance;
                 };
-                for (std::size_t j = 0; j < vehicles_.size(); ++j)
-                    if (j != i && vehicles_[j].kind == Kind::Boat && vehicles_[j].phase != Phase::Gone &&
-                        near(body(vehicles_[j]), 2 * clearance(Kind::Boat) + 0.5f)) return true;
+                for (std::size_t j = 0; j < vehicles_.size(); ++j) {
+                    const Vehicle& other = vehicles_[j];
+                    if (j == i || other.kind != Kind::Boat || other.phase == Phase::Gone) continue;
+                    // Bows further apart than both hulls: no need to work out its body.
+                    if (!own.empty() && !other.route.empty()) {
+                        const Vec3 apart = pointAt(other, other.s) - own.front();
+                        const float reach = 1.5f * (v.length() + other.length()) + 2 * clearance(Kind::Boat) + 20;
+                        if (std::abs(apart.x) > reach || std::abs(apart.z) > reach) continue;
+                    }
+                    if (near(body(other), 2 * clearance(Kind::Boat) + 0.5f)) return true;
+                }
                 for (const Hull& hull : lineBoats_)
                     if (near(hull.body, clearance(Kind::Boat) + hull.beam + 0.5f)) return true;
                 return false;

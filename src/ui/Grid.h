@@ -158,9 +158,9 @@ public:
     /// Where the line of sight crosses that height.
     std::optional<Vec3> atHeight(float x, float y, float height) const;
     /// What the bulldozer points at: the closest object whose box the line of
-    /// sight goes through. Roads and railways of the city are left out.
-    /// `ways`: the roads and railways too (renaming a street).
-    Simulation::Thing pickThing(float x, float y, bool ways = false) const;
+    /// sight goes through.
+    /// `allWays` includes railway tracks and tram beds for editing and renaming.
+    Simulation::Thing pickThing(float x, float y, bool allWays = false) const;
     /// Under the ground (GSystem.dll FUN_100b8020 with a height given): the
     /// closest underground item whose box the line of sight goes through, the
     /// point taken into its cells and at its height. The metro tools lay their
@@ -422,6 +422,7 @@ private:
     std::string lastRefusal_;             ///< the reason last written to the log for a refused plan
     std::optional<Vec3> start_;           ///< where the button went down
     bool dragging_ = false;
+    bool removedRails_ = false; ///< protect exposed streets until the bulldozer button is released
     /// The scripts asked canApplyTool and have not decided yet: they may be
     /// waiting for an answer to a dialog. What was planned stays as it is.
     bool deciding_ = false;

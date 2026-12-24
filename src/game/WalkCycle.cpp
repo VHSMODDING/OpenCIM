@@ -31,8 +31,9 @@ std::vector<Vertex> skinVertices(const Mesh& mesh, const std::vector<Mat4>& rest
     return out;
 }
 
-WalkCycle WalkCycle::load(const Vfs& vfs, const std::string& meshPath) {
+WalkCycle WalkCycle::load(const Vfs& vfs, const std::string& meshPath, const std::string& animationName) {
     WalkCycle cycle;
+    cycle.animation = animationName;
     cycle.mesh = ObjectMesh::parse(vfs.read(meshPath));
     const std::string folder = parentPath(meshPath) + "/";
     std::string skeletonFile, animationFile;
@@ -47,7 +48,7 @@ WalkCycle WalkCycle::load(const Vfs& vfs, const std::string& meshPath) {
     };
     for (const ScriptCall& call : scanCalls(vfs.readText(stripExtension(meshPath) + ".script"))) {
         if (call.function == "loadSkeleton") skeletonFile = text(call, 0);
-        if (text(call, 0) != "walk") continue;
+        if (text(call, 0) != animationName) continue;
         if (call.function == "loadAnimation") animationFile = text(call, 1);
         if (call.function == "cropAnimation") {
             begin = number(call, 1);
@@ -55,7 +56,7 @@ WalkCycle WalkCycle::load(const Vfs& vfs, const std::string& meshPath) {
             end = begin + number(call, 2);
         }
     }
-    if (skeletonFile.empty() || animationFile.empty()) throw FormatError("no walk animation for " + meshPath);
+    if (skeletonFile.empty() || animationFile.empty()) throw FormatError("no " + animationName + " animation for " + meshPath);
     const Skeleton skeleton = Skeleton::parse(vfs.read(folder + skeletonFile));
     const Animation animation = Animation::parse(vfs.read(folder + animationFile));
     if (end <= begin) end = static_cast<double>(animation.duration);

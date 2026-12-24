@@ -174,6 +174,7 @@ std::string toSource(const Value& v) {
             out += (i ? ", " : "") + toSource(m->items[i].first) + ", " + toSource(m->items[i].second);
         return out + "]";
     }
+    case Value::Type::Object: return v.object() ? v.object()->source() : "null";
     default: return "null";
     }
 }

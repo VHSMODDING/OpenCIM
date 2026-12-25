@@ -48,7 +48,10 @@ public:
         int price = 0;
         float fuel = 0, electricity = 0;
         int transport = 0;
+        int operatingPremium = 0;
     };
+    static int capacityPremium(int original, int places);
+    static Money operatingCost(Money base, int premium) { return base + base * premium / 10000; }
     /// A stop or station that the company owns.
     struct Owned {
         int maintenance = 0;
@@ -84,8 +87,7 @@ public:
     static Company load(const Vfs& vfs, std::string_view mapPath, std::uint64_t seed = 1, const std::string& locationFolder = {});
 
     Money money() const { return money_; }
-    /// The game's unlimited money is an amount like another: the end of the
-    /// month lowers it, and earnings bring it back to the top.
+    /// The cash ceiling is sticky, even for repairs and monthly expenses.
     bool unlimited() const { return money_ >= kUnlimited; }
     void setMoney(Money money);
 

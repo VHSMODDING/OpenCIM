@@ -55,6 +55,10 @@ public:
         if (name == "weekday") return Value(static_cast<std::int64_t>((date_ + 5) % 7));
         if (name == "speed") return Value(speed_);
         if (name == "paused") return Value(paused_);
+        if (name == "accountingPhase") {
+            // Milliseconds within the financial year, independent of the displayed date.
+            return Value(static_cast<std::int64_t>(static_cast<double>(accountsMonths_ % 12) * kAccountsMonth + accountsMs_));
+        }
         if (name == "timeScale") return Value(timeScale_);
         if (name == "lockYear") return Value(lockYear_);
         return Object::get(in, name);
@@ -83,11 +87,18 @@ public:
             speed_ = v.toFloat();
         } else if (name == "paused") {
             paused_ = v.truthy();
+        } else if (name == "accountingPhase") {
+            const double phase = v.toFloat();
+            if (phase >= 0 && phase < 12 * kAccountsMonth) {
+                accountsMonths_ = static_cast<long>(phase / kAccountsMonth);
+                accountsMs_ = phase - static_cast<double>(accountsMonths_) * kAccountsMonth;
+            }
         } else if (name == "timeScale") {
             // OpenCiM's realistic time: the date runs this much slower than
             // `speed` says, the accounts keep the original's pace.
             const double scale = std::clamp(v.toFloat(), 1e-6, 1.0);
-            if (scale != timeScale_) accountsMs_ = 0, accountsMonths_ = 0;
+            // player.script may restore the phase before the grid sets its scale.
+            if (scale == 1 && scale != timeScale_) accountsMs_ = 0, accountsMonths_ = 0;
             timeScale_ = scale;
         } else {
             Object::set(in, name, v);
@@ -134,8 +145,9 @@ public:
         const auto self = shared_from_this_or_null();
         while (accountsMs_ >= kAccountsMonth && self) {
             accountsMs_ -= kAccountsMonth;
+            ++accountsMonths_;
             engine_.interpreter().fire(self, "onAccountsMonth");
-            if (++accountsMonths_ % 12 == 0) engine_.interpreter().fire(self, "onAccountsYear");
+            if (accountsMonths_ % 12 == 0) engine_.interpreter().fire(self, "onAccountsYear");
         }
     }
 
@@ -195,6 +207,12 @@ std::string extendTimeScripts(std::string_view path, std::string script) {
         if (const std::size_t at = script.find(from); at != std::string::npos) script.replace(at, from.size(), to);
     };
     if (path.ends_with("metro/scripts/player.script")) {
+        replace("checkExtraVehicles();", R"gs(if (defined $data.$opencimAccountingPhase) {
+  MAIN.$mainClock.accountingPhase = $data.$opencimAccountingPhase;
+}
+checkExtraVehicles();)gs");
+        replace("$data.exportVariablesTo($dataFileName,", R"gs($data.$opencimAccountingPhase = MAIN.$mainClock.accountingPhase;
+  $data.exportVariablesTo($dataFileName, "opencimAccountingPhase",)gs");
         replace("event MAIN.$mainClock.onMonth::() {", "event MAIN.$mainClock.onAccountsMonth::() {");
     } else if (path.ends_with("metro/ui/annualreport/annualreport.script")) {
         replace("event MAIN.$mainClock.onYear::() {", "event MAIN.$mainClock.onAccountsYear::() {");

@@ -548,6 +548,7 @@ bool Grid::load(Interpreter& in, const std::string& path, std::optional<std::uin
         Simulation::Options options{1, modelMask_, false}; // presimulate.script fills the streets
         options.allDoors = remastered.allDoors;
         options.realisticWear = remastered.realisticWear;
+        options.realisticEconomy = remastered.realisticEconomy;
         options.realisticCity = remastered.realisticCity;
         options.populationScale = populationScale;
         // Realistic time: sandbox games only, scenarios keep their deadlines.

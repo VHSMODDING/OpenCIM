@@ -1432,3 +1432,57 @@ TEST_CASE("Amsterdam waterfront grass tracks stay in the street through both mix
     }
 }
 }
+
+TEST_SUITE("installation") {
+TEST_CASE("Amsterdam large tram T joins outer rails to the grass median before and after reload") {
+    const auto* vfs = streetFiles();
+    if (!vfs) return;
+    auto city = City::load(*vfs, "metro/maps/amsterdam.grid");
+    const Vec3 junction{1218,6,1122};
+    for (bool grassFirst : {false,true}) for (bool reverse : {false,true}) {
+        CAPTURE(grassFirst);
+        CAPTURE(reverse);
+        Simulation sim(*vfs, city);
+        sim.company().setMoney(1000000000);
+        MetroLayout::RoadTool tool;
+        tool.road = MetroLayout::Road::Tram;
+        for (bool grass : {grassFirst,!grassFirst}) {
+            tool.variation = grass ? kGrassTramRoad : 0;
+            Vec3 from = grass ? Vec3{1218,6,1098} : Vec3{1122,6,1122};
+            Vec3 to = grass ? Vec3{1218,6,1194} : junction;
+            if (reverse) std::swap(from, to);
+            REQUIRE(sim.buildMetro(sim.planRoad(from, to, tool)));
+        }
+        const auto check = [&](const RoadNetwork& net) {
+            int inbound = 0, outbound = 0;
+            for (const auto& seg : net.segments()) {
+                if (seg.way != RoadNetwork::Tram || net.lanes()[seg.lane].removed ||
+                    std::abs(seg.to.x-1206) > 0.01f || std::abs(seg.to.z-junction.z) > 6) continue;
+                CHECK(std::abs(seg.to.z-junction.z) == doctest::Approx(4.5f));
+                if (seg.toTangent.x > 0) {
+                    ++inbound;
+                    REQUIRE(seg.nextCount == 2);
+                } else {
+                    ++outbound;
+                    REQUIRE(seg.nextCount == 1);
+                }
+                for (std::uint32_t i = 0; i < seg.nextCount; ++i) {
+                    const auto& next = net.segments()[net.next(seg,i)];
+                    CHECK(length(seg.to-next.from) < 0.01f);
+                    CHECK(dot(seg.toTangent,next.fromTangent) > 0.99f);
+                }
+            }
+            CHECK(inbound == 1);
+            CHECK(outbound == 2);
+        };
+        check(sim.network());
+        auto map = sim.saveMap();
+        // Recreate the old saved junction with all three arms centred.
+        for (auto& name : map.names)
+            if (name.starts_with("ocim20_rail_large_junction3_ports")) name = tramRoadWithoutAdapter(name);
+        auto restored = City::fromMap(*vfs, GridMap::parse(map.write()), city.catalog, city.path);
+        Simulation resumed(*vfs, restored);
+        check(resumed.network());
+    }
+}
+}

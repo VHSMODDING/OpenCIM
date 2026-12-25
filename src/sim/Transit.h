@@ -73,6 +73,7 @@ public:
         /// People who get on, and as many off, each kBoarding: 1 as in the
         /// original, or every door with the Remastered option.
         int doors = 1;
+        int operatingPremium = 0; ///< basis points on upkeep and energy
     };
     /// Part of a journey on one line.
     struct Leg { std::uint32_t line = kNone, from = kNone, to = kNone; };

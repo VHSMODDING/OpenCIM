@@ -14,6 +14,7 @@
 
 #include <algorithm>
 #include <limits>
+#include <set>
 
 using namespace ocim;
 
@@ -740,6 +741,27 @@ TEST_CASE("people look like those of the year") {
     people.setStrollers(20);
     REQUIRE(people.people().size() == 20);
     for (const auto& p : people.people()) CHECK(p.model == 1);
+}
+
+TEST_CASE("waiting citizens use independent idle phases while their walking pose stays separate") {
+    Pedestrians::Model model; model.kind=11; model.frames=30;
+    model.idleKind=22; model.idleFrames=100; model.idleSeconds=4;
+    Pedestrians people(pavement(),{model},{},1);
+    const Vec3 position{12,6,45};
+    const auto first=people.standing(42,0,position,1.25f,10);
+    const auto later=people.standing(42,0,position,1.25f,10.5);
+    CHECK(first.kind==22);CHECK(later.kind==22);CHECK(first.frame!=later.frame);
+    CHECK(length(later.position-position)==0);CHECK(later.yaw==1.25f);
+    CHECK(people.standing(42,0,position,1.25f,10).frame==first.frame);
+    CHECK(people.standing(42,0,position,1.25f,14).frame==first.frame);
+    std::set<std::uint16_t> poses;
+    for(std::uint32_t citizen=0;citizen<32;++citizen) poses.insert(people.standing(citizen,0,position,0,10).frame);
+    CHECK(poses.size()>8);
+    CHECK(people.walking(42,0,position,0,1).kind==11);
+    model.idleFrames=0;
+    Pedestrians missing(pavement(),{model},{},1);
+    CHECK(missing.standing(42,0,position,0,10).kind==11);
+    CHECK(missing.standing(42,0,position,0,10).frame==0);
 }
 
 TEST_CASE("people find a way around buildings and wait for cars") {

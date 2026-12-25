@@ -289,9 +289,23 @@ int Pedestrians::modelOf(std::uint32_t citizen, std::uint8_t kind) const {
     return -1;
 }
 
-Agent Pedestrians::standing(std::uint32_t citizen, std::uint8_t kind, Vec3 position, float yaw) const {
+void Pedestrians::setIdle(std::uint16_t walkKind, std::uint16_t idleKind, std::uint16_t frames, float seconds) {
+    for (auto& model : models_) if (model.kind == walkKind) {
+        model.idleKind = idleKind; model.idleFrames = frames; model.idleSeconds = seconds;
+    }
+}
+
+Agent Pedestrians::standing(std::uint32_t citizen, std::uint8_t kind, Vec3 position, float yaw, double seconds) const {
     Agent a;
-    a.kind = models_[static_cast<std::size_t>(std::max(0, modelOf(citizen, kind)))].kind;
+    const auto& model = models_[static_cast<std::size_t>(std::max(0, modelOf(citizen, kind)))];
+    a.kind = model.idleFrames ? model.idleKind : model.kind;
+    if (model.idleFrames) {
+        // A per-citizen offset keeps the crowd out of step. Use simulation
+        // time so pausing and saved games retain the same waiting pose.
+        Random phase(citizen + 0x83a51u);
+        const double at = std::fmod(std::max(0.0, seconds) / std::max(0.1f, model.idleSeconds) + phase.unit(), 1.0);
+        a.frame = static_cast<std::uint16_t>(std::min(static_cast<unsigned>(at * model.idleFrames), static_cast<unsigned>(model.idleFrames - 1)));
+    }
     a.position = position;
     a.yaw = yaw;
     return a;

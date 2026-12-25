@@ -33,10 +33,10 @@ public:
     GLuint vehiclePaint(const std::string& diffuse, const std::string& specular, bool infer = true);
     /// R: sign pixels only; cached once, independent of animation time.
     GLuint signMask(const std::string& diffuse, const std::string& emission, SignProfile profile);
-    /// Bright glass islands in a building's specular map, with a stable seed
-    /// shared by each connected pane. Stained glass stores filtered colour
-    /// instead of the seed. The result is cached, or zero on failure.
-    GLuint buildingWindows(const std::string& specular, int threshold = 155, bool stained = false);
+    enum class WindowProfile { Building, Station, Stained };
+    /// Ordinary panes store a stable occupancy seed. Always-lit windows
+    /// store filterable tint or stained glass colour instead.
+    GLuint buildingWindows(const std::string& specular, int threshold, WindowProfile profile);
     /// Shared sampler for terrain materials; preserves mipmaps and anisotropy.
     GLuint array(const std::vector<std::string>& paths);
     const Texture& white() const { return white_; }

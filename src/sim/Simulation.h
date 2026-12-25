@@ -63,6 +63,7 @@ public:
         /// Homes of the realistic city over the original's: the number of
         /// citizens a map saved grows as much.
         float populationScale = 1;
+        bool realisticEconomy = false;
     };
     Simulation(const Vfs& vfs, const City& city) : Simulation(vfs, city, Options{1, 0, true}) {}
     Simulation(const Vfs& vfs, const City& city, const Options& options);
@@ -460,6 +461,7 @@ private:
     /// The k-th place of a stop's queue, and which way people look there.
     std::pair<Vec3, float> queueSpot(std::uint32_t stop, std::size_t k, std::uint32_t citizen) const;
     bool realistic_ = false;
+    bool realisticEconomy_ = false;
     void step(float seconds);
     void createTransit(std::uint64_t seed, bool allDoors);
     void createServices(unsigned mask);
@@ -635,6 +637,7 @@ private:
         bool flying=false;
     };
     std::vector<Animal> animals_;
+    std::unordered_set<std::uint16_t> waitingAnimations_; ///< walking kinds whose idle clip has been attempted
     void updateAnimals(float seconds);
     std::vector<Firefighter> firefighters_;
     std::vector<VehicleSound> vehicleSounds_;

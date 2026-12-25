@@ -321,3 +321,36 @@ event this.enter::["MainMenu"]() {
     CHECK(texture->height == 52);
     CHECK(texture->pixels.size() == 64 * 52);
 }
+
+TEST_CASE("financial year resumes mid-month before the realistic clock is configured") {
+    Vfs vfs;
+    UiEngine engine(vfs, {});
+    installClocks(engine);
+    auto& in = engine.interpreter();
+    // Resume in the last month of a financial year with 2 seconds of play left.
+    const auto state = in.run(R"gs(
+        $clock = clock(0, mkdate(1,1,2000));
+        $clock.speed = 10000;
+        $clock.accountingPhase = 31536952000;
+        $clock.timeScale = 0.006;
+        $months = 0;
+        $years = 0;
+        event $clock.onAccountsMonth::() { ++$months; }
+        event $clock.onAccountsYear::() { ++$years; }
+    )gs", "financial-clock.script");
+    REQUIRE(state);
+    const auto clock = state->variables.at("clock").object();
+    REQUIRE(clock);
+    engine.update(1);
+    CHECK(clock->get(in, "accountingPhase").toInt() == 31546952000LL);
+    CHECK(state->variables.at("months").toInt() == 0);
+    clock->set(in, "paused", Value(true));
+    engine.update(3);
+    CHECK(state->variables.at("years").toInt() == 0);
+    clock->set(in, "paused", Value(false));
+    engine.update(1);
+    CHECK(state->variables.at("months").toInt() == 1);
+    CHECK(state->variables.at("years").toInt() == 1);
+    CHECK(clock->get(in, "accountingPhase").toInt() == 0);
+    CHECK(in.errors().empty());
+}

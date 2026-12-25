@@ -71,6 +71,8 @@ public:
         std::uint16_t frames = 1;
         /// Per era, a bit for each kind of citizen it stands for.
         std::array<std::uint8_t, 4> citizens{0x7F, 0x7F, 0x7F, 0x7F};
+        std::uint16_t idleKind = 0, idleFrames = 0;
+        float idleSeconds = 1;
         /// The kinds it stands for in the eras of a model mask.
         unsigned users(unsigned mask) const {
             unsigned kinds = 0;
@@ -123,7 +125,8 @@ public:
         return m < 0 ? -1 : models_[static_cast<std::size_t>(m)].kind;
     }
     /// A citizen who waits somewhere, with the looks they have when walking.
-    Agent standing(std::uint32_t citizen, std::uint8_t kind, Vec3 position, float yaw) const;
+    Agent standing(std::uint32_t citizen, std::uint8_t kind, Vec3 position, float yaw, double seconds = 0) const;
+    void setIdle(std::uint16_t walkKind, std::uint16_t idleKind, std::uint16_t frames, float seconds);
     /// The same citizen walking, `walked` metres since setting out: the pose
     /// of the walk at that point of its cycle.
     Agent walking(std::uint32_t citizen, std::uint8_t kind, Vec3 position, float yaw, float walked) const;

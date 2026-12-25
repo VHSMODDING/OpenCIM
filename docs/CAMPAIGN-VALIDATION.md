@@ -69,3 +69,17 @@ and may offer objectives after the initial snapshot of 173 objectives. Failure
 conditions, rewards and save resumption also need testing in their actual
 contexts. Closing this list therefore does not establish complete campaign
 validation.
+
+## Realistic economy checks for 1.0.7
+
+On 25 December 2026 the targeted tests completed both consecutive-profit
+objectives, `s09_task01` and `s12_task01`, with realistic economy, capacities,
+city and wear enabled, all doors in use and service vehicles active. Realistic
+time was selected, but scenario deadlines still use the campaign calendar.
+Each scenario was loaded independently. The tests used the original objective
+thresholds and the same fleet, borrowing and pricing actions as the standard
+profit tests.
+
+```sh
+build/tests/opencim-tests --test-case='realistic economy campaign profit goals*'
+```

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(OpenCiM VERSION 1.0.6 LANGUAGES C CXX
+project(OpenCiM VERSION 1.0.7 LANGUAGES C CXX
         DESCRIPTION "Open source engine reimplementation for Cities in Motion")
 
 option(OPENCIM_BUILD_APP "Build the graphical application (needs SDL3 and OpenGL)" ON)
@@ -115,6 +115,7 @@ add_library(opencim_engine STATIC
   src/script/Value.cpp
   src/ui/Clock.cpp
   src/ui/VehicleWear.cpp
+  src/ui/Economy.cpp
   src/ui/Constants.cpp
   src/ui/Controls.cpp
   src/ui/DisplayCutout.cpp

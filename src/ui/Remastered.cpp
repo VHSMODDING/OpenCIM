@@ -70,6 +70,7 @@ $allDoors = $settings.$allDoors : false;
 $servicesTraffic = $settings.$servicesTraffic : false;
 $realisticCity = $settings.$realisticCity : false;
 $realisticWear = $settings.$realisticWear : false;
+$realisticEconomy = $settings.$realisticEconomy : false;
 $realisticTime = $settings.$realisticTime : false;
 $lockYear = $settings.$lockYear : false;
 $buildMod = $settings.$buildMod : true;
@@ -97,6 +98,7 @@ $allDoorsText = "Passengers get on and off through every door";
 $servicesTrafficText = "Services Traffic (emergency responses)";
 $realisticCityText = "Realistic city (inhabitants, jobs, cars and walkers)";
 $realisticWearText = "Realistic wear (upkeep repairs, fewer breakdowns)";
+$realisticEconomyText = "Realistic economy (fleet costs and traffic)";
 $realisticTimeText = "Realistic time (sandbox: hours, weekdays, holidays)";
 $lockYearText = "Lock the year (sandbox, applies immediately)";
 $buildModText = "Build Mod (from the next city loaded)";
@@ -121,6 +123,7 @@ if (MAIN.$language == "fr") {
   $servicesTrafficText = "Circulation des secours (interventions)";
   $realisticCityText = "Ville réaliste (habitants, emplois, voitures et piétons)";
   $realisticWearText = "Usure réaliste (l'entretien répare, moins de pannes)";
+  $realisticEconomyText = "Économie réaliste (charges et circulation)";
   $realisticTimeText = "Temps réaliste (bac à sable : heures, semaine, jours fériés)";
   $lockYearText = "Bloquer l'année (bac à sable, effet immédiat)";
   $buildModText = "Build Mod (à partir de la prochaine ville chargée)";
@@ -146,6 +149,7 @@ if (MAIN.$language == "de") {
   $servicesTrafficText = "Einsatzfahrzeuge (Notfalleinsätze)";
   $realisticCityText = "Realistische Stadt (Einwohner, Arbeitsplätze, Autos, Fußgänger)";
   $realisticWearText = "Realistischer Verschleiß (Wartung repariert, weniger Pannen)";
+  $realisticEconomyText = "Realistische Wirtschaft (Kosten und Verkehr)";
   $realisticTimeText = "Realistische Zeit (Sandkasten: Stunden, Woche, Feiertage)";
   $lockYearText = "Jahr sperren (Sandkasten, sofort wirksam)";
   $buildModText = "Build Mod (ab der nächsten geladenen Stadt)";
@@ -171,6 +175,7 @@ if (MAIN.$language == "es") {
   $servicesTrafficText = "Tráfico de emergencias (intervenciones)";
   $realisticCityText = "Ciudad realista (habitantes, empleos, coches y peatones)";
   $realisticWearText = "Desgaste realista (el mantenimiento repara, menos averías)";
+  $realisticEconomyText = "Economía realista (costes y tráfico)";
   $realisticTimeText = "Tiempo realista (modo libre: horas, semana, festivos)";
   $lockYearText = "Bloquear el año (modo libre, efecto inmediato)";
   $buildModText = "Build Mod (desde la próxima ciudad cargada)";
@@ -353,7 +358,14 @@ function setBuildMod($value) {
 }
 $buildModItem = textItem($half + 20, 420, $half - 60, $buildModText);
 
-$noteItem = textItem(40, $box.$content.height - 110, $box.$content.width - 80, $noteText);
+$realisticEconomyButton = MAIN.$ui.createChoiceButton($box.$content, "self", 40, 447, 16, 16, "", macro :: setRealisticEconomy(!$realisticEconomy), "/metro/ui/menus/checkbox.dds", "/metro/ui/menus/checkbox_se.dds", "/metro/ui/menus/checkbox.dds");
+function setRealisticEconomy($value) {
+  $realisticEconomy = $value;
+  MAIN.$ui.selectChoiceButton($realisticEconomy ? $realisticEconomyButton : null, $realisticEconomyButton);
+}
+$realisticEconomyItem = textItem(60, 446, $half - 80, $realisticEconomyText);
+
+$noteItem = textItem(40, $box.$content.height - 88, $box.$content.width - 80, $noteText);
 
 setFreeCamera($freeCamera);
 setDayNight($dayNight);
@@ -363,6 +375,7 @@ setAllDoors($allDoors);
 setServicesTraffic($servicesTraffic);
 setRealisticCity($realisticCity);
 setRealisticWear($realisticWear);
+setRealisticEconomy($realisticEconomy);
 setRealisticTime($realisticTime);
 setLockYear($lockYear);
 setBuildMod($buildMod);
@@ -416,12 +429,13 @@ function save() {
   $settings.$servicesTraffic = $servicesTraffic;
   $settings.$realisticCity = $realisticCity;
   $settings.$realisticWear = $realisticWear;
+  $settings.$realisticEconomy = $realisticEconomy;
   $settings.$realisticTime = $realisticTime;
   $settings.$lockYear = $lockYear;
   $settings.$buildMod = $buildMod;
   $settings.$lineStatisticsPlus = $lineStatisticsPlus;
   $settings.$language = $language;
-  $settings.exportVariables("freeCamera", "dayNight", "dayMinutes", "seasons", "weather", "realisticCapacity", "allDoors", "servicesTraffic", "realisticCity", "realisticWear", "realisticTime", "lockYear", "buildMod", "lineStatisticsPlus", "language");
+  $settings.exportVariables("freeCamera", "dayNight", "dayMinutes", "seasons", "weather", "realisticCapacity", "allDoors", "servicesTraffic", "realisticCity", "realisticWear", "realisticEconomy", "realisticTime", "lockYear", "buildMod", "lineStatisticsPlus", "language");
   if (MAIN.$mainClock : false) MAIN.$mainClock.lockYear = $lockYear && (MAIN.$campaign.$campaign.$current : "") == "sandbox";
   if (MAIN.$gameUI : false) MAIN.$gameUI.setFreeCamera($freeCamera);
 }

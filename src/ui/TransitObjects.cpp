@@ -354,6 +354,10 @@ bool GridVehicle::call(Interpreter& in, const std::string& name, const Args& a, 
         // OpenCiM's vehicles come with their trailers; nobody in particular drives them.
     } else if (name == "getID") {
         result = Value(static_cast<std::int64_t>(id));
+    } else if (name == "opencimOperatingCost") {
+        const auto* v = vehicle();
+        const int premium = v ? sim()->transit().types()[v->type].operatingPremium : 0;
+        result = Value(Company::operatingCost(arg(a, 0).toInt(), premium));
     } else if (name == "opencimWear") {
         // OpenCiM's realistic wear at the end of a month, called by player.script
         // with the option: (reliability, maintenance level, age in years), the

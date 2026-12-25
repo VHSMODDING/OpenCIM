@@ -13,6 +13,7 @@
 #include "ui/Constants.h"
 #include "ui/CameraFollow.h"
 #include "ui/VehicleWear.h"
+#include "ui/Economy.h"
 #include "ui/FreeCamera.h"
 #include "ui/MainMenu.h"
 #include "ui/UpdateCheck.h"
@@ -236,7 +237,15 @@ std::optional<std::string> UiEngine::readFile(const std::string& pathIn) const {
         return script;
     }
     if (toLower(path).ends_with("metro/scripts/ui.script")) return addCameraFollow(extendGameUi(vfs_.readText(path)));
-    if (toLower(path).ends_with("metro/ui/secondaryview/secondaryview.script")) return extendSecondaryView(vfs_.readText(path));
+    if (const auto lower = toLower(path); lower == "metro/ui/secondaryview/secondaryview.script" ||
+        lower == "metro/ui/vehiclepanel/linevehicles.script" || lower == "metro/ui/hqpanel/policy.script") {
+        auto script = vfs_.readText(path);
+        if (lower.ends_with("/secondaryview.script")) script = extendSecondaryView(std::move(script));
+        RemasteredSettings settings;
+        settings.read(readFile("userdata/settings.script").value_or(""));
+        if (settings.realisticEconomy) script = extendEconomyPanel(lower, std::move(script));
+        return script;
+    }
     if (toLower(path).ends_with("/scenariopanel.script")) {
         std::string script = vfs_.readText(path);
         // On reload the display rows may not yet exist. Index the list of
@@ -266,8 +275,17 @@ function opencim_bindObjectivePin($pin) {
     if (const std::string lower = toLower(path);
         lower.ends_with("metro/scripts/player.script") || lower.ends_with("/linepanel.script")) {
         std::string script = vfs_.readText(path);
-        if (lower.ends_with("player.script")) script = extendTimeScripts(lower, correctVehicleAvailability(lower, std::move(script)));
+        if (lower.ends_with("player.script")) {
+            script = extendTimeScripts(lower, correctVehicleAvailability(lower, std::move(script)));
+            // Keep the unlimited balance while still reporting the full operating cost.
+            constexpr std::string_view monthly = "$scenarioData.$money += $data.$monthlyExpenses";
+            if (const auto at = script.find(monthly); at != std::string::npos)
+                script.insert(at, "if ($scenarioData.$money != 2000000000) ");
+        }
         if (lower.ends_with("/linepanel.script")) {
+            constexpr std::string_view repair = "MAIN.$scenario.$scenario.$money -= $price;";
+            if (const auto at = script.find(repair); at != std::string::npos)
+                script.insert(at, "if (MAIN.$scenario.$scenario.$money != 2000000000) ");
             // A resumed line can already have a vehicle in the city when
             // initLines calls addBus. Pass that vehicle explicitly instead of
             // relying on the caller's implicit current object.
@@ -284,7 +302,9 @@ function opencim_bindObjectivePin($pin) {
         }
         RemasteredSettings settings;
         settings.read(readFile("userdata/settings.script").value_or(""));
-        return settings.realisticWear ? extendWearScripts(lower, std::move(script)) : script;
+        if (settings.realisticWear) script = extendWearScripts(lower, std::move(script));
+        if (settings.realisticEconomy && lower.ends_with("player.script")) script = extendEconomyScript(std::move(script));
+        return script;
     }
     if (const std::string lower = toLower(path); lower.ends_with("metro/ui/annualreport/annualreport.script") || lower.ends_with("metro/ui/minimap/minimap.script"))
         return extendTimeScripts(lower, vfs_.readText(path));
@@ -351,6 +371,11 @@ bool UiEngine::writeFile(const std::string& pathIn, const std::string& text, boo
     f.close();
     if (toLower(path) == "userdata/settings.script") {
         ++settingsWrites_;
+        // The next city must compile the scripts with the new simulation options.
+        for (const auto* file : {"metro/scripts/player.script", "metro/ui/hqpanel/policy.script",
+                                 "metro/ui/vehiclepanel/linevehicles.script", "metro/ui/secondaryview/secondaryview.script",
+                                 "metro/ui/linepanel/linepanel.script", "addons/lineStatisticsPlus/scripts/linepanel.script"})
+            in_.forgetFile(file);
         in_.forgetFile("addons/buildmod/scripts/game.script");
         in_.forgetFile("addons/lineStatisticsPlus/scripts/game.script");
     }

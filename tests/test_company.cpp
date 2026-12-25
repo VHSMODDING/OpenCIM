@@ -167,17 +167,22 @@ TEST_CASE("realistic wear in the game's scripts") {
     CHECK(ui::extendWearScripts("metro/scripts/other.script", month) == month);
 }
 
-TEST_CASE("unlimited money pays the month, and earnings bring it back") {
+TEST_CASE("unlimited money stays at the ceiling and still records repairs and wages") {
     Company c;
-    REQUIRE(c.unlimited());
+    c.repair(500);
+    CHECK(c.unlimited());
     Company::Ledger costs;
     costs.wages = -16900;
     c.closeMonth(costs);
-    CHECK_FALSE(c.unlimited());
-    CHECK(c.money() == Company::kUnlimited - 16900);
-    CHECK(c.buy(100)); // now spent like any amount
-    CHECK(c.money() == Company::kUnlimited - 17000);
-    c.sell(20000); // more than what is missing: back to the top
+    CHECK(c.lastMonth().profit() == -17400);
+    CHECK(c.money() == Company::kUnlimited);
+    CHECK(c.buy(100));
+    CHECK(c.unlimited());
+    c.setMoney(Company::kUnlimited - 1);
+    c.repair(500);
+    c.closeMonth(costs);
+    CHECK(c.money() == Company::kUnlimited - 17401);
+    c.sell(20000);
     CHECK(c.unlimited());
 }
 
@@ -257,4 +262,18 @@ TEST_CASE("a breakdown costs a tenth of the vehicle at its condition") {
     c.repair(1600); // paid even without the money
     CHECK(c.money() == -600);
     CHECK(c.thisMonth().purchases == -1600);
+}
+
+TEST_CASE("realistic economy scales vehicle costs once and leaves wages and stops unchanged") {
+    CHECK(Company::capacityPremium(0, 100) == 0);
+    CHECK(Company::capacityPremium(30, 20) == 0);
+    CHECK(Company::capacityPremium(20, 63) == 1075);
+    CHECK(Company::capacityPremium(34, 205) == 2500);
+    const Company c;
+    const auto base = c.runningCosts({{100000, 10, 0, 0}}, {{800, 0}});
+    const auto scaled = c.runningCosts({{100000, 10, 0, 0, 1075}}, {{800, 0}});
+    CHECK(scaled.vehicleUpkeep == -2768);
+    CHECK(scaled.energy == base.energy * 11075 / 10000);
+    CHECK(scaled.wages == base.wages);
+    CHECK(scaled.stopUpkeep == base.stopUpkeep);
 }

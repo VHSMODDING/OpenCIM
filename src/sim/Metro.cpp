@@ -1789,11 +1789,12 @@ void MetroLayout::finish(Plan& plan, const std::unordered_set<std::uint32_t>& or
         }
         if (!already) plan.pieces.push_back({def, x, z, road.height, rotation, static_cast<std::uint32_t>(i)});
     }
-    // Match each single-track junction arm to the actual neighbouring
+    // Match each junction arm to the actual neighbouring
     // rails, including standard tracks outside the current construction.
     // The road underneath may be a straight tile even at a rail junction.
     for (Piece& rail : plan.pieces) {
-        if (!isTramTrack(*rail.def) || !isOneWayTramRoad(rail.def->variation)) continue;
+        if (!isTramTrack(*rail.def) || !isTramRoad(rail.def->variation)) continue;
+        const bool grass = rail.def->variation == kGrassTramRoad;
         const auto name = tramRoadWithoutAdapter(rail.def->name);
         const auto* base = city_.catalog.find(name);
         const auto* centred = city_.catalog.find(name + "_ports1");
@@ -1811,7 +1812,7 @@ void MetroLayout::finish(Plan& plan, const std::unordered_set<std::uint32_t>& or
         const auto inspect = [&](const Piece& other) {
             if (!isTramTrack(*other.def) || other.height != rail.height) return;
             const bool single = isOneWayTramRoad(other.def->variation);
-            if (single != stub) return;
+            if (single != stub || (grass && other.def->variation == kGrassTramRoad)) return;
             if (stub && pathsOf(other.def).size() <= 2) return;
             for (const auto& lane : pathsOf(other.def)) {
                 const auto end = worldPoint(other, lane.points.back());
@@ -1819,7 +1820,10 @@ void MetroLayout::finish(Plan& plan, const std::unordered_set<std::uint32_t>& or
                     const auto& p = ports[k];
                     const Vec3 right{-p.forward.z, 0, p.forward.x};
                     if (dot(p.forward, end.forward) < 0.99f) continue;
-                    if (length(end.position - p.position - right * (stub ? 0.0f : 1.5f)) < 0.3f)
+                    // A grass junction already has 1.5 m offsets. Match
+                    // the 4.5 m outer lanes independently on each arm.
+                    const float shift = grass ? 3.0f : stub ? 0.0f : 1.5f;
+                    if (length(end.position - p.position - right * shift) < 0.3f)
                         mask |= stub ? 1u : 1u << k;
                 }
             }

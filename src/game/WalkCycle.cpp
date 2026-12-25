@@ -31,7 +31,7 @@ std::vector<Vertex> skinVertices(const Mesh& mesh, const std::vector<Mat4>& rest
     return out;
 }
 
-WalkCycle WalkCycle::load(const Vfs& vfs, const std::string& meshPath, const std::string& animationName) {
+WalkCycle WalkCycle::load(const Vfs& vfs, const std::string& meshPath, const std::string& animationName, float framesPerSecond) {
     WalkCycle cycle;
     cycle.animation = animationName;
     cycle.mesh = ObjectMesh::parse(vfs.read(meshPath));
@@ -61,12 +61,13 @@ WalkCycle WalkCycle::load(const Vfs& vfs, const std::string& meshPath, const std
     const Animation animation = Animation::parse(vfs.read(folder + animationFile));
     if (end <= begin) end = static_cast<double>(animation.duration);
     cycle.seconds = std::max(0.1f, static_cast<float>(end - begin));
+    const auto frames = framesPerSecond > 0 ? static_cast<std::size_t>(std::clamp(std::ceil(cycle.seconds * framesPerSecond), 30.0f, 600.0f)) : kFrames;
 
     std::vector<Pose> restPoses;
     for (const auto& bone : skeleton.bones) restPoses.push_back(bone.rest);
     const std::vector<Mat4> rest = skeleton.worldMatrices(restPoses);
-    for (std::size_t f = 0; f < kFrames; ++f) {
-        const float at = static_cast<float>(begin) + cycle.seconds * static_cast<float>(f) / static_cast<float>(kFrames);
+    for (std::size_t f = 0; f < frames; ++f) {
+        const float at = static_cast<float>(begin) + cycle.seconds * static_cast<float>(f) / static_cast<float>(frames);
         cycle.frames.push_back(skinVertices(cycle.mesh.mesh, rest, skeleton.worldMatrices(animation.sample(skeleton, at))));
     }
     // A single correction for the whole cycle keeps shoes above the surface

@@ -9,9 +9,9 @@ How the transport company earns and spends money. Read in `metro/scripts/gamedat
 All amounts are integers in cents: the texts show them with the pattern `%it,d.20`, two decimals, and scenarios write
 `$money = 40000*100` for 40,000.00. `$money = 2000000000` means unlimited money: spending does not lower it.
 
-This holds only while the amount is exactly 2,000,000,000 (`player.script`, `spendMoney`). The end of the month pays its
-costs from it like from any amount, and from then on purchases lower it too, until earnings bring it back: `earnMoney`
-sets it to 2,000,000,000 whenever it would reach it.
+In the original scripts, repairs and monthly costs could lower this balance. OpenCiM keeps the ceiling intact
+for those debits, in both economy modes. The ledger still records costs and outstanding loans still amortize.
+A lower balance in an old save is treated as ordinary cash.
 
 A campaign map `<folder>/map.grid` has its company next to it: `level.scenario` holds `$money` and `$currentDate`,
 `gamedata.script` holds everything else, in the same variables as `metro/scripts/gamedata.script`, which gives the
@@ -26,7 +26,9 @@ Check (*verified* on scenario 1): the five buses of the saved company drove 1,37
 a day of 8.64 s and units in metres, that is 12 to 16 km/h on average, stops included.
 
 The original's time of day therefore turns round every 8.64 s; its light never changes. OpenCiM keeps a slower clock
-for its own day and night cycle.
+for its own day and night cycle. With realistic time, the player save stores the position in the financial year
+as integer milliseconds in `opencimAccountingPhase`. This preserves the next monthly and annual closing dates
+across a reload. Saves without this field start at the beginning of a financial period.
 
 ## Economy cycle
 
@@ -125,6 +127,15 @@ of its kind (`opencimUpkeep`).
 - Breakdowns: `0.001 * (1 - condition) / max(condition, 0.35) * (1.5 - level / 100)` a second of driving.
 - Same bus: 0.9 breakdowns a year at 5 years, 1.2 at 10 and 1.7 at 20 at the default level; about 0.2 at 100; 3 to 5 at
   25; as the original at 0.
+
+### Realistic economy (OpenCiM option)
+
+Enable *Settings > General > Realistic economy* before loading a city. The option defaults to off. It retains the starting money, interest rates, rewards, subsidies and private car settings for each difficulty.
+
+- At month end the player script closes ticket and fine counters before computing profit, and calculates energy before recording each vehicle’s annual result. Opening the budget does not advance the month.
+- With realistic capacities, compare each complete vehicle with its original capacity including trailers. Each additional multiple of the original capacity adds 5% to energy and upkeep, capped at 25%. The surcharge is rounded down to a basis point, then to whole cents per cost. Smaller vehicles get no discount. Purchase prices, wages and stop upkeep stay unchanged.
+- With realistic city, the share of car owners allowed to drive is halfway between the original population-adjusted share and the full difficulty setting. A town below 18,000 keeps the full setting.
+- With realistic wear, the fleet ages one month per accounting period, including in the depot. The first close estimates age from the purchase date with a minimum of one month. The saved vehicle map keeps this counter. The sandbox calendar and the length of accounting periods stay unchanged.
 
 ### Check against the saved companies
 

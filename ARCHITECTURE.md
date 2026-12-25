@@ -60,7 +60,7 @@ as the application. Each layer only uses the ones below it.
    intersection only when it can leave it. After 20 s of waiting it goes anyway, and after 150 s the trip ends.
 5. `Transit` holds the stops, the lines, their vehicles and who waits or rides. It tells `Citizens` which line leads to a place, and
    `Traffic` where each bus goes next. A bus is a car that stays at the end of its route until it is sent on.
-6. `Pedestrians` finds ways over pavements and open ground. People wait at the kerb while a car is close.
+6. `Pedestrians` finds ways over pavements and open ground. People wait at the kerb while a car is close. Queued passengers use separate original idle clips, loaded on first use and sampled at up to 25 frames per second. Their phase follows the saved simulation clock with a deterministic citizen offset. The renderer distinguishes animation names and sampling counts in its mesh cache.
 7. `Simulation::updateAnimals` advances local animal targets and pauses, retaining each animal's origin, animation phase and random state. `WalkCycle` reads the original walk/flight and idle clips; the renderer caches the clips separately. Maps without native animal records spawn animals at their animal markers. Ground animals finish their decoded native walking route before local roaming. Roaming and future heights on layered walking surfaces remain approximate; native animation progress and bird flight behaviour are not decoded.
 
 Steps last at most 0.05 s. The same seed always gives the same traffic. On loading, 125 s are simulated, as the game does.

@@ -286,6 +286,86 @@ TEST_CASE("character walks loop continuously without their shoes sinking below g
     CHECK(checked >= 14);
 }
 
+TEST_CASE("installed character idle clips contain animated waiting poses") {
+    const auto* vfs=game();if(!vfs)return;
+    std::size_t checked=0,moving=0,bytes=0;
+    for(const auto& [path,file]:vfs->files()) {
+        if(path.find("/characters/")==std::string::npos || !path.ends_with(".object"))continue;
+        const auto script=stripExtension(path)+".script";if(!vfs->exists(script))continue;
+        bool idle=false;
+        for(const auto& call:scanCalls(vfs->readText(script)))
+            if(call.function=="loadAnimation" && !call.args.empty())
+                if(const auto* name=std::get_if<std::string>(&call.args[0]);name && *name=="idle")idle=true;
+        if(!idle)continue;
+        CAPTURE(path);
+        const auto cycle=WalkCycle::load(*vfs,path,"idle",25);
+        REQUIRE(cycle.frames.size()>=WalkCycle::kFrames);REQUIRE(cycle.frames.size()<=600);
+        CHECK(cycle.animation=="idle");CHECK(cycle.seconds>0);
+        bool animated=false;float lowest=0;
+        for(const auto& frame:cycle.frames) {
+            REQUIRE(frame.size()==cycle.frames.front().size());
+            bytes+=frame.size()*sizeof(Vertex);
+            for(std::size_t vertex=0;vertex<frame.size();++vertex) {
+                lowest=std::min(lowest,frame[vertex].position.y);
+                animated|=length(frame[vertex].position-cycle.frames.front()[vertex].position)>0.001f;
+            }
+        }
+        CHECK(lowest>=-0.00001f);moving+=animated;++checked;
+    }
+    MESSAGE(checked<<" idle clips, "<<moving<<" visibly animated, "<<bytes/1048576<<" MiB of sampled vertices across all installed eras and cities");
+    CHECK(checked>=14);CHECK(moving>=14);
+}
+
+TEST_CASE("passengers waiting at stops animate independently and retain their pose on save reload") {
+    const auto* vfs=game();if(!vfs)return;
+    const std::string path="metro/maps/scenario01/map.grid";
+    const auto city=City::load(*vfs,path);
+    Simulation simulation(*vfs,city,Simulation::Options{1,0,false});
+    std::set<int> activeModels;
+    for(const auto& stop:simulation.transit().stops())for(const auto& passenger:stop.queue)
+        activeModels.insert(simulation.pedestrians().kindOf(passenger.citizen,passenger.kind));
+    const auto loadedIdles=std::count_if(simulation.kinds().begin(),simulation.kinds().end(),[](const auto& kind) {
+        return kind.walk && kind.walk->animation=="idle" && kind.def->meshPath.find("/characters/")!=std::string::npos;
+    });
+    CHECK(static_cast<std::size_t>(loadedIdles)==activeModels.size());
+    simulation.update(0.5f);
+    const auto idleAgent=[](const Simulation& sim,std::uint32_t citizen)->std::optional<Agent> {
+        const auto waited=sim.waiting(citizen);if(!waited)return std::nullopt;
+        const auto kind=sim.pedestrians().standing(citizen,sim.citizens().info(citizen).kind,{},0).kind;
+        const auto found=std::find_if(sim.agents().begin(),sim.agents().end(),[&](const auto& agent) {
+            return agent.kind==kind && length(agent.position-waited->position)<0.001f;
+        });
+        if(found==sim.agents().end())return std::nullopt;
+        return *found;
+    };
+    std::map<std::uint32_t,Agent> waiting;
+    for(const auto& stop:simulation.transit().stops())for(const auto& passenger:stop.queue) {
+        const auto agent=idleAgent(simulation,passenger.citizen);REQUIRE(agent);
+        REQUIRE(simulation.kinds()[agent->kind].walk);
+        CHECK(simulation.kinds()[agent->kind].walk->animation=="idle");
+        waiting.emplace(passenger.citizen,*agent);
+    }
+    REQUIRE_FALSE(waiting.empty());
+    simulation.update(0);
+    for(const auto& [citizen,agent]:waiting) {
+        const auto paused=idleAgent(simulation,citizen);REQUIRE(paused);CHECK(paused->frame==agent.frame);
+    }
+    const auto checkpoint=GridMap::parse(simulation.saveMap().write());
+    const auto restoredCity=City::fromMap(*vfs,checkpoint,ObjectCatalog::forMap(*vfs,path),path);
+    Simulation restored(*vfs,restoredCity,Simulation::Options{1,0,false});
+    for(const auto& [citizen,agent]:waiting) {
+        const auto reloaded=idleAgent(restored,citizen);REQUIRE(reloaded);
+        CHECK(restored.kinds()[reloaded->kind].walk->animation=="idle");
+        CHECK(reloaded->frame==agent.frame);CHECK(length(reloaded->position-agent.position)<0.001f);
+    }
+    simulation.update(0.5f);
+    std::size_t changed=0;
+    for(const auto& [citizen,agent]:waiting)
+        if(const auto next=idleAgent(simulation,citizen))changed+=next->frame!=agent.frame;
+    CHECK(changed>0);
+    MESSAGE(waiting.size()<<" actual queued passengers use idle poses, "<<changed<<" advance after half a simulated second");
+}
+
 TEST_CASE("every file decompresses and every known format parses") {
     const Vfs* vfs = game();
     if (!vfs) return;
@@ -1400,6 +1480,75 @@ $wideHeight = $text.getTextHeight();
     CHECK(made->variables.at("narrowHeight").toFloat() > made->variables.at("wideHeight").toFloat());
 }
 
+TEST_CASE("realistic economy closes current fares and ages the saved fleet once per accounting month") {
+    Vfs* vfs = game();
+    if (!vfs) return;
+    campaign::Fixture f(*vfs, 9, "$realisticEconomy = true;\n$realisticCapacity = true;\n$realisticWear = true;\n");
+    auto& in = f.engine.interpreter();
+    const auto clock = f.eval("MAIN.$mainClock").object();
+    REQUIRE(clock);
+    REQUIRE(f.engine.act(R"(run:$fleet = values MAIN.$gameData.$ownVehicles; $first = $fleet[0];)"));
+    REQUIRE(f.eval("#$fleet").toInt() > 0);
+    const auto close = [&](int sales) {
+        REQUIRE(f.engine.act("run:MAIN.$gameData.$currentProfit = [" + std::to_string(sales) +
+            ",0,0,0,0]; MAIN.$gameData.$currentPenalties = 17; MAIN.$gameData.$currentSales = 0;"));
+        const auto cash = f.eval("MAIN.$playerData.$scenarioData.$money").toInt();
+        in.fire(clock, "onAccountsMonth");
+        CHECK(f.eval("MAIN.$gameData.$monthlyProfit").toInt() == sales + 17);
+        CHECK(f.eval("MAIN.$gameData.$currentProfit[0]").toInt() == 0);
+        CHECK(f.eval("MAIN.$gameData.$totalMonthlyProfitHistory[#MAIN.$gameData.$totalMonthlyProfitHistory-1] - MAIN.$gameData.$monthlyExpenses").toInt() == sales + 17);
+        CHECK(f.eval("MAIN.$playerData.$scenarioData.$money - MAIN.$gameData.$monthlyExpenses + MAIN.$gameData.$purchaseExpenses").toInt() == cash);
+        CHECK(f.eval("MAIN.$gameData.$vMaintenanceExpenses").toInt() < 0);
+        CHECK(f.eval("MAIN.$gameData.$energyExpenses").toInt() < 0);
+    };
+    close(17000);
+    REQUIRE(f.engine.act("run:$base = 0; foreach (MAIN.$grid.lines.children()) { foreach (.getVehicles()) { "
+                         "$o = .getModel(); $base += int(MAIN.$gameData.$maintenanceLevel[$o.$type] * $o.$price * 0.0005); } }"));
+    CHECK(f.eval("$base").toInt() > 0);
+    CHECK(f.eval("-MAIN.$gameData.$vMaintenanceExpenses").toInt() > f.eval("$base").toInt());
+    const auto age = f.eval(R"($first["opencimAgeMonths"])").toInt();
+    REQUIRE(age > 0);
+    close(23000);
+    CHECK(f.eval(R"($first["opencimAgeMonths"])").toInt() == age + 1);
+    clock->set(in, "accountingPhase", script::Value(std::int64_t{31234567890LL}));
+    REQUIRE(f.engine.act(R"(run:MAIN.$playerData.saveData("memory/economy.script"); $saved = load "/memory/economy.script"; $savedFleet = values $saved.$ownVehicles;)"));
+    CHECK(f.eval(R"($savedFleet[0]["opencimAgeMonths"])").toInt() == age + 1);
+    CHECK(f.eval("$saved.$opencimAccountingPhase").toInt() == 31234567890LL);
+    // Exercise the actual controls and their deferred macros, including the
+    // line list's whole units and the inspector's cents.
+    REQUIRE(f.engine.act("run:MAIN.$hqpanel.selectTab(3); MAIN.$hqpanel.$tabs[3].calculateMaintenanceCosts(); "
+                         "foreach (MAIN.$grid.lines.children()) { if (#.getVehicles() > 0) { MAIN.$linepanel.$selectedType = .type; MAIN.$linepanel.$selectedLine = current; MAIN.$linepanel.show(); break; } } "
+                         "MAIN.$linevehicles.show(); $row = MAIN.$linevehicles.$items[0]; $bus = $row.$vehicle; "
+                         "MAIN.$secondaryView.updateInfoItems(null, $bus);"));
+    const auto bus = f.eval("$bus").object();
+    REQUIRE(bus);
+    const auto checkAmount = [&](const char* path, Money expected) {
+        INFO(path);
+        const auto label = std::dynamic_pointer_cast<ui::Control>(f.eval(path).object());
+        REQUIRE(label);
+        REQUIRE_FALSE(label->args.empty());
+        const auto& amount = label->args.front();
+        CHECK((amount.callable() ? in.call(amount) : amount).toInt() == expected);
+        CHECK(label->shownText(in) == ui::expandPattern(label->text, {script::Value(expected)}));
+    };
+    checkAmount("MAIN.$hqpanel.$tabs[3].$totalMaintenanceCostTitle",
+                f.eval("-MAIN.$gameData.$vMaintenanceExpenses - MAIN.$gameData.$sMaintenanceExpenses").toInt());
+    const Money expenses = f.eval(R"(MAIN.$gameData.$ownVehicles[$bus.$id]["fuelExpenses"] - $bus.opencimOperatingCost(int($bus.getModel().$price * MAIN.$gameData.$maintenanceLevel[$bus.getModel().$type] * 0.0005)))").toInt();
+    REQUIRE(expenses < 0);
+    checkAmount("$row.$expensesItem", expenses / 100);
+    checkAmount(R"(MAIN.$secondaryView.$infoItemMap["expenses"].$text)", expenses);
+
+    REQUIRE(f.engine.act("run:MAIN.$playerData.$scenarioData.$money = 2000000000;"));
+    in.fire(bus, "onBroken");
+    CHECK(f.eval("MAIN.$gameData.$currentPurchases").toInt() < 0);
+    CHECK(f.eval("MAIN.$playerData.$scenarioData.$money").toInt() == Company::kUnlimited);
+    in.fire(clock, "onAccountsMonth");
+    CHECK(f.eval("MAIN.$playerData.$scenarioData.$money").toInt() == Company::kUnlimited);
+    CHECK(f.eval("MAIN.$gameData.$monthlyExpenses").toInt() < 0);
+    for (const auto& error : in.errors()) MESSAGE(error);
+    CHECK(in.errors().empty());
+}
+
 TEST_CASE("the realistic wear option changes the game's month end and line panels") {
     Vfs* vfs = game();
     if (!vfs) return;
@@ -1409,6 +1558,7 @@ TEST_CASE("the realistic wear option changes the game's month end and line panel
     {
         ui::UiEngine original(*vfs, user);
         CHECK(original.readFile("metro/scripts/player.script")->find("opencimWear") == std::string::npos);
+        CHECK(original.readFile("metro/scripts/player.script")->find("opencimOperatingCost") == std::string::npos);
     }
     std::ofstream(user / "settings.script", std::ios::binary) << "$realisticWear = true;\r\n";
     ui::UiEngine engine(*vfs, user);
@@ -1925,10 +2075,21 @@ TEST_CASE("realistic capacities follow the size of the vehicles, and every door 
 
     Simulation::Options options{1, 0, false};
     options.allDoors = true;
+    options.realisticEconomy = true;
+    options.realisticCity = true;
     Simulation open(*vfs, city, options);
+    for (const float cars : {60.0f, 80.0f, 100.0f}) {
+        const float reduced = CitizenRules::carMultiplier(open.citizens().count(), cars);
+        CHECK(open.driverShare(reduced) == doctest::Approx((reduced + cars * 0.01f) / 2));
+    }
     Simulation original(*vfs, city, Simulation::Options{1, 0, false});
     for (std::size_t t = 0; t < open.transit().types().size(); ++t) {
         CHECK(original.transit().types()[t].doors == 1);
+        CHECK(original.transit().types()[t].operatingPremium == 0);
+        const auto& type = open.transit().types()[t];
+        if (type.name == "bus07") CHECK(type.operatingPremium == 1075);
+        if (type.name == "tram-06") CHECK(type.operatingPremium == 2500);
+        if (type.name == "helicopter-01") CHECK(type.operatingPremium == 0);
         CHECK(open.transit().types()[t].doors >= 1);
         if (open.transit().types()[t].name == "metro-01") CHECK(open.transit().types()[t].doors == 16);
         CHECK(open.transit().types()[t].capacity == original.transit().types()[t].capacity);
@@ -2851,6 +3012,9 @@ TEST_CASE("realistic time locks the day duration and preserves the custom cycle"
     checkLocked();
     CHECK(eval("#" + menu + ".$weatherNames").toInt() == RemasteredSettings::WeatherCount);
     eval(menu + ".selectWeather(9)");
+    CHECK_FALSE(eval(menu + ".$realisticEconomy").truthy());
+    REQUIRE(engine.act("click:@272,626")); // Realistic economy checkbox
+    CHECK(eval(menu + ".$realisticEconomy").truthy());
     CHECK_FALSE(eval(menu + ".$lineStatisticsPlus").truthy());
     REQUIRE(engine.act("click:@272,426")); // Line Statistics Plus checkbox
     CHECK(eval(menu + ".$lineStatisticsPlus").truthy());
@@ -2869,6 +3033,7 @@ TEST_CASE("realistic time locks the day duration and preserves the custom cycle"
     RemasteredSettings settings;
     settings.read(std::string(std::istreambuf_iterator<char>(in), {}));
     CHECK(settings.realisticTime);
+    CHECK(settings.realisticEconomy);
     CHECK(settings.weather == RemasteredSettings::WeatherOvercast);
     CHECK(settings.lockYear);
     CHECK(settings.lineStatisticsPlus);

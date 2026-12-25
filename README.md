@@ -9,15 +9,32 @@ OpenCiM reimplements the game engine and loads the cities, vehicles, textures an
 <p align="center">
   <img src="https://img.shields.io/badge/macOS-Apple_Silicon-black?style=plastic&amp;logo=apple&amp;logoColor=white" alt="macOS Apple Silicon">
   <img src="https://img.shields.io/badge/Windows-10_%7C_11-0078D6?style=plastic&amp;logo=windows&amp;logoColor=white" alt="Windows 10 and 11">
-  <img src="https://img.shields.io/badge/engine-1.0.6-blue?style=plastic" alt="Engine version 1.0.6">
+  <img src="https://img.shields.io/badge/engine-1.0.7-blue?style=plastic" alt="Engine version 1.0.7">
 </p>
 
 <p align="center">
-  <strong>OpenCiM 1.0.6</strong><br>
+  <strong>OpenCiM 1.0.7</strong><br>
   <a href="https://github.com/VHSMODDING/OpenCIM/releases/latest"><strong>Download</strong></a> · <a href="#download-and-install">Install</a> · <a href="COMPATIBILITY.md">Compatibility notes</a>
 </p>
 
-> **OpenCiM engine 1.0.6.** The game runs in its own interface, driven by its scripts: menus, sandbox games, every kind of line (bus, tram, metro, boat, helicopter), the building tools, saving, scenarios and the campaign, and the map editor. Campaign integration tests exercise route, fleet, company and passenger objectives, including Berlin’s final passenger-and-balance objective. Native saved citizen and vehicle states are partially supported. This is not a complete replacement for the original game yet. See [What works](#what-works) for the current limits.
+> **OpenCiM engine 1.0.7.** The game runs in its own interface, driven by its scripts: menus, sandbox games, every kind of line (bus, tram, metro, boat, helicopter), the building tools, saving, scenarios and the campaign, and the map editor. Campaign integration tests exercise route, fleet, company and passenger objectives, including Berlin’s final passenger-and-balance objective. Native saved citizen and vehicle states are partially supported. This is not a complete replacement for the original game yet. See [What works](#what-works) for the current limits.
+
+## Updates in 1.0.7
+
+Enable *Settings > General > Realistic economy* before loading a city to
+include the current month's fares and fines in its financial results. With
+realistic capacities, larger vehicles cost up to 25% more to maintain and
+power. The option also moderates car traffic in large realistic cities and
+uses financial months for vehicle age with realistic wear.
+
+Realistic time now restores the next accounting deadline when loading a new
+save. Unlimited money survives repairs and month-end costs. Tram junctions
+connect outer tracks to grass medians, and station windows have smoother edges.
+
+
+Passengers waiting at stops now use their original idle animations, with an
+independent phase for each citizen. Pausing and OpenCiM save/reload retain the
+waiting pose. The idle clips load when a character model first joins a queue.
 
 ## Updates in 1.0.6
 
@@ -67,10 +84,10 @@ The [development journal](port-project.md) records the work as it progresses.
 
 | Platform | Release archive name | Status |
 |---|---|---|
-| macOS 15 Sequoia or later, Apple Silicon (M1 and later) | `OpenCiM-1.0.6-macOS-AppleSilicon.zip` | Tested on macOS Sequoia and an M1 Pro, with compatibility gaps |
-| Windows 10 and 11, 64-bit | `OpenCiM-1.0.6-Windows-x64.zip` | Cross-compiled on macOS, pending testing on Windows |
-| macOS 15 Sequoia or later, Intel | `OpenCiM-1.0.6-macOS-Intel.zip` | x86-64 build, tests and rendering verified under Rosetta |
-| Linux, SteamOS, Steam Deck | `OpenCiM-1.0.6-Linux-x64.tar.gz` | Linux build workflow configured; runtime verification pending |
+| macOS 15 Sequoia or later, Apple Silicon (M1 and later) | `OpenCiM-1.0.7-macOS-AppleSilicon.zip` | Tested on macOS Sequoia and an M1 Pro, with compatibility gaps |
+| Windows 10 and 11, 64-bit | `OpenCiM-1.0.7-Windows-x64.zip` | Cross-compiled on macOS, pending testing on Windows |
+| macOS 15 Sequoia or later, Intel | `OpenCiM-1.0.7-macOS-Intel.zip` | x86-64 build, tests and rendering verified under Rosetta |
+| Linux, SteamOS, Steam Deck | `OpenCiM-1.0.7-Linux-x64.tar.gz` | Linux build workflow configured; runtime verification pending |
 
 Version **1.0.0** introduced [Content API v1](docs/MODDING.md) and fixes the Berlin tram terminus slowdown. See [release validation](docs/RELEASE-1.0.0.md) and [COMPATIBILITY.md](COMPATIBILITY.md) for validation results and known differences from the original.
 
@@ -100,7 +117,7 @@ Download the file for your system from the [latest release](https://github.com/V
 
 OpenCiM looks for the Steam installation of the game and asks for its folder when it cannot find it. The game's own interface opens automatically: start a sandbox game, a scenario or the campaign, or open the map editor from its menus.
 
-In the original interface, *Settings > General* offers, in three sections, the language and the optional free camera (Interface), day and night cycle, seasons and weather (World), and realistic capacities, boarding by every door, services traffic, the realistic city and realistic time, where a sandbox day follows hours, weekdays and holidays (Simulation). These additions are disabled by default and work with the installed Collection cities and vehicle packs.
+In the original interface, *Settings > General* offers, in three sections, the language and the optional free camera (Interface), day and night cycle, seasons and weather (World), and realistic capacities, boarding by every door, services traffic, realistic city, realistic wear, realistic economy and realistic time, where a sandbox day follows hours, weekdays and holidays (Simulation). These additions are disabled by default and work with the installed Collection cities and vehicle packs.
 
 Confirm graphics changes with **OK** to apply them while playing. Full screen uses the desktop resolution. The selected window size applies in windowed mode. Changing the language updates the menus immediately, though existing panels may keep their previous text until reopened. Options marked *from the next city loaded* take effect when you load a city.
 
@@ -185,7 +202,7 @@ Trams can use the map's rails, and rails can be laid along roads. Metro tracks c
 | Scenarios and campaign | Started from the game’s menus with their briefing; cities grow with their timeline; all 194 tasks start and 173 initially offered objectives are checked without a script error. The general test completes 51 route-objective instances; targeted tests complete all 49 objective IDs in the initial validation list. Complete chronological campaign validation remains open: see the [tracker](docs/CAMPAIGN-VALIDATION.md) |
 | Map editor | New maps, buildings, props and markers, bulldozer, names, terrain, water, trees, roads, alleys, the railway, bridges, tunnels, the timeline and undo, saving, loading and playing a map |
 | Audio | Music, district and weather ambience, positional vehicle sounds, ticket payments and regional emergency sirens |
-| OpenCiM options | Off by default: free camera, day and night, seasons and weather, realistic capacities, boarding by every door, services traffic, realistic city and realistic time |
+| OpenCiM options | Off by default: free camera, day and night, seasons and weather, realistic capacities, boarding by every door, services traffic, realistic city, realistic wear, realistic economy and realistic time |
 | Original saved games | All 32 installed native saves load, with citizen identities, drivers, walkers, line vehicles and passengers. Direct tests restore all recorded private drivers, parked vehicles and autonomous trains, boats and aircraft. Animal models, poses and bird altitude are imported; citizen and ground-animal native planar walking routes are retained, including across OpenCiM saves. Layered walking heights, bird flight behaviour, native animation progress and full interoperability remain incomplete: see the [save report](docs/NATIVE-SAVE-VALIDATION.md) |
 | Animals | Original walk, flight and idle clips, local roaming and spawning at animal markers; OpenCiM saves retain targets, pauses, animation phases and random states. Movement rules remain approximate |
 | Vehicles and ambience | Helicopter rotors animate from model metadata. Buildings with a configured loop emit spatial sound |

@@ -16,7 +16,7 @@ flight behaviour and future walking heights on layered surfaces remain incomplet
 See the [native save report](NATIVE-SAVE-VALIDATION.md).
 Scenario vectors and rotations retain their types through script export.
 
-The local unit suite passes 196 tests and 204,931 assertions. These checks do
+The local unit suite passes 198 tests and 204,951 assertions. These checks do
 not establish complete gameplay or platform compatibility.
 
 - [ ] Finish visual comparisons across the installed cities and vehicle packs.
@@ -958,3 +958,18 @@ originales et ne modifient pas les compteurs d'objectif.
 - Versioned OpenCiM extensions retain the remaining native route for citizens, strollers and animals. The updated readers accept walking extension versions 1–3, stroller extension versions 1–2 and animal extension versions 1–3. Synthetic tests cover stroller playback because the selected native continuity fixtures have no unreferenced human walkers with paths.
 - Validation: 196 unit cases and 204,931 assertions pass. Three installed route/inventory/animal cases pass together with 9,986,239 assertions, including exact state restoration and continued walking under identical traffic inputs for 2,611 citizen paths and 56 animal paths in Berlin, Vienna and London. The application and tests build with warnings treated as errors. The existing native-vehicle and load-menu checks also pass: all 32 packages reopen and all 51 autonomous aircraft match their recorded routes.
 - Still open: future heights on layered walking surfaces, native animal animation progress, bird flight behaviour, exact traffic-interaction timing after reservation reacquisition, arbitrary external saves and loading OpenCiM saves back into the original executable. See the [native save report](NATIVE-SAVE-VALIDATION.md). These changes do not close full original-save interoperability.
+
+
+### 2026-12-24 - Animate passengers waiting at stops
+
+- Waiting passengers were drawn on frame zero of their walk cycle, producing identical frozen walking poses. Queued characters now use the original `idle` clip with a deterministic phase offset per citizen. Their position stays fixed while the original standing gestures play.
+- Idle phases follow the simulation clock, which pauses with the game and is already retained in OpenCiM saves. The clips load when a character model first joins a queue; inactive characters and eras do not allocate idle poses. Characters without an idle clip retain the existing fallback.
+- Longer idle clips can use their native 25 fps sampling, capped at 600 poses; ordinary walk and animal cycle sampling is unchanged. Renderer cache keys distinguish the animation and sample count.
+- Validation: the application builds; 198 unit cases pass 204,951 assertions. Two installed-game cases pass 23,610 assertions: all 56 installed character idle clips contain visible movement, and all 13 checked queued passengers advance their idle pose after half a simulated second. Pausing and save/reload preserve their pose, and the queue test verifies that only active waiting models load idle clips. The OpenGL application also renders successfully on the local Mac.
+
+## 1.0.7 local validation on 25 December 2026
+
+- Apple Silicon Release build with warnings treated as errors and installation fixtures required. All 200 unit tests passed (204,969 assertions).
+- All 168 installed-game tests passed in 25 disjoint CTest batches (16,886,939 assertions). The 168 distinct case names in the logs matched the full installation test list. No fixture reported a skip. The batches ran in 1,702 seconds.
+- A clean local install passed CheckInstall.cmake. The Intel build passed all 200 unit tests under Rosetta. The MinGW Windows x64 cross-build succeeded with compiler warnings. Windows execution and Linux validation remain open.
+- Both local macOS bundles passed ad hoc signature and archive checks. The Windows ZIP passed its integrity check. Each package contained all 1,067 project content files with matching hashes. Local bundles are not notarized.

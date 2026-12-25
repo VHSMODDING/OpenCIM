@@ -182,7 +182,7 @@ std::vector<PathNode> junctionPorts(const std::vector<Lane>& source, std::uint32
 
 // Each bit selects a double-track arm in junctionPorts order. Shared
 // arms use coincident inbound and outbound paths at the centre.
-std::vector<Lane> tramJunction(const std::vector<Lane>& source, std::uint32_t directions, unsigned doubleArms, float shift = 0, int singleSides = -1) {
+std::vector<Lane> tramJunction(const std::vector<Lane>& source, std::uint32_t directions, unsigned doubleArms, float shift = 0, int singleSides = -1, unsigned wideArms = 0) {
     auto ports = junctionPorts(source, directions);
     // A three-way single-track turnout meets the reserved lane on
     // each arm. The two travel directions use the same physical rail.
@@ -208,13 +208,16 @@ std::vector<Lane> tramJunction(const std::vector<Lane>& source, std::uint32_t di
             break;
         }
     }
+    // A standard large street carries its rails on the outer lanes.
+    // Only the arms joining those tracks need the wider separation.
+    const auto offset = [wideArms](std::size_t arm) { return wideArms & (1u << arm) ? 4.5f : 1.5f; };
     std::vector<Lane> lanes;
     for (std::size_t a = 0; a < ports.size(); ++a) for (std::size_t b = 0; b < ports.size(); ++b) {
         if (a == b) continue;
         Lane lane;
         auto from = ports[a], to = ports[b];
-        if (doubleArms & (1u << a)) from.position = from.position - Vec3{-from.forward.z, 0, from.forward.x}*1.5f;
-        if (doubleArms & (1u << b)) to.position = to.position + Vec3{-to.forward.z, 0, to.forward.x}*1.5f;
+        if (doubleArms & (1u << a)) from.position = from.position - Vec3{-from.forward.z, 0, from.forward.x}*offset(a);
+        if (doubleArms & (1u << b)) to.position = to.position + Vec3{-to.forward.z, 0, to.forward.x}*offset(b);
         from.forward = from.forward * -1;
         lane.points = {from, to};
         // A wide street meeting a narrow one has unequal approach
@@ -337,12 +340,14 @@ void mountTramRoads(Vfs& vfs) {
                 for (bool backward : {false, true}) {
                 if (backward && !isOneWayTramRoad(profile)) continue;
                 const bool singleJunction = track && junction && isOneWayTramRoad(profile);
+                const bool grassJunction = track && junction && profile == kGrassTramRoad && (conn & 0xff00);
+                const bool portVariants = singleJunction || grassJunction;
                 const bool isolated = track && isOneWayTramRoad(profile) && source.ends_with("/small_orphan.object");
                 const bool singleEnd = track && nativeLanes.empty() && isOneWayTramRoad(profile) && source.ends_with("_deadend.object");
                 const bool tee = singleJunction && std::popcount(directions) == 3 && !(directions & 0xaa);
-                const int variants = tee ? 18 : singleJunction ? 1 << std::popcount(directions) : singleEnd && source.ends_with("/small_deadend.object") ? 6 : singleEnd || isolated ? 2 : 9;
+                const int variants = tee ? 18 : portVariants ? 1 << std::popcount(directions) : singleEnd && source.ends_with("/small_deadend.object") ? 6 : singleEnd || isolated ? 2 : 9;
                 for (int variant = 0; variant < variants; ++variant) {
-                const int adapter = singleJunction || singleEnd || isolated ? 0 : variant;
+                const int adapter = portVariants || singleEnd || isolated ? 0 : variant;
                 const int entry = adapter % 3, exit = adapter / 3;
                 const bool grass = profile == kGrassTramRoad && large && straight;
                 if (!isOneWayTramRoad(profile) && (entry > 1 || exit > 1)) continue;
@@ -357,7 +362,7 @@ void mountTramRoads(Vfs& vfs) {
                 if (track && (junction || mixed))
                     lanes = tramJunction(nativeLanes, directions, singleJunction ? static_cast<unsigned>(variant) : ~0u,
                                          tee && (variant == 8 || variant == 9) ? (variant == 8 ? 1.5f : -1.5f) : 0.0f,
-                                         tee && variant >= 10 ? variant - 10 : -1);
+                                         tee && variant >= 10 ? variant - 10 : -1, grassJunction ? static_cast<unsigned>(variant) : 0u);
                 if (mixed && straight) {
                     // A stop needs an approach and a departure segment.
                     for (auto& lane : lanes) {
@@ -502,7 +507,7 @@ void mountTramRoads(Vfs& vfs) {
                     environment += "MAIN.$grid.loadGridObject(\"" + name + "\", \"/" + path + ".object\");\n";
                 };
                 const std::string name = "ocim" + std::to_string(profile) + "_" + kind + "_" + stem + (backward ? "_reverse" : "") +
-                    ((singleJunction || singleEnd || isolated) && variant ? "_ports" + std::to_string(variant) : tramRoadAdapterSuffix(entry, exit));
+                    ((portVariants || singleEnd || isolated) && variant ? "_ports" + std::to_string(variant) : tramRoadAdapterSuffix(entry, exit));
                 if (road && isOneWayTramRoad(profile) && !junction && nativeLanes.size() >= 2) {
                     // Same traffic paths, without concrete following an unused turn.
                     if (!adapter && stem == "small_turn") mount(name + "_ports1");

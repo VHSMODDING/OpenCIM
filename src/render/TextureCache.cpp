@@ -316,14 +316,16 @@ static std::array<std::uint8_t, 3> glassColour(float x, float y, bool rose) {
     return static_cast<int>(row) % 2 ? azure : wine;
 }
 
-GLuint TextureCache::buildingWindows(const std::string& specular, int threshold, bool stained) {
-    const std::string key = (stained ? "stained-glass:" : "building-windows:") + Vfs::normalise(specular) + ":" + std::to_string(threshold);
+GLuint TextureCache::buildingWindows(const std::string& specular, int threshold, WindowProfile profile) {
+    const bool stained = profile == WindowProfile::Stained;
+    const bool station = profile == WindowProfile::Station;
+    const std::string key = (stained ? "stained-glass:" : station ? "station-windows:" : "building-windows:") + Vfs::normalise(specular) + ":" + std::to_string(threshold);
     if (const auto it = textures_.find(key); it != textures_.end())
         return it->second.id == white_.id ? 0 : it->second.id;
     try {
         const DdsImage image = DdsImage::parse(vfs_.read(specular));
         std::size_t level = 0;
-        while (!stained && level + 1 < image.levels.size() && std::max(image.levels[level].width, image.levels[level].height) > 512) ++level;
+        while (profile == WindowProfile::Building && level + 1 < image.levels.size() && std::max(image.levels[level].width, image.levels[level].height) > 512) ++level;
         const auto w = image.levels[level].width, h = image.levels[level].height;
         const auto rgba = image.toRgba(level);
         const std::size_t count = static_cast<std::size_t>(w) * h;
@@ -430,7 +432,7 @@ GLuint TextureCache::buildingWindows(const std::string& specular, int threshold,
             // Grainy glass: the closed grains are the whole window, with
             // ragged edges. A window is a rectangle: fill its box when the
             // grains cover most of it (not two windows joined at a corner).
-            if (!stained && grains && pane.size() * 2 >= (x1 - x0 + 1) * (y1 - y0 + 1)) {
+            if (profile == WindowProfile::Building && grains && pane.size() * 2 >= (x1 - x0 + 1) * (y1 - y0 + 1)) {
                 pane.clear();
                 for (std::size_t y = y0; y <= y1; ++y)
                     for (std::size_t x = x0; x <= x1; ++x) pane.push_back(y * w + x);
@@ -501,15 +503,21 @@ GLuint TextureCache::buildingWindows(const std::string& specular, int threshold,
                 // Only inferred gaps need diffuse attenuation. Authored glass must
                 // remain lit even when it is light grey in the diffuse atlas.
                 mask[p * 4 + 1] = inferred.attenuatesDiffuse(p) ? 255 : 0;
+                // Stations are always lit. Bake a stable tint into blue so
+                // filtering across a frame never interpolates random room IDs.
+                if (station) {
+                    mask[p * 4 + 2] = (middleX * 73 + middleY * 157) % 256;
+                    continue;
+                }
                 mask[p * 4 + 2] = middleX;
                 mask[p * 4 + 3] = middleY;
             }
         }
-        const bool any = !panes.empty();
-        if (!any) {
+        if (panes.empty()) {
             textures_[key] = white_;
             return 0;
         }
+        if (station) smoothStationWindows(mask, w, h);
         Texture t{0, static_cast<int>(w), static_cast<int>(h)};
         glGenTextures(1, &t.id);
         glBindTexture(GL_TEXTURE_2D, t.id);

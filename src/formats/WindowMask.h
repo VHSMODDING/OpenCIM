@@ -6,6 +6,23 @@
 #include <utility>
 
 namespace ocim {
+// Smooth stair steps at station arches only where both axes cross an
+// edge. A straight bar, even one texel wide, keeps its original coverage.
+inline void smoothStationWindows(Bytes& mask, std::uint32_t w, std::uint32_t h) {
+    const Bytes source = mask;
+    const std::size_t stride = 4 * static_cast<std::size_t>(w);
+    for (std::size_t y = 1; y + 1 < h; ++y) {
+        for (std::size_t x = 1; x + 1 < w; ++x) {
+            const auto* p = source.data() + y * stride + x * 4;
+            if (p[-4] == p[4] || *(p - stride) == p[stride]) continue;
+            // Keep tint and inferred coverage premultiplied by the same weights.
+            for (int c = 0; c < 3; ++c)
+                mask[y * stride + x * 4 + c] = (4 * p[c] + p[c - 4] + p[c + 4] +
+                                                (p - stride)[c] + p[stride + c] + 4) / 8;
+        }
+    }
+}
+
 struct WindowCandidates {
     Bytes coverage;
     Bytes crisp;

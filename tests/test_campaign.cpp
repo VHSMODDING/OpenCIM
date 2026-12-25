@@ -515,12 +515,12 @@ TEST_CASE("global passenger campaign goals complete through original arrival eve
         }
     }
 }
-TEST_CASE("monthly operating profit campaign goals use actual ticket income and expenses") {
+static void monthlyProfitGoals(std::string_view settings) {
     auto* vfs = campaignFiles();
     if (!vfs) return;
     for (const auto& [scenario, task] : {std::pair{9, "s09_task01"}, {12, "s12_task01"}}) {
         SUBCASE(task) {
-            RemainingCampaign fixture(*vfs, scenario);
+            RemainingCampaign fixture(*vfs, scenario, settings);
             fixture.offer(task);
             const bool inherited = std::string(task) == "s09_task01";
             fixture.retireWorn(1.01f); // Sell through the original panel.
@@ -537,6 +537,15 @@ TEST_CASE("monthly operating profit campaign goals use actual ticket income and 
         }
     }
 }
+TEST_CASE("monthly operating profit campaign goals use actual ticket income and expenses") {
+    monthlyProfitGoals({});
+}
+
+TEST_CASE("realistic economy campaign profit goals with the simulation options enabled") {
+    monthlyProfitGoals("$realisticEconomy = true;\n$realisticWear = true;\n$realisticCapacity = true;\n"
+                       "$realisticCity = true;\n$allDoors = true;\n$realisticTime = true;\n$servicesTraffic = true;\n");
+}
+
 TEST_CASE("campaign coverage goals follow actual monthly journey statistics") {
     auto* vfs = campaignFiles();
     if (!vfs) return;

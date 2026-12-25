@@ -206,6 +206,7 @@ Simulation::Simulation(const Vfs& vfs, const City& city, const Options& options)
               std::to_string(static_cast<int>(static_cast<double>(fireCandidates_.size()) * kFireChance * 3600 + 0.5)) + " fires an hour of play");
 
     company_ = Company::load(vfs, city.path, seed, city.catalog.location());
+    realisticEconomy_ = options.realisticEconomy;
     createTransit(seed, options.allDoors);
     transit_->setRealisticWear(options.realisticWear);
     if(map.services && map.services->runtime) setHour(map.services->runtime->hour);
@@ -273,8 +274,8 @@ Simulation::Simulation(const Vfs& vfs, const City& city, const Options& options)
             m.cycleSeconds = kind.walk->seconds;
             m.frames = static_cast<std::uint16_t>(WalkCycle::kFrames);
             m.citizens = users;
-            people.push_back(m);
             kinds_.push_back(std::move(kind));
+            people.push_back(m);
         } catch (const std::exception& e) {
             log::warning("pedestrian " + name + ": " + e.what());
         }
@@ -446,12 +447,14 @@ void Simulation::createTransit(std::uint64_t seed, bool allDoors) {
         type.electricity = def->electricity;
         type.reliability = def->reliability;
         type.attractiveness = def->attractiveness;
+        int originalCapacity = 0;
         const auto add = [&](const ObjectDef* unit, bool turned) {
             const bool known = unit->frontOffset > 0 && unit->rearOffset > 0;
             model.units.push_back({static_cast<std::uint16_t>(kinds_.size()), known ? unit->frontOffset : 4.0f, known ? unit->rearOffset : 4.0f,
                                    known ? unit->frontAnchor : 0.0f, known ? unit->rearAnchor : 0.0f, turned});
             kinds_.push_back({unit, {}});
             type.capacity += unit->capacity;
+            originalCapacity += unit->originalCapacity < 0 ? unit->capacity : unit->originalCapacity;
             if (allDoors) type.doors += unit->doors;
         };
         if (allDoors) type.doors = 0;
@@ -459,6 +462,7 @@ void Simulation::createTransit(std::uint64_t seed, bool allDoors) {
         for (std::size_t t = 0; t < def->trailers.size(); ++t)
             if (const ObjectDef* unit = city_.catalog.find(def->trailers[t])) add(unit, t < def->trailerTurned.size() && def->trailerTurned[t]);
         type.doors = std::max(type.doors, 1);
+        if (realisticEconomy_) type.operatingPremium = Company::capacityPremium(originalCapacity, type.capacity);
         type.model = traffic_->addModel(std::move(model));
         types.push_back(std::move(type));
     }
@@ -1233,7 +1237,7 @@ Company::Ledger Simulation::runningCosts() const {
     for (const Transit::Line& l : transit_->lines())
         for (const Transit::Vehicle& v : l.vehicles) {
             const Transit::VehicleType& t = transit_->types()[v.type];
-            vehicles.push_back({t.price, t.fuel, t.electricity, t.transport});
+            vehicles.push_back({t.price, t.fuel, t.electricity, t.transport, t.operatingPremium});
         }
     std::vector<Company::Owned> stops;
     for (std::size_t i = 0; i < transit_->stops().size(); ++i) {
@@ -2143,7 +2147,10 @@ float Simulation::driverShare(float carMultiplier) const {
     // the original's streets clear: the realistic city takes that out and
     // keeps only the game's "private cars" setting (80 % normally).
     const float shrink = CitizenRules::carMultiplier(citizens_->count(), 100);
-    return std::clamp(shrink > 0 ? carMultiplier / shrink : carMultiplier, 0.0f, 1.0f);
+    // Keep half the population reduction with realistic economy. Difficulty
+    // remains proportional and smaller towns keep their full share.
+    const float share = shrink > 0 ? carMultiplier / shrink : carMultiplier;
+    return std::clamp(realisticEconomy_ ? share * (1 + shrink) * 0.5f : share, 0.0f, 1.0f);
 }
 
 void Simulation::setDrivers(std::size_t count) {
@@ -3454,8 +3461,21 @@ void Simulation::collectAgents() {
         if (!stop.original)
             if (const auto a = stopAgent(i, stop.look)) agents_.push_back(*a);
         for (std::size_t k = 0; k < stop.queue.size(); ++k) {
+            // Idle clips are longer than walks. Load only the models that
+            // actually wait, rather than every character of every era.
+            const auto& passenger = stop.queue[k];
+            const int walk = pedestrians_->kindOf(passenger.citizen, passenger.kind);
+            if (walk >= 0 && waitingAnimations_.insert(static_cast<std::uint16_t>(walk)).second) {
+                const auto* def = kinds_[static_cast<std::size_t>(walk)].def;
+                try {
+                    auto idle = WalkCycle::load(vfs_, def->meshPath, "idle", 25);
+                    pedestrians_->setIdle(static_cast<std::uint16_t>(walk), static_cast<std::uint16_t>(kinds_.size()),
+                                          static_cast<std::uint16_t>(idle.frames.size()), idle.seconds);
+                    kinds_.push_back({def, std::move(idle)});
+                } catch (const FormatError&) { /* Add-on characters may provide only a walk. */ }
+            }
             const auto [p, yaw] = queueSpot(i, k, stop.queue[k].citizen);
-            agents_.push_back(pedestrians_->standing(stop.queue[k].citizen, stop.queue[k].kind, p, yaw));
+            agents_.push_back(pedestrians_->standing(stop.queue[k].citizen, stop.queue[k].kind, p, yaw, clock_));
         }
     }
 }

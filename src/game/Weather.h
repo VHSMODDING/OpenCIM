@@ -26,6 +26,7 @@ struct RemasteredSettings {
     /// Upkeep repairs part of the vehicles' wear and breakdowns stay bounded
     /// (Company::realisticWear, Transit::realisticBreakdownChance).
     bool realisticWear = false;
+    bool realisticEconomy = false; ///< close current accounts and scale fleet costs and city traffic
     /// Sandbox games: the calendar turns with the day and night cycle, a day
     /// lasting 24 real minutes, and the citizens follow hours, weekdays and
     /// holidays (Calendar.h). Scenarios keep the original's time.

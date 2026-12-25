@@ -445,6 +445,11 @@ TEST_CASE("a cropped walk uses a duration and keeps its complete loop above grou
     dir.write("person.script", "this.loadSkeleton(\"person.skeleton\"); this.loadAnimation(\"walk\", \"person.animation\", 0); this.cropAnimation(\"walk\", 1, 2);");
     Vfs vfs;
     vfs.mountDirectory(dir.path);
+    const WalkCycle dense = WalkCycle::load(vfs, "person.object", "walk", 25);
+    REQUIRE(dense.frames.size() == 50);
+    CHECK(dense.seconds == doctest::Approx(2));
+    CHECK(dense.frames.front()[0].position.x == doctest::Approx(5));
+    CHECK(dense.frames[25][0].position.x == doctest::Approx(0));
     const WalkCycle cycle = WalkCycle::load(vfs, "person.object");
     REQUIRE(cycle.frames.size() == WalkCycle::kFrames);
     CHECK(cycle.seconds == doctest::Approx(2));
@@ -493,6 +498,22 @@ TEST_CASE("BMP rows are padded and stored bottom up") {
     abuse(synthetic::bmp24(2, 2, {1, 2, 3, 4}), BmpImage::parse);
 }
 
+}
+
+TEST_CASE("station window corners soften without erasing thin mullions") {
+    Bytes mask(7 * 7 * 4, 0);
+    const auto pixel = [](int x, int y) { return (y * 7 + x) * 4; };
+    for (int y = 1; y < 6; ++y) for (int x = 1; x < 6; ++x) {
+        if (x == 3 || (x == 1 && y == 1)) continue;
+        mask[pixel(x, y)] = 255;
+        mask[pixel(x, y) + 2] = 128;
+    }
+    smoothStationWindows(mask, 7, 7);
+    CHECK(mask[pixel(1, 1)] == 64);
+    CHECK(mask[pixel(1, 1) + 2] == 32);
+    CHECK(mask[pixel(1, 3)] == 255);
+    CHECK(mask[pixel(3, 3)] == 0);
+    CHECK(mask[pixel(0, 3)] == 0);
 }
 
 TEST_CASE("grain fallback preserves authored window interiors") {

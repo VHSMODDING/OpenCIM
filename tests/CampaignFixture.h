@@ -26,7 +26,7 @@ class Fixture {
     std::set<std::string> reported_;
 public:
     ocim::ui::UiEngine engine;
-    Fixture(ocim::Vfs& vfs, int scenario) : engine(vfs, workspace_.path) {
+    Fixture(ocim::Vfs& vfs, int scenario, std::string_view extraSettings = {}) : engine(vfs, workspace_.path) {
         const char* names[] = {"Berlin Foundations", "A Relic of the Golden Age", "Modernizing Vienna", "A City Divided",
             "The Heiress of Helsinki", "Vienna Goes Green", "Berlin Reunited", "High Living in Amsterdam",
             "Financial Crisis", "Helsinki Olympic Games", "Part with Petrol", "The Fair City"};
@@ -34,7 +34,7 @@ public:
         const std::string language = R"($language = "")";
         REQUIRE(settings.find(language) != std::string::npos);
         settings.replace(settings.find(language), language.size(), R"($language = "en_US")");
-        std::ofstream(workspace_.path / "settings.script") << settings;
+        std::ofstream(workspace_.path / "settings.script") << settings << "\n" << extraSettings;
         engine.start(1440, 900);
         run(12);
         char path[80];

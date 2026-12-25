@@ -817,6 +817,7 @@ void main() {
     // middle of the pane in the texture in blue and alpha (buildingWindows).
     vec4 pane = vec4(0.0);
     vec3 stained = vec3(0.0);
+    float stationTint = 0.0;
     if (uWindows) {
         vec4 mask = texture(uWindowMask, uv);
         float vertical = 1.0 - smoothstep(0.35, 0.65, abs(flatNormal.y));
@@ -825,6 +826,11 @@ void main() {
             // The filtered colour already includes coverage at the stone edges.
             stained = mask.gba * vertical;
             color.rgb = color.rgb * (1.0 - 0.32 * glass) + stained * 0.17;
+        } else if (uStation) {
+            // Green and blue are premultiplied by coverage in the mip chain.
+            stationTint = mask.b / max(mask.r, 0.0001);
+            float frame = smoothstep(0.18, 0.55, dot(texel.rgb, vec3(0.299, 0.587, 0.114)));
+            glass = (mask.r - mask.g * frame * 0.55) * vertical;
         } else {
             ivec2 maskSize = textureSize(uWindowMask, 0);
             pane = texelFetch(uWindowMask, clamp(ivec2(fract(uv) * vec2(maskSize)), ivec2(0), maskSize - 1), 0);
@@ -952,7 +958,7 @@ void main() {
             // Reconstructing a world-space room from UV derivatives made
             // individual pixels cross room boundaries and split lit panes.
             float lit_ = windowOn;
-            vec3 lamp = mix(vec3(1.0, 0.65, 0.29), vec3(0.94, 0.91, 0.77), hash12(room + 2.7));
+            vec3 lamp = mix(vec3(1.0, 0.65, 0.29), vec3(0.94, 0.91, 0.77), uStation ? stationTint : hash12(room + 2.7));
             lamp = mix(lamp, partyColour, party);
             // Retain the texture's frame and shading instead of painting solid squares.
             float detail = 0.72 + 0.85 * dot(texel.rgb, vec3(0.299, 0.587, 0.114));
@@ -3411,7 +3417,7 @@ void CityRenderer::setAgentKinds(const std::vector<AgentKind>& kinds) {
                 (!kind.def->name.starts_with("era") && (land || type == 3 || type == 4)));
             b.reach = std::hypot(static_cast<float>(kind.def->width), static_cast<float>(kind.def->length)) * cellSize_ / 2;
             if (kind.walk) {
-                GpuMesh& g = meshes_[path + "#" + kind.walk->animation + "#" + std::to_string(frame)];
+                GpuMesh& g = meshes_[path + "#" + kind.walk->animation + "#" + std::to_string(kind.walk->frames.size()) + "#" + std::to_string(frame)];
                 if (!g.vao) upload(g, kind.walk->mesh, kind.walk->mesh.mesh, kind.walk->frames[frame]);
                 b.mesh = &g;
                 b.parts = frame ? batches_.back().parts : loadParts(g, path, kind.def, 0);
@@ -4247,7 +4253,9 @@ void CityRenderer::drawObjects(bool translucent, const RenderOptions& options, R
             if (windows && !part.windowSpecular.empty()) {
                 if (!part.windows) {
                     gl::ActiveTexture(GL_TEXTURE0);
-                    part.windows = textures_.buildingWindows(part.windowSpecular, part.windowThreshold, b.cathedral);
+                    using Profile = TextureCache::WindowProfile;
+                    const auto profile = b.cathedral ? Profile::Stained : b.station ? Profile::Station : Profile::Building;
+                    part.windows = textures_.buildingWindows(part.windowSpecular, part.windowThreshold, profile);
                     bound.fill(std::numeric_limits<GLuint>::max());
                 }
                 part.windowSpecular.clear(); // a failed analysis must not be retried every frame

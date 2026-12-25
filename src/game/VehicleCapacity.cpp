@@ -65,6 +65,7 @@ int RealisticCapacity::apply(ObjectCatalog& catalog, const Vfs& vfs) {
                 log::warning("realistic capacity of " + name + ": " + e.what());
             }
             const int places = of(*unit, transport, size);
+            if (unit->originalCapacity < 0) unit->originalCapacity = unit->capacity;
             changed += places != unit->capacity;
             unit->capacity = places;
         }

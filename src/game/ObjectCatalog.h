@@ -165,6 +165,7 @@ struct ObjectDef {
 
     // What a vehicle of the player has besides.
     int capacity = 0;                  ///< passengers, without the trailers
+    int originalCapacity = -1;         ///< before realistic capacity, including zero-place trailers
     /// Doors of the unit, from its paths "doorR0-enter", "doorR1-exit"...:
     /// each door counted once, and those that people may enter by.
     int doors = 0, entrances = 0;

@@ -339,6 +339,7 @@ void App::openMap(const std::string& path) {
         Simulation::Options options;
         options.allDoors = remastered_.allDoors;
         options.realisticWear = remastered_.realisticWear;
+        options.realisticEconomy = remastered_.realisticEconomy;
         options.servicesTraffic = remastered_.servicesTraffic;
         options.realisticCity = remastered_.realisticCity;
         options.populationScale = populationScale;

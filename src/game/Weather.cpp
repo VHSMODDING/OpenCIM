@@ -73,6 +73,7 @@ void RemasteredSettings::read(std::string_view script) {
     flag("servicesTraffic", servicesTraffic);
     flag("realisticCity", realisticCity);
     flag("realisticWear", realisticWear);
+    flag("realisticEconomy", realisticEconomy);
     flag("realisticTime", realisticTime);
     flag("lockYear", lockYear);
     flag("buildMod", buildMod);

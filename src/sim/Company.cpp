@@ -243,7 +243,7 @@ void Company::sell(Money amount) {
 }
 
 void Company::repair(Money amount) {
-    money_ -= amount;
+    if (!unlimited()) money_ -= amount;
     month_.purchases -= amount;
 }
 
@@ -264,6 +264,12 @@ Money Company::board(Citizen kind, int transport) {
     }
     earn(paid);
     return paid;
+}
+
+// Five percent per extra multiple of the original seats, capped at 25%.
+int Company::capacityPremium(int original, int places) {
+    if (original <= 0 || places <= original) return 0;
+    return static_cast<int>(std::min<Money>(2500, 500LL * (places - original) / original));
 }
 
 Money Company::upkeep(int base, int transport) const {
@@ -299,8 +305,8 @@ Company::Ledger Company::runningCosts(const std::vector<InService>& vehicles, co
     Ledger l;
     int staffed = 0;
     for (const InService& v : vehicles) {
-        l.energy += energy(v.fuel, v.electricity);
-        l.vehicleUpkeep += upkeep(v.price, v.transport);
+        l.energy += operatingCost(energy(v.fuel, v.electricity), v.operatingPremium);
+        l.vehicleUpkeep += operatingCost(upkeep(v.price, v.transport), v.operatingPremium);
         staffed += v.transport == 2 ? 2 : 1;
     }
     l.wages = wages(staffed);
@@ -318,8 +324,8 @@ void Company::closeMonth(const Ledger& costs) {
     month_.energy = costs.energy;
     month_.wages = costs.wages;
     month_.loans = costs.loans;
-    // player.script, onMonth: the money pays these even when it is unlimited.
-    money_ += month_.vehicleUpkeep + month_.stopUpkeep + month_.energy + month_.wages + month_.loans;
+    // Unlimited companies still record expenses and amortize loans.
+    if (!unlimited()) money_ += month_.vehicleUpkeep + month_.stopUpkeep + month_.energy + month_.wages + month_.loans;
     // Each payment pays the month's interest first, the rest pays the loan back.
     for (std::size_t i = loans_.size(); i-- > 0;) {
         Loan& loan = loans_[i];
